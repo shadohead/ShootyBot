@@ -1,12 +1,15 @@
+import asyncio
 import logging
+import time
 from collections import defaultdict
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 import discord
 from data_manager import data_manager
 from config import HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE
 from utils import log_error, parse_henrik_timestamp
 from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
+from trends import ROUND_MODES, normalize_mode
 
 # Henrik/Valorant competitive tier numbers -> human readable names.
 # Tiers 1 and 2 are unused by Riot. 0 == Unrated.
@@ -99,6 +102,12 @@ class ValorantClient(BaseAPIClient):
         )
 
         self.region = VALORANT_REGION
+
+        # Stat-trend sync bookkeeping (see sync_light_matches)
+        self._light_sync_at: Dict[str, float] = {}
+        self._light_sync_locks: Dict[str, asyncio.Lock] = {}
+        self._rich_backfill_task: Optional[asyncio.Task] = None
+        self._rich_backfill_failed: set = set()
 
         if HENRIK_API_KEY:
             logging.info(f"Using Henrik API with key ({HENRIK_REQUESTS_PER_MINUTE} req/min, region {self.region})")
@@ -1414,6 +1423,255 @@ class ValorantClient(BaseAPIClient):
                 ordered.append(match_id)
         return ordered[:size]
 
+    # ------------------------------------------------------------------
+    # Stat trends: lightweight per-match history in every game mode
+    # ------------------------------------------------------------------
+
+    # A sync within this many seconds of the last one is skipped: the controls
+    # of a trends message re-render constantly and must not each hit the API.
+    LIGHT_SYNC_MIN_INTERVAL = 600
+    # Even an explicit refresh is not repeated faster than this.
+    LIGHT_SYNC_FORCE_MIN_INTERVAL = 60
+    LIGHT_SYNC_PAGE_SIZE = 100
+    # Upper bound on history pulled for one account (pages * page size matches).
+    LIGHT_SYNC_MAX_PAGES = 10
+    # Modes whose games are explicitly pulled on a forced refresh, because
+    # they are what aim practice is tracked in and nothing else fetches them.
+    PRACTICE_MODES = ('deathmatch', 'teamdeathmatch')
+    # Full matches analysed per backfill run for round-analysis trend stats.
+    RICH_BACKFILL_BATCH = 5
+
+    @staticmethod
+    def light_row_from_stored_entry(entry: Dict[str, Any]) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """``(match_id, row)`` for one raw stored-matches entry, or None when
+        it lacks the id, mode or start time a trend point needs."""
+        meta = entry.get('meta') or {}
+        stats = entry.get('stats') or {}
+        match_id = meta.get('id')
+        mode = normalize_mode(meta.get('mode'))
+        started = parse_henrik_timestamp(meta.get('started_at'))
+        if not match_id or not mode or started is None:
+            return None
+
+        shots = stats.get('shots') or {}
+        damage = stats.get('damage') or {}
+        character = stats.get('character') or {}
+        map_info = meta.get('map') or {}
+        teams = entry.get('teams') or {}
+        red, blue = teams.get('red'), teams.get('blue')
+        team = str(stats.get('team') or '').lower()
+
+        rounds = None
+        won = None
+        if isinstance(red, int) and isinstance(blue, int):
+            if mode in ROUND_MODES and red + blue > 0:
+                rounds = red + blue
+            # Free-for-all deathmatch has no sides; a level score is a draw.
+            if team in ('red', 'blue') and red != blue:
+                own, other = (red, blue) if team == 'red' else (blue, red)
+                won = 1 if own > other else 0
+
+        return match_id, {
+            'mode': mode,
+            'map': map_info.get('name') if isinstance(map_info, dict) else map_info,
+            'agent': character.get('name') if isinstance(character, dict) else character,
+            'started_at': started.isoformat(),
+            'kills': stats.get('kills') or 0,
+            'deaths': stats.get('deaths') or 0,
+            'assists': stats.get('assists') or 0,
+            'score': stats.get('score') or 0,
+            'headshots': shots.get('head') or 0,
+            'bodyshots': shots.get('body') or 0,
+            'legshots': shots.get('leg') or 0,
+            'damage_made': damage.get('made') or 0,
+            'damage_received': damage.get('received') or 0,
+            'rounds_played': rounds,
+            'won': won,
+        }
+
+    def light_row_from_match(self, match: Dict[str, Any], player_puuid: str) -> Optional[Dict[str, Any]]:
+        """The same lightweight row built from a full (v2/v3) match object."""
+        if not match:
+            return None
+        metadata = match.get('metadata') or {}
+        all_players = (match.get('players') or {}).get('all_players') or []
+        player = next((p for p in all_players if p.get('puuid') == player_puuid), None)
+        mode = normalize_mode(metadata.get('mode_id') or metadata.get('mode')
+                              or metadata.get('queue'))
+        started = parse_henrik_timestamp(metadata.get('game_start'))
+        if not player or not mode or started is None:
+            return None
+
+        pstats = player.get('stats') or {}
+        teams = match.get('teams') or {}
+        team_key = str(player.get('team') or '').lower()
+        team = teams.get(team_key) if team_key in ('red', 'blue') else None
+        won = None
+        if isinstance(team, dict) and team.get('has_won') is not None:
+            other = teams.get('blue' if team_key == 'red' else 'red') or {}
+            # Both sides "not won" is a draw, which is not a loss.
+            if team.get('has_won') or other.get('has_won'):
+                won = 1 if team.get('has_won') else 0
+
+        rounds = metadata.get('rounds_played') or 0
+        return {
+            'mode': mode,
+            'map': metadata.get('map'),
+            'agent': player.get('character'),
+            'started_at': started.isoformat(),
+            'kills': pstats.get('kills') or 0,
+            'deaths': pstats.get('deaths') or 0,
+            'assists': pstats.get('assists') or 0,
+            'score': pstats.get('score') or 0,
+            'headshots': pstats.get('headshots') or 0,
+            'bodyshots': pstats.get('bodyshots') or 0,
+            'legshots': pstats.get('legshots') or 0,
+            'damage_made': player.get('damage_made') or 0,
+            'damage_received': player.get('damage_received') or 0,
+            'rounds_played': rounds if (mode in ROUND_MODES and rounds > 0) else None,
+            'won': won,
+        }
+
+    async def _fetch_stored_page(self, username: str, tag: str, puuid: str,
+                                 page: int) -> Optional[List[Dict[str, Any]]]:
+        """One raw page of stored-matches entries (newest first); None on failure."""
+        endpoint = f'v1/by-puuid/stored-matches/{self.region}/{puuid}'
+        response = await self.get(
+            endpoint, params={'size': self.LIGHT_SYNC_PAGE_SIZE, 'page': page},
+            use_cache=False)
+        if not response.success:
+            logging.warning(f"Trend sync: stored-matches page {page} failed for "
+                            f"{username}#{tag}: {response.status_code}")
+            return None
+        entries = self._unwrap(response)
+        return entries if isinstance(entries, list) else []
+
+    async def _ingest_practice_matches(self, username: str, tag: str, puuid: str) -> int:
+        """Pull the latest deathmatch / team deathmatch games straight from Riot.
+
+        The match-list endpoint is the authoritative source for recent games,
+        so this catches practice games even if Henrik's stored history hasn't
+        picked them up. Payloads are full matches, hence refresh-only.
+        """
+        stored = 0
+        for mode in self.PRACTICE_MODES:
+            try:
+                response = await self.get(
+                    f'v3/by-puuid/matches/{self.region}/{puuid}',
+                    params={'size': self.MATCH_LIST_MAX_SIZE, 'mode': mode},
+                    use_cache=False)
+                if not response.success:
+                    logging.debug(f"Trend sync: {mode} matchlist failed for "
+                                  f"{username}#{tag}: {response.status_code}")
+                    continue
+                entries = []
+                for match in self._unwrap(response) or []:
+                    if not isinstance(match, dict) or not match.get('is_available', True):
+                        continue
+                    match_id = self._match_id_of(match)
+                    row = self.light_row_from_match(match, puuid)
+                    if match_id and row:
+                        entries.append((puuid, match_id, row))
+                stored += database_manager.store_player_match_light_bulk(entries)
+            except Exception as e:
+                log_error(f"ingesting {mode} matches for {username}#{tag}", e)
+        return stored
+
+    async def sync_light_matches(self, account: Dict[str, Any], force: bool = False) -> Optional[int]:
+        """Bring one linked account's lightweight match history up to date.
+
+        Pages through Henrik's stored-matches (a few hundred bytes per match,
+        every game mode) newest first and stops at the first page that holds
+        nothing new, so a routine sync is a single small request while the
+        first one walks the whole stored history. ``force`` (the Refresh
+        button) bypasses the throttle and additionally pulls recent practice
+        mode games directly.
+
+        Returns the number of new matches stored (0 when throttled or already
+        current) or None when the API could not be reached.
+        """
+        puuid = self._usable_puuid(account.get('puuid'))
+        if not puuid:
+            return 0
+        username, tag = account.get('username', ''), account.get('tag', '')
+
+        lock = self._light_sync_locks.setdefault(puuid, asyncio.Lock())
+        async with lock:
+            min_gap = self.LIGHT_SYNC_FORCE_MIN_INTERVAL if force else self.LIGHT_SYNC_MIN_INTERVAL
+            last = self._light_sync_at.get(puuid)
+            if last is not None and time.monotonic() - last < min_gap:
+                return 0
+
+            try:
+                new_total = 0
+                if force:
+                    new_total += await self._ingest_practice_matches(username, tag, puuid)
+
+                for page in range(1, self.LIGHT_SYNC_MAX_PAGES + 1):
+                    entries = await self._fetch_stored_page(username, tag, puuid, page)
+                    if entries is None:
+                        # Keep whatever earlier pages stored, but report the
+                        # failure and leave the throttle open for a retry.
+                        return None if page == 1 else new_total
+                    parsed = [r for r in (self.light_row_from_stored_entry(e) for e in entries) if r]
+                    known = database_manager.get_known_light_match_ids(
+                        puuid, [match_id for match_id, _ in parsed])
+                    fresh = [(puuid, match_id, row) for match_id, row in parsed
+                             if match_id not in known]
+                    new_total += database_manager.store_player_match_light_bulk(fresh)
+                    if not fresh or len(entries) < self.LIGHT_SYNC_PAGE_SIZE:
+                        break
+
+                self._light_sync_at[puuid] = time.monotonic()
+                if new_total:
+                    logging.info(f"Trend sync: stored {new_total} new matches for {username}#{tag}")
+                return new_total
+            except Exception as e:
+                log_error(f"syncing match history for {username}#{tag}", e)
+                return None
+
+    def schedule_rich_backfill(self, rows: List[Dict[str, Any]]) -> bool:
+        """Analyse a few full matches in the background for trend stats that
+        need round data (KAST, first bloods, ...).
+
+        ``rows`` are trend rows lacking round analysis. The newest
+        ``RICH_BACKFILL_BATCH`` are fetched (permanently cached) and their stat
+        rows recorded; one run at a time, so repeated views can't pile up
+        heavy requests. Returns True when a run was started.
+        """
+        if self._rich_backfill_task and not self._rich_backfill_task.done():
+            return False
+        candidates = [r for r in rows
+                      if r.get('match_id') and r.get('puuid')
+                      and r['match_id'] not in self._rich_backfill_failed]
+        candidates.sort(key=lambda r: r.get('started_at') or '', reverse=True)
+        batch = candidates[:self.RICH_BACKFILL_BATCH]
+        if not batch:
+            return False
+        try:
+            self._rich_backfill_task = asyncio.get_running_loop().create_task(
+                self._run_rich_backfill(batch))
+        except RuntimeError:
+            return False
+        return True
+
+    async def _run_rich_backfill(self, batch: List[Dict[str, Any]]) -> None:
+        linked = database_manager.get_linked_puuids()
+        for row in batch:
+            match_id = row['match_id']
+            try:
+                match = await self.get_match_details(match_id)
+                stored = 0
+                if match:
+                    # One fetched match fills in every linked player who was in it.
+                    stored = self.record_match_stats_for_players(
+                        match, list(linked | {row['puuid']}))
+                if not stored:
+                    self._rich_backfill_failed.add(match_id)
+            except Exception as e:
+                self._rich_backfill_failed.add(match_id)
+                log_error(f"backfilling match analysis for {match_id}", e)
+
     def record_match_stats_for_players(self, match_data: Dict[str, Any],
                                        puuids: List[str]) -> int:
         """Compute and persist per-match stat rows for the given players.
@@ -1426,13 +1684,20 @@ class ValorantClient(BaseAPIClient):
             return 0
 
         entries = []
+        light_entries = []
         for puuid in {p for p in puuids if p}:
             try:
                 row = self.build_match_stats_row(match_data, puuid)
                 if row:
                     entries.append((puuid, match_id, row))
+                    # Keep the trend history in step: a match the tracker just
+                    # processed shows on /shootytrends without waiting for a sync.
+                    light = self.light_row_from_match(match_data, puuid)
+                    if light:
+                        light_entries.append((puuid, match_id, light))
             except Exception as e:
                 log_error(f"recording match stats for {puuid} in {match_id}", e)
+        database_manager.store_player_match_light_bulk(light_entries)
         return database_manager.store_player_match_stats_bulk(entries)
 
     def _calculate_streaks(self, stats: Dict[str, Any]):

@@ -32,6 +32,14 @@ VALORANT_REGION = os.getenv("VALORANT_REGION", "na")
 # Basic keys = 30/min, Advanced keys = 90/min (see docs.henrikdev.xyz)
 HENRIK_REQUESTS_PER_MINUTE = int(os.getenv("HENRIK_REQUESTS_PER_MINUTE", "30"))
 
+# Stat trends (/shootytrends)
+# Calendar used to group games into days and weeks on trend charts.
+TRENDS_TIMEZONE = os.getenv("TRENDS_TIMEZONE", "US/Pacific")
+# How often the background job pulls new games for players who use trends.
+# Henrik only keeps what was requested while it was still in a player's recent
+# match list, so a long gap can lose deathmatch games for good.
+TRENDS_SYNC_INTERVAL_HOURS = float(os.getenv("TRENDS_SYNC_INTERVAL_HOURS", "3"))
+
 # Database Configuration (optimized for Raspberry Pi)
 DB_TIMEOUT = 30.0  # Database timeout in seconds (for slower SD card I/O)
 DB_CACHE_SIZE = -32000  # SQLite cache size in KB (negative = KB, positive = pages)

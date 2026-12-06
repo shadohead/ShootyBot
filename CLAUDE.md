@@ -19,6 +19,7 @@ The bot follows a clean, modular architecture:
 - **handlers/**: Reaction handling and message formatting
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
+- **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
 
 ## Development Commands
 
@@ -483,9 +484,43 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   and Phantom are deliberately excluded: everyone gets rifle kills every match, so
   the "look at that gun choice" joke doesn't land.
 
+### Stat Trends (`/shootytrends`)
+
+`/shootytrends [member] [stat] [mode]` charts how a stat moves over time, one line per game mode.
+The pieces are deliberately separated so each is testable alone:
+
+- **`trends.py`** - pure maths: the stat registry (`STATS`), mode normalisation, filtering, bucketing and the recent-vs-previous comparison.
+  Add a stat by adding one `Stat(...)` entry; the select menu, slash choices and chart pick it up.
+- **`trend_chart.py`** - matplotlib renderer (lazy import, runs in an executor, returns `None` on failure so the card degrades to text).
+- **`trend_view.py`** - the Components V2 `LayoutView` and its controls.
+- **`commands/trend_commands.py`** - the command and the background sync loop.
+
+Rules that are easy to break:
+
+- **Ratios come from summed counts, never averaged percentages.**
+  A day's headshot % is `sum(head) / sum(shots)`, so a short warm-up game can't swing it.
+- **Absent inputs mean no point, not zero.**
+  Free-for-all Deathmatch has no rounds and Riot publishes no hit or damage breakdown for it (shots and damage are all 0 in the payload), so headshot %, ADR, ACS and KAST cannot be computed there.
+  K/D and kills per game work in every mode.
+  Whether Team Deathmatch carries shot data was not verified against live data; the card explains a gap only where the stored games really have none.
+- **Team Deathmatch "team scores" are kill totals, not rounds.**
+  Only `trends.ROUND_MODES` get a `rounds_played`.
+- **Data source is the `player_match_light` table** (one small scoreboard row per player per match, every mode), filled by `ValorantClient.sync_light_matches()` from Henrik's `stored-matches` (a few hundred bytes per match) and by `record_match_stats_for_players()` for matches the tracker processed.
+  Round-analysis stats (`trends.RICH_STATS`: KAST, first blood diff, survival, multikills) are LEFT JOINed from `player_match_stats`; gate on `has_rich`, never read a 0 as a measurement.
+  Viewing a rich stat schedules `schedule_rich_backfill()`: a few full matches per run, newest first, one run at a time.
+- **Henrik's stored history only holds matches requested while they were still in the player's recent list.**
+  The cog's background loop re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS` so practice games don't scroll out unrecorded.
+  The 🔄 button additionally pulls the latest deathmatch / team deathmatch games through the full match-list endpoint.
+- **All view state lives in the components' custom ids** (`shooty:trend:<control>:<player>:<stat>:<modes>:<granularity>:<range>`) and every control is a `DynamicItem` registered in `bot.py`.
+  There is no in-memory view state and no timeout, so old messages keep working after restarts.
+  Modes are packed as indexes into `trend_view._MODE_ORDER`: append to `trends.MODES`, never reorder it.
+- **Someone other than the command's author using a control gets a private copy** (`apply_state`), so exploring never changes the shared message.
+- Day and week buckets follow `TRENDS_TIMEZONE` (default `US/Pacific`).
+
 ### Configuration:
 - `HENRIK_API_KEY` (required by Henrik), `HENRIK_REQUESTS_PER_MINUTE` (Basic=30, Advanced=90),
   `VALORANT_REGION` (default `na`).
+- `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync).
 
 ## Advanced Valorant Statistics & API Analysis
 
