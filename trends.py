@@ -199,6 +199,42 @@ STATS: Dict[str, Stat] = {s.key: s for s in (
 
 DEFAULT_STAT = 'hs'
 
+# Totals keys whose presence shows a game actually carries a stat's inputs.
+# A game can carry inputs without having a defined single-game value: a
+# deathless game's K/D is undefined, but its kills still belong in every
+# pooled ratio. Series, windows and eligible-game counts use this test,
+# while a per-game value stays ``None`` where the quotient is undefined.
+_STAT_PRESENCE: Dict[str, Tuple[str, ...]] = {
+    'hs': ('headshots', 'bodyshots', 'legshots'),
+    'kd': ('kills', 'deaths'),
+    'kda': ('kills', 'assists', 'deaths'),
+    'kills': ('games',),
+    'acs': ('rounds',),
+    'adr': ('rounds',),
+    'dd': ('rounds',),
+    'kpr': ('rounds',),
+    'win': ('decided',),
+    'kast': ('rich_rounds',),
+    'fbd': ('rich_games',),
+    'surv': ('rich_rounds',),
+    'atk': ('atk_rounds',),
+    'def': ('def_rounds',),
+    'atkkd': ('atk_kills', 'atk_deaths'),
+    'defkd': ('def_kills', 'def_deaths'),
+    'pistol': ('pistol_rounds_played',),
+    'mk': ('rich_games',),
+}
+
+
+def totals_contribute(stat_key: str, totals: Totals) -> bool:
+    """Whether ``totals`` (usually one game's) carry ``stat_key``'s inputs."""
+    return sum(totals[key] for key in _STAT_PRESENCE[stat_key]) > 0
+
+
+def row_contributes(stat_key: str, row: Dict[str, Any]) -> bool:
+    """Whether one match row's counts belong in ``stat_key`` pools and counts."""
+    return totals_contribute(stat_key, accumulate([row]))
+
 # Stats computed from round-by-round analysis of the full match payload. They
 # only exist for matches the bot has fetched and processed in full.
 RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
@@ -393,8 +429,14 @@ def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[
         mode_rows = [r for r in rows if r.get('mode') == mode]
         if not mode_rows:
             continue
-        values = ((r, stat.compute(accumulate([r]))) for r in mode_rows)
-        usable_values = [(r, value) for r, value in values if value is not None]
+        # Contributing games feed every pool below even when their own
+        # single-game value is undefined (a deathless game's K/D), so their
+        # kills are never dropped from buckets, windows or the overall value.
+        # The per-game ``raw`` for such a game stays None.
+        usable_values = [(r, stat.compute(totals))
+                         for r in mode_rows
+                         for totals in (accumulate([r]),)
+                         if totals_contribute(stat_key, totals)]
         usable = [r for r, _ in usable_values]
 
         points: List[Point] = []
@@ -418,6 +460,11 @@ def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[
         if window >= MIN_COMPARE_GAMES:
             recent = stat.compute(accumulate(usable[-window:]))
             previous = stat.compute(accumulate(usable[-2 * window:-window]))
+            if recent is None or previous is None:
+                # A window can still pool to no finite ratio (every game in
+                # it deathless); that is no comparison, not a flat one.
+                recent = previous = None
+                window = 0
         else:
             window = 0
 

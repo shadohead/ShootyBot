@@ -222,6 +222,52 @@ class TestBuildSeries:
         assert [s.mode for s in trends.build_series(
             kept, 'hs', ('competitive', 'deathmatch'), 'game')] == ['competitive']
 
+    def test_deathless_game_stays_in_pooled_ratios(self):
+        # 5/0 has no single-game K/D, but its kills still belong in every pool.
+        rows = [row(match_id='zero', days_ago=2, kills=5, deaths=0, assists=2),
+                row(match_id='normal', days_ago=1, kills=10, deaths=10, assists=3)]
+        kept = trends.filter_rows(rows, ('competitive',), 'all', NOW)
+        assert trends.STATS['kd'].compute(trends.accumulate([kept[0]])) is None
+        for key, expected in (('kd', 1.5), ('kda', 2.0)):
+            (series,) = trends.build_series(kept, key, ('competitive',), 'day')
+            assert series.overall == pytest.approx(expected)
+            assert series.games_with_data == 2
+            # Each game is its own day: the deathless day has no finite
+            # ratio, so it draws no point (the week pool below keeps it).
+            assert [(p.value, p.games) for p in series.points] == [
+                (pytest.approx(1.0 if key == 'kd' else 1.3), 1)]
+        (kd,) = trends.build_series(kept, 'kd', ('competitive',), 'week')
+        assert [(p.value, p.games) for p in kd.points] == [(pytest.approx(1.5), 2)]
+        (per_game,) = trends.build_series(kept, 'kd', ('competitive',), 'game')
+        # The deathless game gets no raw point of its own, but the next
+        # game's moving window includes its kills.
+        assert [p.x for p in per_game.points] == [2]
+        assert per_game.points[0].value == pytest.approx(1.5)
+        assert per_game.points[0].raw == pytest.approx(1.0)
+
+    def test_deathless_game_stays_in_comparison_windows_and_side_kd(self):
+        rows = [row(match_id=f'p{i}', days_ago=20 - i, kills=10, deaths=10)
+                for i in range(5)]
+        rows += [row(match_id=f'r{i}', days_ago=10 - i, kills=10, deaths=10)
+                 for i in range(4)]
+        rows.append(row(match_id='r4', days_ago=6, kills=50, deaths=0))
+        kept = trends.filter_rows(rows, ('competitive',), 'all', NOW)
+        (series,) = trends.build_series(kept, 'kd', ('competitive',), 'game')
+        assert series.window == 5
+        assert series.previous == pytest.approx(1.0)
+        assert series.recent == pytest.approx((40 + 50) / 40)
+
+        side = [row(match_id='a', days_ago=2, has_rich=1, has_sides=1,
+                    atk_rounds=10, atk_wins=5, atk_kills=5, atk_deaths=0,
+                    def_rounds=10, def_wins=5, def_kills=5, def_deaths=0),
+                row(match_id='b', days_ago=1, has_rich=1, has_sides=1,
+                    atk_rounds=10, atk_wins=5, atk_kills=10, atk_deaths=10,
+                    def_rounds=10, def_wins=5, def_kills=10, def_deaths=10)]
+        kept_side = trends.filter_rows(side, ('competitive',), 'all', NOW)
+        for key in ('atkkd', 'defkd'):
+            (found,) = trends.build_series(kept_side, key, ('competitive',), 'week')
+            assert found.overall == pytest.approx(1.5) and found.games_with_data == 2
+
     def test_lower_is_better_is_respected(self):
         stat = trends.STATS['hs']._replace(higher_is_better=False)
         assert trends.is_improvement(stat, 2.0) is False
