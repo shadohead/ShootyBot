@@ -319,8 +319,10 @@ def test_win_factors_pool_only_games_that_have_the_stat():
     factors = {f.stat: f for f in insights.win_factors(rows, ('hs', 'kd', 'kills'))}
     for key, factor in factors.items():
         stat = trends.STATS[key]
+        # Pools take games carrying the stat's inputs, including a deathless
+        # game whose own K/D is undefined (its kills still pool).
         wins, losses = [[r for r in rows if r['won'] == won
-                         and insights.game_value(stat, r) is not None] for won in (1, 0)]
+                         and trends.row_contributes(key, r)] for won in (1, 0)]
         assert (factor.wins, factor.losses) == (len(wins), len(losses))
         assert factor.in_wins == insights.pooled(stat, wins)
         assert factor.in_losses == insights.pooled(stat, losses)
