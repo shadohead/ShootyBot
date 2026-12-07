@@ -12,37 +12,26 @@ import io
 from typing import Dict, Optional, Sequence
 
 import insight_chart
-from insight_chart import (_BAD, _BIG_EFFECT, _BLUE, _GOOD, _NEUTRAL,
-                           _NO_EFFECT, _RED, _bar, _column, _legend, _render,
+from insight_chart import (_BIG_EFFECT, _BLUE, _NEUTRAL, _NO_EFFECT, _RED, _bar, _column, _legend,
+                           _reference_line, _render,
                            _row_axes, _row_label, _tip_label)
 from insights import Group
 from stack_insights import MemberCompare, MemberImpact, MemberTrend, PairResult
-from trend_chart import (_AXIS, _GRID, _SURFACE, _TEXT_SECONDARY,
-                         MODE_COLORS, _tick_decimals, _tick_label)
+from trend_chart import (_AXIS, _GRID, _SURFACE, _TEXT, _TEXT_SECONDARY,
+                         _tick_decimals, _tick_label)
 from trends import STATS, format_value
 
-# One colour per member, in stack order. The trend chart's categorical
-# sequence, validated on this dark surface; a member keeps their colour
-# whichever stat or mode is chosen.
-MEMBER_COLORS = tuple(MODE_COLORS.values())[:5]
+# Other members' lines behind each strip: visible, but never competing.
+_CONTEXT_LINE = '#3d4148'
 
 _WIN = STATS['win']
 
 
 def _delta_column(ax, inches: float, y: int, stat_key: str,
-                  delta: Optional[float]) -> None:
-    """A signed change with an arrow: green when it is good news, red when
-    bad, gray when it rounds to nothing or cannot be computed."""
-    stat = STATS[stat_key]
-    if delta is None:
-        _column(ax, inches, y, '-', color=_TEXT_SECONDARY)
-    elif round(delta, stat.decimals) == 0:
-        _column(ax, inches, y, 'same', color=_TEXT_SECONDARY)
-    else:
-        better = (delta > 0) == stat.higher_is_better
-        _column(ax, inches, y,
-                f"{'▲' if delta > 0 else '▼'} {format_value(stat, delta, delta=True)}",
-                color=_GOOD if better else _BAD)
+                  delta: Optional[float], reference: Optional[float]) -> None:
+    """A signed change, coloured only when notable (``insight_chart.delta_cell``)."""
+    text, color = insight_chart.delta_cell(STATS[stat_key], delta, reference)
+    _column(ax, inches, y, text, color=color)
 
 
 # ---------------------------------------------------------------------------
@@ -64,12 +53,12 @@ def render_maps(groups: Sequence[Group], overall: Optional[float], title: str,
 
 
 # ---------------------------------------------------------------------------
-# Pair synergy: together against expected
+# Pair synergy: together against the average pair
 # ---------------------------------------------------------------------------
 
 def render_duos(pairs: Sequence[PairResult], names: Dict[int, str], title: str,
                 subtitle: str = '', min_games: int = 1) -> Optional[io.BytesIO]:
-    """Each pair's win rate together, with what their own rates predicted."""
+    """Each pair's win rate together, against the average pair's."""
     shown = [p for p in pairs if p.win_rate is not None]
     if not shown:
         return None
@@ -78,26 +67,23 @@ def render_duos(pairs: Sequence[PairResult], names: Dict[int, str], title: str,
     thin = [p for p in shown if p.games < min_games]
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=2.55, bottom=0.25, width=2.2)
+        ax = _row_axes(fig, len(shown), pitch, left=2.55, bottom=0.25, width=3.0)
         rates = [p.win_rate for p in shown]
         ax.set_xlim(0, max(rates + [1]) * 1.22)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        _column(ax, 1.15, None, 'expected', header=True)
-        _column(ax, 2.25, None, 'vs expected', header=True)
-        _column(ax, 3.05, None, 'games', header=True)
+        baseline = shown[0].baseline
+        if baseline is not None:
+            _reference_line(ax, baseline, f"average pair {baseline:.0f}%")
+        _column(ax, 1.25, None, 'vs average', header=True)
+        _column(ax, 2.05, None, 'games', header=True)
         for i, pair in enumerate(shown):
             y = len(shown) - 1 - i
             _bar(ax, 0, pair.win_rate, y,
                  _NEUTRAL if pair in thin else _BLUE, thickness=34)
             _tip_label(ax, pair.win_rate, y, format_value(_WIN, pair.win_rate))
             _row_label(ax, y, f"{names.get(pair.a, '?')} + {names.get(pair.b, '?')}")
-            if pair.expected is None:
-                _column(ax, 1.15, y, '-', color=_TEXT_SECONDARY)
-            else:
-                _column(ax, 1.15, y, format_value(_WIN, pair.expected),
-                        color=_TEXT_SECONDARY)
-            _delta_column(ax, 2.25, y, 'win', pair.delta)
-            _column(ax, 3.05, y, str(pair.games), color=_TEXT_SECONDARY)
+            _delta_column(ax, 1.25, y, 'win', pair.delta, pair.baseline)
+            _column(ax, 2.05, y, str(pair.games), color=_TEXT_SECONDARY)
         if thin:
             _legend(fig, [(_BLUE, f"{min_games} or more games"),
                           (_NEUTRAL, f"under {min_games} games: too few to trust")],
@@ -143,7 +129,8 @@ def render_compare(compares: Sequence[MemberCompare], names: Dict[int, str],
                 _tip_label(ax, value, y + offset, format_value(stat, value),
                            bold=color == _BLUE)
             _row_label(ax, y, names.get(compare.member_id, '?'))
-            _delta_column(ax, 1.75, y, stat_key, compare.delta)
+            _delta_column(ax, 1.75, y, stat_key, compare.delta,
+                          compare.without_stack)
         _legend(fig, [(_BLUE, 'with the stack'), (_NEUTRAL, 'without the stack')],
                 bottom=0.2 + rows_height + 0.4)
 
@@ -217,96 +204,94 @@ def render_impact(impacts: Sequence[MemberImpact], names: Dict[int, str],
 def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
                  stat_key: str, title: str,
                  subtitle: str = '') -> Optional[io.BytesIO]:
-    """Each member's weekly stat in stack games, labelled at the line's end."""
+    """Small multiples: one strip per member, all on the same scale.
+
+    Five crossing lines in one plot cannot be followed, so each member gets
+    their own strip with their line in blue and everyone else's in faint
+    gray behind it for context. The columns on the right give the last N
+    stack games and the change against the N before, coloured only when
+    notable; a member with too few games for a comparison shows their
+    overall value in gray.
+    """
     shown = [t for t in member_trends if t.points]
     if not shown:
         return None
     stat = STATS[stat_key]
+    panel, gap = 0.62, 0.36           # inches: strip height, room for the name
+    pitch = panel + gap
+    bottom = 0.5                      # date labels under the last strip
+    body = bottom + pitch * len(shown) + 0.1
+    left, width = 1.0, 4.85
+
+    all_x = [p[0] for t in shown for p in t.points]
+    values = [p[1] for t in shown for p in t.points]
+    lo, hi = min(values), max(values)
+    pad = (hi - lo) * 0.15 or max(abs(hi) * 0.1, 1.0)
+    y_lo, y_hi = lo - pad, hi + pad
+    if not stat.signed and lo >= 0:
+        y_lo = max(0.0, y_lo)
+    # The columns compare each member's last N stack games with the N before.
+    # N is shared in the header, so it is only named when it is the same for
+    # every member (a member with few games compares a shorter window).
+    windows = {t.window for t in shown if t.window}
+    window = windows.pop() if len(windows) == 1 and all(t.window for t in shown) else 0
 
     def draw(fig, plt):
         import matplotlib.dates as mdates
         from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-        ax = insight_chart._axes(fig, 0.85, 0.62, 5.55, 2.75)
-        ax.grid(axis='y', color=_GRID, linewidth=0.8)
-        ax.spines['bottom'].set_visible(True)
-        ax.spines['bottom'].set_color(_AXIS)
-
+        x0, x1 = mdates.date2num(min(all_x)), mdates.date2num(max(all_x))
+        margin = max(x1 - x0, 7.0) * 0.03 + 1
         for index, trend in enumerate(shown):
-            color = MEMBER_COLORS[index % len(MEMBER_COLORS)]
+            y_inches = bottom + pitch * (len(shown) - 1 - index)
+            ax = insight_chart._axes(fig, left, y_inches, width, panel)
+            ax.set_xlim(x0 - margin, x1 + margin)
+            ax.set_ylim(y_lo, y_hi)
+            ax.grid(axis='y', color=_GRID, linewidth=0.8)
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=2, min_n_ticks=2))
+            decimals = _tick_decimals(ax.get_yticks())
+            ax.yaxis.set_major_formatter(
+                FuncFormatter(lambda v, _: _tick_label(stat, v, decimals)))
+            ax.tick_params(axis='y', labelsize=9)
+            ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=6))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %-d'))
+            if index == len(shown) - 1:
+                ax.spines['bottom'].set_visible(True)
+                ax.spines['bottom'].set_color(_AXIS)
+            else:
+                ax.tick_params(axis='x', labelbottom=False)
+            if stat.signed:
+                ax.axhline(0, color=_AXIS, linewidth=1.0, zorder=1)
+
+            for other in shown:
+                if other is not trend:
+                    ax.plot([p[0] for p in other.points], [p[1] for p in other.points],
+                            color=_CONTEXT_LINE, linewidth=1.3, zorder=2,
+                            solid_capstyle='round')
             xs = [p[0] for p in trend.points]
             ys = [p[1] for p in trend.points]
-            ax.plot(xs, ys, color=color, linewidth=2.6, zorder=3,
-                    marker='o', markersize=7.5, markeredgecolor=_SURFACE,
-                    markeredgewidth=1.6, solid_capstyle='round')
-            ax.scatter([xs[-1]], [ys[-1]], s=80, color=color,
-                       edgecolors=_SURFACE, linewidths=2, zorder=5)
+            ax.plot(xs, ys, color=_BLUE, linewidth=2.4, zorder=4,
+                    marker='o', markersize=4.5, markeredgecolor=_SURFACE,
+                    markeredgewidth=1.0, solid_capstyle='round')
+            ax.scatter([xs[-1]], [ys[-1]], s=46, color=_BLUE,
+                       edgecolors=_SURFACE, linewidths=1.6, zorder=5)
 
-        if stat.signed:
-            ax.axhline(0, color=_AXIS, linewidth=1.0, zorder=1)
+            ax.annotate(names.get(trend.member_id, '?'), xy=(0, 1),
+                        xycoords='axes fraction', xytext=(0, 5),
+                        textcoords='offset points', color=_TEXT, fontsize=11.5,
+                        fontweight='bold', ha='left', va='bottom')
+            y_mid = (y_lo + y_hi) / 2
+            if trend.recent is not None:
+                _column(ax, 0.9, y_mid, format_value(stat, trend.recent))
+            else:
+                _column(ax, 0.9, y_mid, format_value(stat, trend.overall),
+                        color=_TEXT_SECONDARY)
+            text, color = insight_chart.delta_cell(stat, trend.delta, trend.previous)
+            _column(ax, 1.9, y_mid, text, color=color)
+            if index == 0:
+                _column(ax, 0.9, None, f"last {window} games" if window else 'recent',
+                        header=True)
+                _column(ax, 1.9, None, f"vs {window} before" if window else 'vs before',
+                        header=True)
 
-        all_x = [p[0] for t in shown for p in t.points]
-        x0, x1 = mdates.date2num(min(all_x)), mdates.date2num(max(all_x))
-        span = max(x1 - x0, 7.0)
-        # Room on the right is for the end labels, drawn beside the axes.
-        ax.set_xlim(x0 - span * 0.03 - 1, x1 + span * 0.05 + 1)
-        ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=7))
-        ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %-d'))
-        ax.set_xlabel("Week starting", color=_TEXT_SECONDARY, fontsize=10, labelpad=9)
-
-        values = [p[1] for t in shown for p in t.points]
-        lo, hi = min(values), max(values)
-        pad = (hi - lo) * 0.12 or max(abs(hi) * 0.1, 1.0)
-        lo_lim = lo - pad
-        if not stat.signed and lo >= 0:
-            lo_lim = max(0.0, lo_lim)
-        ax.set_ylim(lo_lim, hi + pad)
-
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
-        decimals = _tick_decimals(ax.get_yticks())
-        ax.yaxis.set_major_formatter(
-            FuncFormatter(lambda v, _: _tick_label(stat, v, decimals)))
-
-        _label_line_ends(ax, shown, names, stat_key)
-
-    return _render(draw, title, subtitle, body_height=3.6)
-
-
-def _label_line_ends(ax, shown: Sequence[MemberTrend], names: Dict[int, str],
-                     stat_key: str) -> None:
-    """Write each member's name and latest value right of their last point.
-
-    There is no legend box, so each label carries its line's colour. Labels
-    are spread by a fixed visual gap when lines end at similar heights,
-    centred on the cluster so they stay next to their own line's end.
-    """
-    stat = STATS[stat_key]
-    lo, hi = ax.get_ylim()
-    height = (hi - lo) or 1.0
-    min_gap = 0.095
-
-    color_of = {t.member_id: MEMBER_COLORS[i % len(MEMBER_COLORS)]
-                for i, t in enumerate(shown)}
-    ends = sorted(((t.points[-1][1] - lo) / height, t) for t in shown)
-    positions = [frac for frac, _ in ends]
-    for _ in range(20):
-        for i in range(1, len(positions)):
-            if positions[i] < positions[i - 1] + min_gap:
-                positions[i] = positions[i - 1] + min_gap
-        if positions[-1] > 0.98:
-            positions[-1] = 0.98
-        for i in range(len(positions) - 2, -1, -1):
-            if positions[i] > positions[i + 1] - min_gap:
-                positions[i] = positions[i + 1] - min_gap
-        if positions[0] < 0.02:
-            positions[0] = 0.02
-
-    for (_, trend), pos in zip(ends, positions):
-        last = trend.points[-1]
-        ax.annotate(
-            f"{names.get(trend.member_id, '?')}  {format_value(stat, last[1])}",
-            xy=(last[0], lo + pos * height),
-            xytext=(10, 0), textcoords='offset points',
-            color=color_of[trend.member_id], fontsize=11.5, fontweight='bold',
-            ha='left', va='center', zorder=6, clip_on=False,
-        )
+    return _render(draw, title, subtitle, body_height=body)

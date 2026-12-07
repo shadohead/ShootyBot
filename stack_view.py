@@ -226,16 +226,17 @@ def _duos(scope: _Scope) -> _Finding:
     lines = []
     for pair in (solid or played)[:3]:
         line = (f"**{names[pair.a]} + {names[pair.b]}**: {pair.win_rate:.0f}% together")
-        if pair.expected is not None:
+        if pair.baseline is not None:
             delta = pair.delta
             if round(delta, win.decimals) == 0:
-                line += f" (expected {pair.expected:.0f}%, about as expected)"
+                line += " (same as the average pair)"
             else:
                 arrow = '▲' if delta > 0 else '▼'
-                line += (f" (expected {pair.expected:.0f}%, "
-                         f"{arrow} {trends.format_value(win, delta, delta=True)})")
+                line += f" ({arrow} {trends.format_value(win, delta, delta=True)} vs the average pair)"
         lines.append(line + f" over {_plural(pair.games, 'game')}")
-    lines.append(f"-# Expected is the average of each member's own {label} win rate.")
+    if played[0].baseline is not None:
+        lines.append(f"-# The average pair wins {played[0].baseline:.0f}% of its {label} "
+                     f"games together; each pair is compared with that.")
     if len(solid) < len(played):
         lines.append(f"-# Top pairs skip pairs with under "
                      f"{stack_insights.MIN_GROUP_GAMES} games together.")
@@ -244,7 +245,7 @@ def _duos(scope: _Scope) -> _Finding:
         lambda: stack_chart.render_duos(
             pairs, short, title, scope.subtitle,
             min_games=stack_insights.MIN_GROUP_GAMES),
-        f"Pair win rates against expected for {scope.names_label} in {label}")
+        f"Pair win rates against the average pair for {scope.names_label} in {label}")
 
 
 def _delta_text(stat_key: str, delta: Optional[float]) -> str:

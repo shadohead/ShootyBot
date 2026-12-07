@@ -175,6 +175,21 @@ class TestBuildSeries:
         assert (point.x.weekday(), point.x.day, point.games) == (0, 30, 2)
         assert point.value == pytest.approx(11 / 102 * 100)
 
+    def test_week_spanning_daylight_saving_change_is_one_bucket(self):
+        # US/Pacific falls back on Sun Nov 1 2026: the Tuesday is PST (-8) and
+        # the Saturday before the change PDT (-7), both in the week of Oct 26.
+        import pytz
+        pacific = pytz.timezone('US/Pacific')
+        before = dict(row(match_id='a'), started_at='2026-10-31T20:00:00+00:00')
+        after = dict(row(match_id='b'), started_at='2026-10-27T20:00:00+00:00')
+        late = dict(row(match_id='c'), started_at='2026-11-01T20:00:00+00:00')
+        kept = trends.filter_rows([before, after, late], ('competitive',), 'all', NOW,
+                                  pacific)
+        (series,) = trends.build_series(kept, 'hs', ('competitive',), 'week')
+        (point,) = series.points
+        assert point.x == datetime(2026, 10, 26)
+        assert point.games == 3
+
     def test_recent_vs_previous_comparison(self):
         rows = self._rows(20, head=10, start=60) + self._rows(20, head=20, start=30)
         for i, r in enumerate(rows):

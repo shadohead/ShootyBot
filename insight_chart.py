@@ -182,6 +182,33 @@ def _tip_label(ax, value: float, y: float, text: str, bold: bool = True) -> None
                 bbox=dict(facecolor=_SURFACE, edgecolor='none', pad=1.5))
 
 
+
+# A change smaller than this share of the value it is compared against is
+# drawn gray with no arrow: within a few percent is noise, and an arrow in
+# red or green would read as a verdict.
+NOTABLE_CHANGE = 0.05
+
+
+def delta_cell(stat: Stat, delta: Optional[float],
+               reference: Optional[float]) -> Tuple[str, str]:
+    """Text and colour for a signed change against ``reference``.
+
+    Green or red, always with an arrow and a sign, only when the change is
+    notable (see ``NOTABLE_CHANGE``); a smaller change keeps its signed
+    number in gray, and one that rounds to nothing reads "same".
+    """
+    if delta is None:
+        return '-', _TEXT_SECONDARY
+    if round(delta, stat.decimals) == 0:
+        return 'same', _TEXT_SECONDARY
+    text = format_value(stat, delta, delta=True)
+    scale = abs(reference) if reference else 0.0
+    if scale and abs(delta) < scale * NOTABLE_CHANGE:
+        return text, _TEXT_SECONDARY
+    better = (delta > 0) == stat.higher_is_better
+    return f"{'▲' if delta > 0 else '▼'} {text}", _GOOD if better else _BAD
+
+
 def _column(ax, inches: float, y: Optional[float], text: str, header: bool = False,
             color: str = _TEXT) -> None:
     """Right-aligned text in a column ``inches`` to the right of the bars; a
@@ -388,14 +415,8 @@ def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io
                 _tip_label(ax, max(value, 0) / scale, y + offset,
                            format_value(stat, value), bold=color == _BLUE)
             _row_label(ax, y, stat.label)
-            gap = metric.warm - metric.cold
-            if round(gap, stat.decimals) == 0:
-                _column(ax, 1.75, y, 'same', color=_TEXT_SECONDARY)
-            else:
-                better = (gap > 0) == stat.higher_is_better
-                _column(ax, 1.75, y,
-                        f"{'▲' if gap > 0 else '▼'} {format_value(stat, gap, delta=True)}",
-                        color=_GOOD if better else _BAD)
+            text, color = delta_cell(stat, metric.warm - metric.cold, metric.cold)
+            _column(ax, 1.75, y, text, color=color)
         _legend(fig, [(_BLUE, 'after a warm-up'), (_NEUTRAL, 'cold')],
                 bottom=0.2 + rows_height + 0.4)
 

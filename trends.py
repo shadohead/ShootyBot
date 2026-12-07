@@ -288,7 +288,14 @@ def filter_rows(rows: Sequence[Dict[str, Any]], modes: Sequence[str],
 
 
 def _bucket_start(dt: datetime, granularity: str) -> datetime:
-    day = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    """The local calendar day (or Monday) ``dt`` falls in, as a naive midnight.
+
+    Keyed on the local date, never on ``dt`` with its time zeroed: that keeps
+    ``dt``'s own UTC offset, so a week spanning a daylight saving change
+    would split into two buckets an hour apart. Naive midnights also plot on
+    their own date, where an aware one is drawn at its UTC instant.
+    """
+    day = datetime.combine(dt.date(), datetime.min.time())
     if granularity == 'week':
         return day - timedelta(days=day.weekday())  # Monday
     return day

@@ -224,7 +224,7 @@ class PairResult(NamedTuple):
     b: int
     games: int              # decided games together
     wins: int
-    expected: Optional[float]       # mean of the two own win rates in the mode
+    baseline: Optional[float]       # the average pair's win rate (all pairs pooled)
 
     @property
     def win_rate(self) -> Optional[float]:
@@ -232,9 +232,9 @@ class PairResult(NamedTuple):
 
     @property
     def delta(self) -> Optional[float]:
-        if self.win_rate is None or self.expected is None:
+        if self.win_rate is None or self.baseline is None:
             return None
-        return self.win_rate - self.expected
+        return self.win_rate - self.baseline
 
 
 def own_win_rate(data: StackData, member_id: int, mode: str) -> Optional[float]:
@@ -245,24 +245,25 @@ def own_win_rate(data: StackData, member_id: int, mode: str) -> Optional[float]:
 
 
 def pair_synergy(data: StackData, mode: str) -> List[PairResult]:
-    """Every pair's win rate together against what their own rates predict.
+    """Every pair's win rate together against the average pair's.
 
     A pair's games are the stack games both members played in, at any stack
-    size. Expected is the mean of the two members' own ``mode`` win rates:
-    what the pair would win if playing together changed nothing. Sorted
-    best first; pairs with no decided games together come last.
+    size. The baseline pools every pair's games, so it weighs each stack
+    game as many times as it holds pairs, exactly as the pairs themselves
+    do: a 5-stack game counts for ten pairs and a duo game for one. Against
+    a per-game baseline every pair would look good whenever big stacks win
+    more; against the members' own win rates a pair would be credited with
+    whoever else tends to play alongside them. Sorted best first; pairs
+    with no decided games together come last.
     """
-    games = games_in_mode(data, mode)
-    own = {m: own_win_rate(data, m, mode) for m in data.member_ids}
-    pairs = []
+    games = [g for g in games_in_mode(data, mode) if g.won is not None]
+    counts = []
     for a, b in combinations(data.member_ids, 2):
-        together = [g for g in games
-                    if a in g.rows and b in g.rows and g.won is not None]
-        expected = None
-        if own[a] is not None and own[b] is not None:
-            expected = (own[a] + own[b]) / 2
-        pairs.append(PairResult(a, b, len(together),
-                                sum(1 for g in together if g.won == 1), expected))
+        together = [g for g in games if a in g.rows and b in g.rows]
+        counts.append((a, b, len(together), sum(1 for g in together if g.won == 1)))
+    total = sum(c[2] for c in counts)
+    baseline = sum(c[3] for c in counts) / total * 100 if total else None
+    pairs = [PairResult(a, b, n, wins, baseline) for a, b, n, wins in counts]
     pairs.sort(key=lambda p: (p.win_rate is None, -(p.win_rate or 0), -p.games))
     return pairs
 
