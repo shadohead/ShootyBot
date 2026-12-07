@@ -213,8 +213,6 @@ class SessionCommands(BaseCommandCog):
     )
     async def show_help(self, ctx: commands.Context, category: str = "all") -> None:
         """Show comprehensive help organized by command categories"""
-        import discord
-        
         category = category.lower()
         
         if category == "all" or category == "main":
