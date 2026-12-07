@@ -196,8 +196,8 @@ class TestCogLoading:
             with patch('logging.info'):
                 await bot.load_cogs()
 
-                # Should load all 5 cogs
-                assert mock_load.call_count == 5
+                # Should load all 6 cogs
+                assert mock_load.call_count == 6
 
                 # Verify cog names
                 loaded_cogs = [call[0][0] for call in mock_load.call_args_list]
@@ -205,6 +205,7 @@ class TestCogLoading:
                 assert "commands.party_commands" in loaded_cogs
                 assert "commands.admin_commands" in loaded_cogs
                 assert "commands.valorant_commands" in loaded_cogs
+                assert "commands.trend_commands" in loaded_cogs
                 assert "handlers.reaction_handler" in loaded_cogs
 
     @pytest.mark.asyncio
@@ -229,7 +230,7 @@ class TestCogLoading:
                 await bot.load_cogs()  # Second call
 
                 # Should only load once
-                assert mock_load.call_count == 5
+                assert mock_load.call_count == 6
 
     @pytest.mark.asyncio
     async def test_load_cogs_handles_errors(self):

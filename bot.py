@@ -13,6 +13,7 @@ from handlers.reaction_handler import restore_party_state_from_reactions
 from match_tracker import get_match_tracker
 from match_stats_display import AdvancedStatsButton
 from economy_chart import warm_up as warm_up_economy_chart
+from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
 from utils import log_error
 from valorant_client import get_valorant_client
 
@@ -144,6 +145,9 @@ class ShootyBot(commands.Bot):
         # Persistent recap button: lets "📊 Advanced Stats" keep working across
         # restarts by reloading the match from the cache via its custom id.
         self.add_dynamic_items(AdvancedStatsButton)
+        # Trend chart controls carry their whole state in their custom ids, so
+        # every /shootytrends message stays interactive across restarts.
+        self.add_dynamic_items(*TREND_DYNAMIC_ITEMS)
         # Pre-warm the (Pi-slow) matplotlib import off the event loop so the
         # first Advanced Stats click after a restart renders instantly instead
         # of eating the one-time import cost. Fire-and-forget; failure is
@@ -351,6 +355,7 @@ class ShootyBot(commands.Bot):
             "commands.party_commands",
             "commands.admin_commands",
             "commands.valorant_commands",
+            "commands.trend_commands",
             "handlers.reaction_handler",
         ]
 
