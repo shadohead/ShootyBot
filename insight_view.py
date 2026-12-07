@@ -170,6 +170,13 @@ def _factors(scope: _Scope) -> _Finding:
     factors = insights.win_factors(rows)
     if not factors:
         need = insights.MIN_GROUP_GAMES
+        if wins >= need and losses >= need:
+            return _Finding(
+                f"{label} has {_plural(wins, 'win')} and "
+                f"{_plural(losses, 'loss', 'losses')} here, but no stat was "
+                f"measured in at least {need} of each, or every stat is the "
+                f"same in wins and losses.\n"
+                f"-# Try a longer range or another mode.", pending=pending)
         return _Finding(
             f"Not enough {label} results in this range to compare: "
             f"{_plural(wins, 'win')} and {_plural(losses, 'loss', 'losses')}, "
@@ -179,20 +186,31 @@ def _factors(scope: _Scope) -> _Finding:
     lines = []
     for factor in factors[:3]:
         stat = trends.STATS[factor.stat]
+        size = 'mixed signal' if factor.mixed else insights.effect_label(factor.effect)
         lines.append(f"**{stat.label}**: {trends.format_value(stat, factor.in_wins)} in wins, "
                      f"{trends.format_value(stat, factor.in_losses)} in losses "
-                     f"({insights.effect_label(factor.effect)})")
+                     f"({size})")
+    if any(factor.mixed for factor in factors):
+        lines.append("-# Mixed signal: per game the stat tends one way, but pooled "
+                     "over every count it goes the other way, so no direction is "
+                     "claimed for it.")
     flat = [trends.STATS[f.stat].label for f in factors if abs(f.effect) < 0.2]
     if flat and len(flat) < len(factors):
         lines.append(f"-# About the same win or lose: {', '.join(flat)}.")
-    elif flat:
+    elif flat and not any(factor.mixed for factor in factors):
         lines = ["Nothing separates your wins from your losses clearly yet."]
 
-    top = factors[0]
-    if abs(top.effect) < 0.2:
-        title = "No stat clearly separates your wins from your losses"
+    # A mixed factor must never headline a direction its own pooled columns
+    # contradict, so the title comes from the first clean factor only.
+    clear = [factor for factor in factors
+             if not factor.mixed and abs(factor.effect) >= 0.2]
+    if not clear:
+        title = "No stat cleanly separates your wins from your losses"
+    elif clear[0].separated:
+        title = (f"{trends.STATS[clear[0].stat].label} completely separates "
+                 f"your wins from your losses")
     else:
-        title = (f"{trends.STATS[top.stat].label} separates your wins from "
+        title = (f"{trends.STATS[clear[0].stat].label} separates your wins from "
                  f"your losses the most")
     subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
                 f"{_plural(wins, 'win')}, {_plural(losses, 'loss', 'losses')}")
@@ -223,26 +241,52 @@ def _levels(scope: _Scope) -> _Finding:
             f"{have} of the {insights.MIN_LEVEL_GAMES} needed.\n"
             f"-# Try a longer range or another mode.", pending=pending)
 
-    low, high = levels[0], levels[-1]
+    low, middle, high = levels[0], levels[1], levels[-1]
     rates = ' → '.join(f"{level.win_rate:.0f}%" for level in levels)
-    gap = high.win_rate - low.win_rate
-    if abs(gap) < 10:
+    sizes = ', '.join(f"{level.label} {_plural(level.games, 'game')}"
+                      for level in levels)
+    # Tie-safe levels are thirds only when their sizes nearly match; uneven
+    # levels are described by their actual sizes, never as thirds.
+    thirds = max(level.games for level in levels) \
+        - min(level.games for level in levels) <= 1
+    if min(level.games for level in levels) < insights.MIN_PER_LEVEL_GAMES:
+        takeaway = (f"Some levels hold too few games to call this yet "
+                    f"(each level needs {insights.MIN_PER_LEVEL_GAMES}).")
+        title = f"Not enough games in every {stat.label} level to call yet"
+    elif max(level.win_rate for level in levels) \
+            - min(level.win_rate for level in levels) < 10:
         takeaway = f"Your win rate barely moves with {stat.label}."
         title = f"Your win rate barely changes with your {stat.label}"
+    elif low.win_rate <= middle.win_rate <= high.win_rate:
+        gap = high.win_rate - low.win_rate
+        takeaway = (f"You win more often in your "
+                    f"high {stat.label} games ({gap:.0f} pts).")
+        title = f"You win more often when your {stat.label} is high"
+    elif low.win_rate >= middle.win_rate >= high.win_rate:
+        gap = low.win_rate - high.win_rate
+        takeaway = (f"You win less often in your "
+                    f"high {stat.label} games ({gap:.0f} pts).")
+        title = f"You win less often when your {stat.label} is high"
+    elif middle.win_rate >= low.win_rate and middle.win_rate >= high.win_rate:
+        takeaway = f"Your win rate peaks in your middle {stat.label} games."
+        title = f"Your win rate peaks in your middle {stat.label} games"
     else:
-        direction = 'more' if gap > 0 else 'less'
-        takeaway = (f"You win {direction} often in your "
-                    f"high {stat.label} games ({abs(gap):.0f} pts).")
-        title = f"You win {direction} often when your {stat.label} is high"
+        takeaway = f"Your win rate dips in your middle {stat.label} games."
+        title = f"Your win rate dips in your middle {stat.label} games"
+    note = ("Low, middle and high are thirds of your own games" if thirds
+            else "Equal values share a level, so these levels are uneven")
     body = (f"Win rate from your low to your high {stat.label} games: **{rates}**\n"
             f"{takeaway}\n"
-            f"-# Low, middle and high are thirds of your own games.")
+            f"-# {note}: {sizes}.")
     games = sum(level.games for level in levels)
     subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
-                f"{_plural(games, 'game')} split into thirds")
+                f"{_plural(games, 'game')} "
+                f"{'split into thirds' if thirds else 'in 3 levels'}")
     return _Finding(
         body,
-        lambda: insight_chart.render_levels(levels, state.stat, title, subtitle),
+        lambda: insight_chart.render_levels(
+            levels, state.stat, title, subtitle,
+            min_games=insights.MIN_PER_LEVEL_GAMES),
         f"{scope.name}'s {label} win rate in low, middle and high {stat.label} games",
         pending)
 
@@ -356,8 +400,16 @@ def _split(scope: _Scope) -> _Finding:
             f"-# Try a longer range or another mode.", pending=pending)
 
     overall = insights.pooled(stat, rows)
-    lines = [f"Overall: **{trends.format_value(stat, overall)}** across "
-             f"{_plural(len(rows), 'game')}"]
+    # The sample behind every number here is the measured (eligible) games,
+    # so that is the count the card states and thresholds on.
+    eligible = sum(1 for r in rows if trends.row_contributes(state.stat, r))
+    if eligible < len(rows):
+        lines = [f"Overall: **{trends.format_value(stat, overall)}** across "
+                 f"{_plural(eligible, 'game')} with {stat.label} "
+                 f"({_plural(len(rows), 'game')} in range)"]
+    else:
+        lines = [f"Overall: **{trends.format_value(stat, overall)}** across "
+                 f"{_plural(len(rows), 'game')}"]
     title = f"{stat.label} by {dimension.lower()}"
     solid = [g for g in groups if g.games >= _MIN_SPLIT_GAMES]
     if len(solid) >= 2:
@@ -372,15 +424,18 @@ def _split(scope: _Scope) -> _Finding:
             where = _SPLIT_PHRASES[state.dimension]
             title = (f"{stat.label} is best {where.format(best.label)}, "
                      f"worst {where.format(worst.label)}")
-        if len(solid) < len(groups):
-            lines.append(f"-# Best and worst skip groups with under "
-                         f"{_MIN_SPLIT_GAMES} games.")
+    if len(solid) < len(groups):
+        lines.append(f"-# Best and worst skip groups with under "
+                     f"{_MIN_SPLIT_GAMES} measured games.")
     if state.dimension == 'session':
         hours = int(insights.SESSION_GAP.total_seconds() // 3600)
-        lines.append(f"-# A break of {hours} hours or more starts a new session.")
+        lines.append(f"-# A gap of {hours} hours or more between game starts "
+                     f"starts a new session. Sessions count games in every "
+                     f"mode; this split shows {label} games only.")
 
-    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
-                f"{_plural(len(rows), 'game')}")
+    count = (_plural(eligible, 'game') + ' with data' if eligible < len(rows)
+             else _plural(len(rows), 'game'))
+    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  {count}")
     return _Finding(
         '\n'.join(lines),
         lambda: insight_chart.render_breakdown(groups, state.stat, overall, title,
@@ -423,6 +478,17 @@ async def build_insight_message(state: InsightState, guild: Optional[discord.Gui
     if body is None:
         now, tz = datetime.now(timezone.utc), _timezone()
         rows = trends.filter_rows(data.rows, _MODE_ORDER, state.range, now, tz)
+        if state.view == 'split' and state.dimension == 'session':
+            # Session positions come from the full history in every mode, so
+            # a session that began before the range keeps its positions.
+            full = trends.filter_rows(data.rows, _MODE_ORDER, 'all', now, tz)
+            insights.annotate_session_positions(full)
+            by_key = {(r.get('match_id'), r.get('puuid'), r['_dt']):
+                      r['_session_pos'] for r in full}
+            for r in rows:
+                position = by_key.get((r.get('match_id'), r.get('puuid'), r['_dt']))
+                if position is not None:
+                    r['_session_pos'] = position
         finding = _VIEW_BUILDERS[state.view](_Scope(state, data.name, rows, range_label))
         body = finding.body
         if finding.render is not None:

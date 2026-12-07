@@ -21,6 +21,7 @@ The charts are built to be read in a few seconds on a phone:
 
 import io
 import logging
+import math
 import textwrap
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -257,13 +258,17 @@ def render_factors(factors: Sequence[Factor], title: str,
     rows_height = len(shown) * pitch
 
     def color_of(factor: Factor) -> str:
-        if abs(factor.effect) < _NO_EFFECT:
+        # A mixed factor's pooled columns point the other way, so it gets no
+        # directional colour: gray, with the row labelled "(mixed)".
+        if factor.mixed or abs(factor.effect) < _NO_EFFECT:
             return _NEUTRAL
         return _BLUE if factor.effect > 0 else _RED
 
     def draw(fig, plt):
         ax = _row_axes(fig, len(shown), pitch, left=2.25, bottom=0.62, width=2.75)
-        effects = [f.effect for f in shown]
+        # Complete separation has no finite effect, so it stays out of the
+        # scale maths and is labelled in words instead of drawn as a bar.
+        effects = [f.effect for f in shown if not math.isinf(f.effect)] or [0.0]
         # Always reach the "big gap" mark, so a bar can be read against it.
         hi = max(max(effects) * 1.06, _BIG_EFFECT * 1.25)
         lo = min(min(effects) * 1.06, 0)
@@ -285,8 +290,18 @@ def render_factors(factors: Sequence[Factor], title: str,
         for i, factor in enumerate(shown):
             y = len(shown) - 1 - i
             stat = STATS[factor.stat]
-            _bar(ax, 0, factor.effect, y, color_of(factor), thickness=34)
-            _row_label(ax, y, stat.label)
+            if factor.separated:
+                ax.annotate('completely separates', xy=(0, y),
+                            xytext=(7 if factor.effect > 0 else -7, 0),
+                            textcoords='offset points',
+                            color=_BLUE if factor.effect > 0 else _RED,
+                            fontsize=10.5, fontweight='bold',
+                            ha='left' if factor.effect > 0 else 'right',
+                            va='center', zorder=6)
+            else:
+                _bar(ax, 0, factor.effect, y, color_of(factor), thickness=34)
+            _row_label(ax, y, f"{stat.label} (mixed)" if factor.mixed
+                       else stat.label)
             _column(ax, 1.15, y, format_value(stat, factor.in_wins))
             _column(ax, 2.35, y, format_value(stat, factor.in_losses),
                     color=_TEXT_SECONDARY)
@@ -309,13 +324,16 @@ def render_factors(factors: Sequence[Factor], title: str,
 # ---------------------------------------------------------------------------
 
 def render_levels(levels: Sequence[Level], stat_key: str, title: str,
-                  subtitle: str = '') -> Optional[io.BytesIO]:
+                  subtitle: str = '', min_games: int = 1) -> Optional[io.BytesIO]:
+    """``min_games``: levels with fewer games are drawn gray, as too few to trust."""
     if not levels:
         return None
     stat = STATS[stat_key]
     games = sum(level.games for level in levels)
     overall = sum(level.wins for level in levels) / games * 100
     pitch = 0.68
+    rows_height = len(levels) * pitch
+    thin = [level for level in levels if level.games < min_games]
 
     def draw(fig, plt):
         ax = _row_axes(fig, len(levels), pitch, left=3.0, bottom=0.3, width=4.0)
@@ -324,13 +342,19 @@ def render_levels(levels: Sequence[Level], stat_key: str, title: str,
         _reference_line(ax, overall, f"overall {overall:.0f}%")
         for i, level in enumerate(levels):
             y = len(levels) - 1 - i
-            _bar(ax, 0, level.win_rate, y, _BLUE, thickness=40)
+            _bar(ax, 0, level.win_rate, y,
+                 _NEUTRAL if level in thin else _BLUE, thickness=40)
             _tip_label(ax, level.win_rate, y, f"{level.win_rate:.0f}% won")
             _row_label(ax, y, f"{level.label} {stat.label}",
                        f"{format_value(stat, level.low)} to {format_value(stat, level.high)}"
                        f"  ·  {level.games} games")
+        if thin:
+            _legend(fig, [(_BLUE, f"{min_games} or more games"),
+                          (_NEUTRAL, f"under {min_games} games: too few to trust")],
+                    bottom=0.3 + rows_height + 0.42)
 
-    return _render(draw, title, subtitle, body_height=0.3 + len(levels) * pitch + 0.4)
+    return _render(draw, title, subtitle,
+                   body_height=0.3 + rows_height + (0.78 if thin else 0.4))
 
 
 # ---------------------------------------------------------------------------
