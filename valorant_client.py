@@ -1379,6 +1379,8 @@ class ValorantClient(BaseAPIClient):
                 still_missing = []
                 for mid in missing:
                     stored = database_manager.get_stored_match(mid)
+                    if stored:
+                        self._record_positions(stored)
                     row = self.build_match_stats_row(stored, puuid) if stored else None
                     if row:
                         new_rows.append((puuid, mid, row))
@@ -1398,6 +1400,7 @@ class ValorantClient(BaseAPIClient):
                             continue
                         database_manager.store_match(mid, match)
                         if mid in still_missing:
+                            self._record_positions(match)
                             row = self.build_match_stats_row(match, puuid)
                             if row:
                                 new_rows.append((puuid, mid, row))
@@ -1407,6 +1410,8 @@ class ValorantClient(BaseAPIClient):
                 # Fetch the remainder individually (bounded per call)
                 for mid in still_missing[:self.MAX_DETAIL_FETCHES]:
                     match = await self.get_match_details(mid)
+                    if match:
+                        self._record_positions(match)
                     row = self.build_match_stats_row(match, puuid) if match else None
                     if row:
                         new_rows.append((puuid, mid, row))
@@ -1440,6 +1445,7 @@ class ValorantClient(BaseAPIClient):
                     database_manager.store_match(mid, match)
                 if mode_norm == 'competitive' and not self._is_competitive_match(match):
                     continue
+                self._record_positions(match)
                 row = self.build_match_stats_row(match, puuid)
                 if not row:
                     continue
@@ -1735,6 +1741,19 @@ class ValorantClient(BaseAPIClient):
                 self._rich_backfill_failed.add(match_id)
                 log_error(f"backfilling match analysis for {match_id}", e)
 
+    def _record_positions(self, match_data):
+        """Reuse full payloads; geometry refresh is asynchronous and optional."""
+        from position_geometry import geometry_cache
+        from position_store import record
+        match_id = self._match_id_of(match_data)
+        if match_id:
+            try:
+                geometry_cache.schedule_refresh()
+                record(database_manager, match_id, match_data,
+                       side_resolver=self._attacking_team_by_round)
+            except Exception as e:
+                log_error(f"recording formations for {match_id}", e)
+
     def record_match_stats_for_players(self, match_data: Dict[str, Any],
                                        puuids: List[str]) -> int:
         """Compute and persist per-match stat rows for the given players.
@@ -1746,6 +1765,7 @@ class ValorantClient(BaseAPIClient):
         if not match_id:
             return 0
 
+        self._record_positions(match_data)
         entries = []
         light_entries = []
         for puuid in {p for p in puuids if p}:

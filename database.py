@@ -76,6 +76,9 @@ class DatabaseManager:
         with self._lock:
             conn = self._get_connection()
             try:
+                from position_store import init_schema as init_position_schema
+                init_position_schema(conn)
+
                 # Users table
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS users (
