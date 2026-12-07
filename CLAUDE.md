@@ -674,17 +674,22 @@ Rules that are easy to break:
 - The labels describe all five teammates, with controls for at least two selected members or all selected members present.
 - `positions.py` is pure and normalizes v2/v3 and v4 events without additional Henrik requests.
 - Choose the earliest timestamped snapshot and add only the absent victim's death location from that same kill; never repair it with another event's positions.
-- Reject unsupported modes, non-5v5 rosters, missing positions, missing/unknown earlier kill times, simultaneous first kills, unknown/conflicting sides, unknown regions, late snapshots and plant/post-plant observations.
+- Reject unsupported modes, non-5v5 rosters, missing positions, missing/unknown earlier kill times, simultaneous first kills, unknown/conflicting sides, late snapshots and plant/post-plant observations.
+- Henrik fills every v2/v3 round's `plant_events`/`defuse_events` with time 0 and no actor when nothing happened.
+  A plant or defuse is real only when `bomb_planted`/`bomb_defused` says so (or, without the flag, an actor exists); otherwise every first kill reads as post-plant.
 - The existing side resolver supplies v2/v3 halves and conservative overtime inference; contradictory plant evidence invalidates regulation sides, and v4 role strings require recognized values and consistency with plants.
 - Complete-link groups have maximum diameter 2,500 world units; the isolated +1 must be at least 3,000 units from every member of the four-player core.
 - A possible lurk additionally requires attack and a distinct contemporaneous tactical region from the core, never merely a different eventual plant site.
 - Regions use nearest valorant-api.com callouts within 1,800 units with a 350-unit margin over the next different region, preserving named A/Mid/B/C/spawn occupancy rather than sorting counts.
+  A player between callouts keeps the round (shapes use distances only) and is "unclear" in the site split; region-based labels (stacked, possible lurk) never count an unclear player.
+  On live data this kept about a third of team-rounds that region ambiguity used to discard.
 - These distances and the 30s cutoff are reviewable hypotheses, not validated tactical boundaries; the facts also retain the 15s sensitivity flag.
 - `position_geometry.py` stores only small parsed callouts under DATA_DIR, with a content hash, atomic replacement, last-good fallback and at most one fetch attempt per day, including failed attempts across restarts.
 - Geometry refresh runs in the background and never waits in a card build.
 - `match_round_positions` and `match_position_analysis` retain compact facts and explicit empty-analysis status independently of raw Henrik cache eviction.
 - `ValorantClient._record_positions` runs before the per-player recording loop and on full-match stats paths; rich backfill reuses that recorder.
 - A rules or geometry change replaces that match's facts atomically; viewing formations schedules at most three retained raw matches on one background worker with zero Henrik calls.
+  Shared games with no analysis under the current rules and geometry (`position_store.unanalysed`) also go to the bounded rich backfill, which fetches full matches through the shared limiter and records positions, and the card footer counts them.
 - Raw `henrik_matches` is size-limited and can be evicted, so missing older analyses cannot always be rebuilt without the existing explicit rich-fetch workflow.
 - Positional joins require actual payload team IDs, never the older equal-result fallback, and deduplicate match + team + round.
 - Win rates pool decided round wins/counts, never game percentages; coverage is the classified share of all team-rounds in scope, including excluded and unanalysed ones from saved scoreboard totals.

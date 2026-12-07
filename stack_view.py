@@ -548,15 +548,21 @@ def _formation_result(scope, lurk):
     """Saved position facts for the stack's games, aggregated for this card."""
     from position_geometry import geometry_cache
     from position_insights import lurk_formations, setup_formations
-    from position_store import load, schedule_cached_backfill
+    from position_store import load, schedule_cached_backfill, unanalysed
     ids = [r['match_id'] for rows in scope.data.rows_by_member.values() for r in rows
            if r.get('mode') == scope.state.mode]
     schedule_cached_backfill(database_manager, ids, valorant_client._attacking_team_by_round)
     aggregate = lurk_formations if lurk else setup_formations
-    return aggregate(scope.data.rows_by_member, load(database_manager, ids),
-                     scope.state.mode, geometry_cache.snapshot()['hash'],
-                     scope.state.presence == 'all',
-                     None if scope.state.map_key == 'all' else scope.state.map_key)
+    geometry = geometry_cache.snapshot()['hash']
+    result = aggregate(scope.data.rows_by_member, load(database_manager, ids),
+                       scope.state.mode, geometry, scope.state.presence == 'all',
+                       None if scope.state.map_key == 'all' else scope.state.map_key)
+    # Shared games with no position analysis yet: one row each for the
+    # bounded full-match backfill, which records positions as it goes.
+    shared = {key[0]: next(iter(members.values()))
+              for key, members in result['groups'].items()}
+    missing = unanalysed(database_manager, shared, geometry)
+    return result, tuple(row for match_id, row in shared.items() if match_id in missing)
 
 
 def _formation_scope_lines(scope, result) -> List[str]:
@@ -588,9 +594,7 @@ def _formation_footer(result) -> List[str]:
 
 
 def _no_formation_rows(lines: List[str]) -> None:
-    lines.append("Limited data: no classified rounds for these filters yet. "
-                 "Stored full matches are analysed a few at a time, so check again in a "
-                 "minute. Matches evicted from the cache cannot be rebuilt here.")
+    lines.append("Limited data: no classified rounds for these filters yet.")
 
 
 def _gate_note(rows, text: str, lines: List[str]) -> None:
@@ -611,7 +615,7 @@ def _formation_render(render, rows):
 
 def _setups(scope):
     from position_insights import MIN_GAMES, MIN_SETUP_ROUNDS
-    result = _formation_result(scope, lurk=False)
+    result, pending = _formation_result(scope, lurk=False)
     side = scope.state.side
     rows = [r for r in result['rows'] if side == 'all' or r['side'] == side]
     lines = _formation_scope_lines(scope, result)
@@ -638,7 +642,7 @@ def _setups(scope):
         lambda: stack_chart.render_setups(rows, title, scope.subtitle), rows)
     return _Finding('\n'.join(lines), render if rows else None,
                     f"Round win rate by team shape for {scope.names_label} "
-                    f"in {scope.mode_label}")
+                    f"in {scope.mode_label}", pending)
 
 
 def _setups_title(rows) -> str:
@@ -655,7 +659,7 @@ def _setups_title(rows) -> str:
 
 def _lurk(scope):
     from position_insights import MIN_GAMES, MIN_LURK_ROUNDS, MIN_OTHER_ROUNDS
-    result = _formation_result(scope, lurk=True)
+    result, pending = _formation_result(scope, lurk=True)
     rows = result['rows']
     lines = _formation_scope_lines(scope, result)
     if not rows:
@@ -686,7 +690,7 @@ def _lurk(scope):
         lambda: stack_chart.render_lurk(rows, scope.chart_names, title, scope.subtitle), rows)
     return _Finding('\n'.join(lines), render if rows else None,
                     f"Attack round win rate with each member as the possible lurk, "
-                    f"for {scope.names_label} in {scope.mode_label}")
+                    f"for {scope.names_label} in {scope.mode_label}", pending)
 
 
 def _lurk_title(rows, names) -> str:
@@ -815,8 +819,10 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
     footer_bits = []
     if finding is not None and finding.pending:
         valorant_client.schedule_rich_backfill(list(finding.pending))
+        needs = ('Positions' if state.view in ('setups', 'lurk')
+                 else 'Attack/defense, KAST and other round stats')
         footer_bits.append(
-            f"⏳ Attack/defense, KAST and other round stats need full match analysis: "
+            f"⏳ {needs} need full match analysis: "
             f"{len(finding.pending)} of these games aren't analysed yet. A few are "
             f"processed each time - press 🔄 in a minute")
     if any(d.sync_failed for d in datas) and finding is not None:

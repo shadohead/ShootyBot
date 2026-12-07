@@ -8,7 +8,7 @@ import collections
 import itertools
 import math
 
-RULES_VERSION = "formations-1"
+RULES_VERSION = "formations-2"
 # Reviewable hypotheses, not learned or validated tactical boundaries.
 EARLY_MS = 30_000
 SENSITIVITY_MS = 15_000
@@ -167,6 +167,11 @@ def normalize(raw):
                 )
                 or {}
             )
+            # Henrik fills every v2/v3 round's plant/defuse block, with time 0
+            # and no actor when nothing happened: only a flag or actor is proof.
+            flag = "bomb_planted" if kind == "plant" else "bomb_defused"
+            if not (r[flag] if isinstance(r.get(flag), bool) else actor):
+                continue
             pos = locations(
                 e.get("player_locations" if v4 else "player_locations_on_" + kind)
             )
@@ -474,8 +479,8 @@ def analyze_positions(raw, geometry, rules_version=RULES_VERSION, side_resolver=
                 reasons.append("map-unverified")
             if not r["attacker"]:
                 reasons.append("side-unknown")
-            if "?" in counts:
-                reasons.append("ambiguous-region")
+            # A player between callouts keeps the round: shapes come from distances
+            # alone, and region-based labels below need every region they use.
             side = (
                 ("attack" if team == r["attacker"] else "defense")
                 if r["attacker"]
