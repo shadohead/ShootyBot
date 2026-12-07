@@ -499,6 +499,9 @@ Rules that are easy to break:
 
 - **Ratios come from summed counts, never averaged percentages.**
   A day's headshot % is `sum(head) / sum(shots)`, so a short warm-up game can't swing it.
+- **A game whose own ratio is undefined still pools.**
+  A deathless game has no single-game K/D, but `trends.row_contributes` keeps its kills in every daily, weekly, overall and comparison-window pool.
+  Only its raw per-game point stays absent.
 - **Absent inputs mean no point, not zero.**
   Free-for-all Deathmatch has no rounds and Riot publishes no hit or damage breakdown for it (shots and damage are all 0 in the payload), so headshot %, ADR, ACS and KAST cannot be computed there.
   K/D and kills per game work in every mode.
@@ -527,7 +530,7 @@ Rules that are easy to break:
 It has five views, switched with a select on the card:
 
 - `factors` - stats ranked by how sharply they separate wins from losses.
-- `levels` - win rate in the low, middle and high third of games for one stat.
+- `levels` - win rate in the low, middle and high games for one stat (tie-safe levels that aim at thirds).
 - `link` - one stat against another as a scatter with a fitted line, within a mode or across modes (for example Team Deathmatch headshot % against Competitive attack win %).
 - `warmup` - games that followed a deathmatch or team deathmatch within 2 hours against games played cold.
 - `split` - one stat by map, agent, game of the session or weekday.
@@ -543,13 +546,28 @@ Rules that are easy to break:
 
 - **Win factors rank by a standardised effect size (Cohen's d over per-game values), but display levels pooled from counts.**
   The effect size is what makes a 3 point headshot gap comparable with a 0.3 K/D gap.
+  The pooled levels include every game carrying the stat's inputs, including games whose own value is undefined.
+- **Complete separation is shown, not dropped.**
+  When every win shares one value and every loss another, Cohen's d has no finite value and `Factor.effect` is infinite (`Factor.separated`).
+  Charts label it "completely separates" in words and keep it out of the bar scale instead of inventing a finite width.
+- **Mixed signals claim no direction.**
+  When the per-game effect and the pooled in-wins / in-losses columns point opposite ways (`Factor.mixed`, via `insights.directions_disagree`), the row is drawn gray, labelled mixed, and excluded from the chart title.
+  A directional bar next to pooled columns going the other way would contradict the numbers beside it, so mixed rows keep only their bar's magnitude and an explanation in the body.
 - **Across modes a point is a calendar day on which both modes were played**, since no single game carries both stats.
   Win rate is all-or-nothing in one game, so any link involving it is per day too.
 - **Every result carries its sample size and nothing is concluded below the `insights.MIN_*` thresholds.**
+  The sample is always the eligible games: those carrying the chosen stat's inputs (`trends.row_contributes`), never every game in range.
+  One analysed KAST game plus four unanalysed ones is one eligible game in `insights.Group.games`, in the split view's thresholds, and in the overall counts the card states.
   The card says what is missing instead of drawing a chart from a handful of games.
 - **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
 - **Games with the same stat value always share a level** (`insights._tie_safe_cut`).
   Splitting a tie would sort equal games into "Low" and "High" arbitrarily and invent a pattern, so a stat that barely varies yields no levels at all.
+- **Levels get a verdict only with `insights.MIN_PER_LEVEL_GAMES` games in every level, and are called thirds only when their sizes nearly match.**
+  The verdict considers all three win rates, so a middle peak or dip is named as one instead of compared end to end.
+  The body states each level's actual size, and below-minimum levels are drawn gray.
+- **A session is a start-to-start run across every mode.**
+  A gap of `insights.SESSION_GAP` (3 hours) or more between two game starts starts a new session.
+  Positions are stamped from the full history in every mode (`insights.annotate_session_positions`) before the range trims it, so the range edge never relabels a session's second game as its first.
 - **Chart titles state the finding, not the axes** ("You win more often after a warm-up").
   `insight_view` writes the title from the same numbers as the body text; the subtitle carries player, mode, range and sample size.
 - **Every insights bar chart is the same list**: name on the left, thin bar rounded at the data end (`insight_chart._bar`), value at the tip, supporting numbers in aligned columns, no value axis to read.
@@ -592,21 +610,30 @@ Rules that are easy to break:
 - **Two members played together when both have a row for the same `match_id` on the same team.**
   The `team` column of `player_match_light` decides it when both rows carry one.
   Older rows have no team, so they fall back to equal non-null `won` values.
+  Known teams are partitioned first, and an unknown-team row joins a partition only when its result is compatible with exactly one of them, so it can never chain known opponents into one group.
   Rows that cannot be decided either way are not together.
   Free-for-all deathmatch has no teams and is never together, so the card offers team modes only.
 - **A stack game is one match counted once, however many members were in it.**
   Solo groups pool member-games instead, and the chart says so.
   A member's several linked accounts are merged before matching, so an alt still counts as the same member.
+- **One Riot account linked to two members is left out and named.**
+  `stack_insights.overlapping_puuids` drops that account's rows before anything is counted, so one player can never count as two stack members.
+  The card's footer warns which members share the account.
 - **Pairs are compared with the average pair, never with the members' own win rates.**
   A 5-stack game counts for ten pairs and a duo game for one, so the baseline pools every pair's games the same way.
   Own win rates would credit a pair with a strong third member, and a per-game baseline makes every pair look good whenever big stacks win more.
 - **Impact reuses the win-factors effect size.**
   Each member is ranked by Cohen's d of the chosen stat between their stack wins and stack losses, with levels pooled from counts.
+  It inherits the complete-separation and mixed-signal handling, and its not-enough-data state counts per-member measured wins and losses (`stack_insights.impact_samples`), never the stack's global results.
 - **Five snowflakes do not fit in a custom id.**
   The `insight_stacks` table maps the sorted member list to a short id, and custom ids (`shooty:stk:<control>:<stack id>:<view>:<range>:<mode>:<stat>`) carry that id.
   Mode indexes stay append-only, as in trends and insights.
 - **Every result carries its sample size and nothing is concluded below the `stack_insights.MIN_*` thresholds.**
-  Groups under the minimum are drawn gray and are never named best or worst.
+  Sample sizes are eligible games carrying the stat's inputs, as in the insights card.
+  Groups under the minimum are drawn gray with their changes uncoloured, and are never named best or worst.
+  Insufficient, unavailable, flat and changed stay separate states: a compare with no member eligible on both sides says there are not enough games, never that nothing changes.
+  A trend rise needs the recent-vs-previous window and a leader needs `MIN_GROUP_GAMES` stack games, so two sparse weekly points cannot bypass the minimum.
+  Pairs, sizes or members tied at the top are called tied rather than singling one out.
 - **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
   Chart titles state the finding, and the subtitle carries the stack's names, mode, range and games together.
   Members without history are named in the footer and left out rather than read as zeros.
