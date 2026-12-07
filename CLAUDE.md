@@ -615,7 +615,7 @@ Rules that are easy to break:
 
 `/shootystack [player1..player5] [view]` analyses a stack of 2 to 5 Discord members who queue together.
 With no players named it uses this channel's queued members plus the author.
-It has six views, switched with a select on the card:
+It has eight views, switched with a select on the card:
 
 - `together` - win rate solo, as a duo, as a trio and in bigger stacks.
 - `duos` - each pair's win rate together against the average pair's (all pairs' games pooled).
@@ -663,6 +663,35 @@ Rules that are easy to break:
 - **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
   Chart titles state the finding, and the subtitle carries the stack's names, mode, range and games together.
   Members without history are named in the footer and left out rather than read as zeros.
+
+#### Formations
+
+- `setups` shows your team's formation in shared games at first contact, separated by map, attack/defense and 0-15s/15-30s observation bands.
+- `lurk` shows each selected member's isolated attack observations versus that member's other eligible attack rounds on the same map and timing band.
+- The labels describe all five teammates, with controls for at least two selected members or all selected members present.
+- `positions.py` is pure and normalizes v2/v3 and v4 events without additional Henrik requests.
+- Choose the earliest timestamped snapshot and add only the absent victim's death location from that same kill; never repair it with another event's positions.
+- Reject unsupported modes, non-5v5 rosters, missing positions, missing/unknown earlier kill times, simultaneous first kills, unknown/conflicting sides, unknown regions, late snapshots and plant/post-plant observations.
+- The existing side resolver supplies v2/v3 halves and conservative overtime inference; contradictory plant evidence invalidates regulation sides, and v4 role strings require recognized values and consistency with plants.
+- Complete-link groups have maximum diameter 2,500 world units; the isolated +1 must be at least 3,000 units from every member of the four-player core.
+- A possible lurk additionally requires attack and a distinct contemporaneous tactical region from the core, never merely a different eventual plant site.
+- Regions use nearest valorant-api.com callouts within 1,800 units with a 350-unit margin over the next different region, preserving named A/Mid/B/C/spawn occupancy rather than sorting counts.
+- These distances and the 30s cutoff are reviewable hypotheses, not validated tactical boundaries; the facts also retain the 15s sensitivity flag.
+- `position_geometry.py` stores only small parsed callouts under DATA_DIR, with a content hash, atomic replacement, last-good fallback and at most one fetch attempt per day, including failed attempts across restarts.
+- Geometry refresh runs in the background and never waits in a card build.
+- `match_round_positions` and `match_position_analysis` retain compact facts and explicit empty-analysis status independently of raw Henrik cache eviction.
+- `ValorantClient._record_positions` runs before the per-player recording loop and on full-match stats paths; rich backfill reuses that recorder.
+- A rules or geometry change replaces that match's facts atomically; viewing formations schedules at most three retained raw matches on one background worker with zero Henrik calls.
+- Raw `henrik_matches` is size-limited and can be evicted, so missing older analyses cannot always be rebuilt without the existing explicit rich-fetch workflow.
+- Positional joins require actual payload team IDs, never the older equal-result fallback, and deduplicate match + team + round.
+- Win rates pool decided round wins/counts, never game percentages; coverage includes excluded and unanalysed team-rounds from saved scoreboard totals.
+- Setup evidence requires 30 decided rounds and five games per group; member comparisons require 20 candidate and 30 other rounds with five games each, and both require 60% eligible map coverage.
+- Below gates, show gray counts and limited data with no ranking or verdict; intervals above gates resample whole games in a bounded deterministic bootstrap.
+- Formation custom-id suffixes are optional, leaving old message IDs decodable; append view keys and never change existing keys or mode indexes.
+- PNG keys include formation rules, geometry and result content so analysis changes invalidate the chart.
+- Snapshots occur at kills/plant only, callouts are sparse labels rather than reviewed polygons, and proximity does not imply trade access through walls.
+- Use association wording and "possible lurk", never tactical intent, continuous paths or a recommendation to lurk more.
+- Real full-match/manual-label validation and actual Pi latency/peak-memory measurement remain necessary before claiming classifier accuracy.
 
 ### Configuration:
 - `HENRIK_API_KEY` (required by Henrik), `HENRIK_REQUESTS_PER_MINUTE` (Basic=30, Advanced=90),

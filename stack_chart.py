@@ -340,3 +340,67 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
                         header=True)
 
     return _render(draw, title, subtitle, body_height=body)
+
+# ---------------------------------------------------------------------------
+# First-contact formations: counts always visible, gray below evidence gates
+# ---------------------------------------------------------------------------
+
+def _render_formations(rows, names, title, subtitle, lurk=False):
+    if not rows:
+        return None
+    shown = rows[:12]
+    pitch = 0.74
+    bottom = 0.55
+    height = len(shown) * pitch
+
+    def draw(fig, plt):
+        ax = _row_axes(fig, len(shown), pitch, left=2.75, bottom=bottom, width=2.0)
+        ax.set_xlim(0, 125)
+        ax.axvline(0, color=_AXIS, linewidth=1, zorder=4)
+        _column(ax, .80, None, 'wins/rounds', header=True)
+        _column(ax, 1.65, None, 'games', header=True)
+        _column(ax, 2.55, None, 'other' if lurk else 'coverage', header=True)
+        for i, row in enumerate(shown):
+            y = len(shown) - 1 - i
+            color = _BLUE if row['sufficient'] else _NEUTRAL
+            rate = row['rate']
+            if rate is not None:
+                _bar(ax, 0, rate, y, color, thickness=25)
+                _tip_label(ax, rate, y, f"{rate:.0f}%")
+            if row['interval']:
+                ax.plot(row['interval'], [y, y], color=_TEXT_SECONDARY, linewidth=1, zorder=5)
+            label = names.get(row.get('member'), '?') if lurk else row['label']
+            # Wrap long occupancy strings; never silently truncate site counts.
+            import textwrap
+            label = '\n'.join(textwrap.wrap(label, 27))
+            detail = f"{row['map']} | {'attack' if lurk else row['side']} | {row['band']}"
+            _row_label(ax, y + .12, label, detail)
+            _column(ax, .80, y, f"{row['wins']}/{row['rounds']}")
+            _column(ax, 1.65, y, str(row['games']), color=_TEXT_SECONDARY)
+            if lurk:
+                o = row['other']
+                comparison = f"{o['rate']:.0f}%" if row['sufficient'] else 'limited'
+                _column(ax, 2.55, y, comparison, color=_TEXT_SECONDARY)
+                _column(ax, 2.55, y - .25, f"{o['wins']}/{o['rounds']} · {o['games']}g",
+                        color=_TEXT_SECONDARY)
+            else:
+                _column(ax, 2.55, y, f"{row['coverage']:.0%}", color=_TEXT_SECONDARY)
+            detail_time = (f"median {row['median_seconds']:.1f}s"
+                           if row['median_seconds'] is not None else 'no candidates')
+            _column(ax, .85, y - .28,
+                    detail_time + ('' if row['sufficient'] else ' · limited data'),
+                    color=_TEXT_SECONDARY)
+        _legend(fig, [(_BLUE, 'meets evidence gates'), (_NEUTRAL, 'limited data / comparison')],
+                bottom=bottom + height + .35)
+        fig.text(.04, .025, 'Association only; possible lurk describes separation, not intent.',
+                 color=_TEXT_SECONDARY, fontsize=9)
+
+    return _render(draw, title, subtitle, body_height=bottom + height + .75)
+
+
+def render_setups(rows, title='First-contact formations observed', subtitle=''):
+    return _render_formations(rows, {}, title, subtitle)
+
+
+def render_lurk(rows, names, title='Possible lurk observations', subtitle=''):
+    return _render_formations(rows, names, title, subtitle, lurk=True)
