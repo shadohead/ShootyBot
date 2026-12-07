@@ -23,6 +23,7 @@ size and the callers refuse to draw conclusions below ``MIN_*`` thresholds.
 Rows must come from ``trends.filter_rows`` (they need ``_dt``).
 """
 
+import math
 from datetime import datetime
 from itertools import combinations
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -88,6 +89,25 @@ class StackData(NamedTuple):
     member_ids: Tuple[int, ...]
     rows_by_member: Dict[int, List[Dict[str, Any]]]
     games: List[StackGame]
+    # Riot accounts linked to more than one member: (puuid, member ids).
+    # Their rows are left out entirely (see build_stack_data).
+    overlaps: Tuple[Tuple[str, Tuple[int, ...]], ...] = ()
+
+
+def overlapping_puuids(rows_by_member: Dict[int, Sequence[Dict[str, Any]]]
+                       ) -> Tuple[Tuple[str, Tuple[int, ...]], ...]:
+    """Riot accounts appearing under more than one member, in stack order.
+
+    One Riot player linked to two Discord members must never count as two
+    stack members: their identity in a match is ambiguous, so callers drop
+    those rows and tell the user rather than fabricate a duo from one player.
+    """
+    owners: Dict[str, List[int]] = {}
+    for member_id, rows in rows_by_member.items():
+        for puuid in {r.get('puuid') for r in rows if r.get('puuid')}:
+            owners.setdefault(puuid, []).append(member_id)
+    return tuple((puuid, tuple(members))
+                 for puuid, members in sorted(owners.items()) if len(members) > 1)
 
 
 def build_stack_data(rows_by_member: Dict[int, Sequence[Dict[str, Any]]]) -> StackData:
@@ -95,39 +115,29 @@ def build_stack_data(rows_by_member: Dict[int, Sequence[Dict[str, Any]]]) -> Sta
 
     ``rows_by_member`` maps a Discord id to that member's rows across all of
     their linked accounts (each row carries its ``puuid`` and ``match_id``),
-    so a member on an alt account still counts as themselves. Rows for one
-    match are grouped with the pairwise :func:`same_team` rule, so two
-    members on opposing teams (a custom game) form separate groups, and a
-    group only becomes a stack game when it holds at least two members.
+    so a member on an alt account still counts as themselves. A Riot account
+    linked to two members is ambiguous, so its rows are dropped before
+    anything is counted and reported in ``StackData.overlaps``. Rows for one
+    match are grouped by :func:`_group_match_entries`, so two members on
+    opposing teams (a custom game) form separate groups, and a group only
+    becomes a stack game when it holds at least two members.
     """
     member_ids = tuple(rows_by_member)
+    overlaps = overlapping_puuids(rows_by_member)
+    ambiguous = {puuid for puuid, _ in overlaps}
+    kept = {member_id: [r for r in rows_by_member[member_id]
+                         if r.get('puuid') not in ambiguous]
+            for member_id in member_ids}
     by_match: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
     for member_id in member_ids:
-        for row in rows_by_member[member_id]:
+        for row in kept[member_id]:
             match_id = row.get('match_id')
             if match_id and row.get('mode') != 'deathmatch':
                 by_match.setdefault(match_id, []).append((member_id, row))
 
     games = []
     for match_id, entries in by_match.items():
-        # Union-find over this match's rows: teammates end up in one group.
-        parent = list(range(len(entries)))
-
-        def root(i: int) -> int:
-            while parent[i] != i:
-                parent[i] = parent[parent[i]]
-                i = parent[i]
-            return i
-
-        for i, j in combinations(range(len(entries)), 2):
-            if same_team(entries[i][1], entries[j][1]):
-                parent[root(j)] = root(i)
-
-        groups: Dict[int, List[Tuple[int, Dict[str, Any]]]] = {}
-        for i, entry in enumerate(entries):
-            groups.setdefault(root(i), []).append(entry)
-
-        for group in groups.values():
+        for group in _group_match_entries(entries):
             rows: Dict[int, Dict[str, Any]] = {}
             for member_id, row in group:
                 # A member with two accounts in one game is still one member
@@ -148,9 +158,68 @@ def build_stack_data(rows_by_member: Dict[int, Sequence[Dict[str, Any]]]) -> Sta
                 rows={m: rows[m] for m in present},
             ))
     games.sort(key=lambda g: (g.dt, g.match_id))
-    return StackData(member_ids,
-                     {m: list(rows_by_member[m]) for m in member_ids},
-                     games)
+    return StackData(member_ids, kept, games, overlaps)
+
+
+def _group_match_entries(entries: List[Tuple[int, Dict[str, Any]]]
+                         ) -> List[List[Tuple[int, Dict[str, Any]]]]:
+    """Split one match's ``(member id, row)`` entries into team groups.
+
+    Known teams are partitioned first, so known opponents can never merge.
+    A row with no team joins a known partition only when its result is
+    compatible with exactly one of them; the old pairwise fallback was not
+    transitive, and a union-find over it could chain an unknown row into
+    merging red with blue. With at most one known partition, leftover rows
+    still group by their shared result (the legacy fallback); with two,
+    an ambiguous row stays on its own. Two entries with the same ``puuid``
+    are one in-game player, so only the first (in stack order) stands.
+    """
+    seen_puuids = set()
+    unique = []
+    for entry in entries:
+        puuid = entry[1].get('puuid')
+        if puuid:
+            if puuid in seen_puuids:
+                continue
+            seen_puuids.add(puuid)
+        unique.append(entry)
+
+    known: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
+    unknown = []
+    for entry in unique:
+        team = _team_of(entry[1])
+        if team:
+            known.setdefault(team, []).append(entry)
+        else:
+            unknown.append(entry)
+
+    def compatible(row: Dict[str, Any],
+                   group: List[Tuple[int, Dict[str, Any]]]) -> bool:
+        won = row.get('won')
+        if won is None:
+            return False
+        results = {r.get('won') for _, r in group if r.get('won') is not None}
+        return results == {won}
+
+    groups = list(known.values())
+    leftover = []
+    for entry in unknown:
+        matches = [group for group in groups if compatible(entry[1], group)]
+        if len(matches) == 1:
+            matches[0].append(entry)
+        else:
+            leftover.append(entry)
+    if len(known) < 2:
+        by_result: Dict[Any, List[Tuple[int, Dict[str, Any]]]] = {}
+        for entry in leftover:
+            if entry[1].get('won') is not None:
+                by_result.setdefault(entry[1].get('won'), []).append(entry)
+            else:
+                groups.append([entry])
+        groups.extend(by_result.values())
+    else:
+        groups.extend([entry] for entry in leftover)
+    return groups
 
 
 def games_in_mode(data: StackData, mode: str) -> List[StackGame]:
@@ -276,8 +345,8 @@ class MemberCompare(NamedTuple):
     member_id: int
     with_stack: Optional[float]
     without_stack: Optional[float]
-    with_games: int
-    without_games: int
+    with_games: int         # stack games carrying the stat's inputs
+    without_games: int      # other games carrying the stat's inputs
 
     @property
     def delta(self) -> Optional[float]:
@@ -290,14 +359,18 @@ def compare_with_without(data: StackData, mode: str,
                          stat_key: str) -> List[MemberCompare]:
     """One stat per member: in their stack games against their other games.
 
-    Both sides are pooled from counts over the member's own rows in ``mode``,
-    in stack order.
+    Both sides are pooled from counts over the member's own rows in ``mode``
+    that carry the stat's inputs, in stack order. The game counts are those
+    eligible games, so thresholds never credit unmeasured games (one
+    analysed KAST game plus four unanalysed ones counts as one game).
     """
     stat = STATS[stat_key]
     compares = []
     for member_id in data.member_ids:
-        with_rows = _stack_rows(data, member_id, mode)
-        without_rows = _solo_rows(data, member_id, mode)
+        with_rows = [r for r in _stack_rows(data, member_id, mode)
+                     if trends.row_contributes(stat_key, r)]
+        without_rows = [r for r in _solo_rows(data, member_id, mode)
+                        if trends.row_contributes(stat_key, r)]
         compares.append(MemberCompare(
             member_id,
             insights.pooled(stat, with_rows),
@@ -314,13 +387,39 @@ class MemberImpact(NamedTuple):
     member_id: int
     in_wins: float          # stat pooled over the member's stack wins
     in_losses: float        # stat pooled over the member's stack losses
-    wins: int               # stack wins that had the stat's inputs
+    wins: int               # stack wins carrying the stat's inputs
     losses: int
-    effect: float           # standardised gap between wins and losses
+    effect: float           # standardised gap between wins and losses;
+                            # +/-inf for complete separation
 
     @property
     def gap(self) -> float:
         return self.in_wins - self.in_losses
+
+    @property
+    def separated(self) -> bool:
+        """Every stack win shares one value and every loss another."""
+        return math.isinf(self.effect)
+
+
+def impact_samples(data: StackData, mode: str,
+                   stat_key: str) -> Dict[int, Tuple[int, int]]:
+    """Per member, stack wins and losses in ``mode`` with a measured value.
+
+    These are the samples :func:`member_impact` can actually use (a defined
+    per-game value on each side), as opposed to every decided stack game:
+    five stack wins where only one game was analysed are one measured win.
+    """
+    stat = STATS[stat_key]
+    samples = {}
+    for member_id in data.member_ids:
+        rows = _stack_rows(data, member_id, mode)
+        wins = sum(1 for r in rows if r.get('won') == 1
+                   and insights.game_value(stat, r) is not None)
+        losses = sum(1 for r in rows if r.get('won') == 0
+                     and insights.game_value(stat, r) is not None)
+        samples[member_id] = (wins, losses)
+    return samples
 
 
 def member_impact(data: StackData, mode: str, stat_key: str) -> List[MemberImpact]:

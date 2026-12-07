@@ -9,9 +9,11 @@ gray is context or too few games to trust. Each renderer returns a PNG
 """
 
 import io
+import math
 from typing import Dict, Optional, Sequence
 
 import insight_chart
+import insights
 from insight_chart import (_BIG_EFFECT, _BLUE, _NEUTRAL, _NO_EFFECT, _RED, _bar, _column, _legend,
                            _reference_line, _render,
                            _row_axes, _row_label, _tip_label)
@@ -32,6 +34,14 @@ def _delta_column(ax, inches: float, y: int, stat_key: str,
     """A signed change, coloured only when notable (``insight_chart.delta_cell``)."""
     text, color = insight_chart.delta_cell(STATS[stat_key], delta, reference)
     _column(ax, inches, y, text, color=color)
+
+
+def _muted_delta_column(ax, inches: float, y: int, stat_key: str,
+                        delta: Optional[float]) -> None:
+    """A below-threshold change kept visible but verdict-free: gray, signed,
+    and without the arrow or colour that would read as a finding."""
+    text, _color = insight_chart.delta_cell(STATS[stat_key], delta, None)
+    _column(ax, inches, y, text.lstrip('▲▼ '), color=_TEXT_SECONDARY)
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +92,10 @@ def render_duos(pairs: Sequence[PairResult], names: Dict[int, str], title: str,
                  _NEUTRAL if pair in thin else _BLUE, thickness=34)
             _tip_label(ax, pair.win_rate, y, format_value(_WIN, pair.win_rate))
             _row_label(ax, y, f"{names.get(pair.a, '?')} + {names.get(pair.b, '?')}")
-            _delta_column(ax, 1.25, y, 'win', pair.delta, pair.baseline)
+            if pair in thin:
+                _muted_delta_column(ax, 1.25, y, 'win', pair.delta)
+            else:
+                _delta_column(ax, 1.25, y, 'win', pair.delta, pair.baseline)
             _column(ax, 2.05, y, str(pair.games), color=_TEXT_SECONDARY)
         if thin:
             _legend(fig, [(_BLUE, f"{min_games} or more games"),
@@ -99,11 +112,13 @@ def render_duos(pairs: Sequence[PairResult], names: Dict[int, str], title: str,
 
 def render_compare(compares: Sequence[MemberCompare], names: Dict[int, str],
                    stat_key: str, title: str,
-                   subtitle: str = '') -> Optional[io.BytesIO]:
+                   subtitle: str = '', min_games: int = 1) -> Optional[io.BytesIO]:
     """Each member's stat with the stack (blue) against without it (gray).
 
     Unlike the warm-up chart every row shares one scale: it is the same stat
-    for everyone, so bar lengths compare members as well as sides.
+    for everyone, so bar lengths compare members as well as sides. A member
+    with under ``min_games`` eligible games on either side is muted: both
+    bars gray and the change uncoloured, so one game cannot read as a rise.
     """
     shown = [c for c in compares
              if c.with_stack is not None and c.without_stack is not None]
@@ -112,6 +127,8 @@ def render_compare(compares: Sequence[MemberCompare], names: Dict[int, str],
     stat = STATS[stat_key]
     pitch = 0.8
     rows_height = len(shown) * pitch
+    thin = [c for c in shown
+            if c.with_games < min_games or c.without_games < min_games]
 
     def draw(fig, plt):
         ax = _row_axes(fig, len(shown), pitch, left=1.95, bottom=0.2, width=4.0)
@@ -123,16 +140,22 @@ def render_compare(compares: Sequence[MemberCompare], names: Dict[int, str],
         _column(ax, 1.75, None, 'with vs without', header=True)
         for i, compare in enumerate(shown):
             y = len(shown) - 1 - i
-            for value, offset, color in ((compare.with_stack, 0.2, _BLUE),
+            with_color = _NEUTRAL if compare in thin else _BLUE
+            for value, offset, color in ((compare.with_stack, 0.2, with_color),
                                          (compare.without_stack, -0.2, _NEUTRAL)):
                 _bar(ax, 0, value, y + offset, color, thickness=30)
                 _tip_label(ax, value, y + offset, format_value(stat, value),
                            bold=color == _BLUE)
             _row_label(ax, y, names.get(compare.member_id, '?'))
-            _delta_column(ax, 1.75, y, stat_key, compare.delta,
-                          compare.without_stack)
-        _legend(fig, [(_BLUE, 'with the stack'), (_NEUTRAL, 'without the stack')],
-                bottom=0.2 + rows_height + 0.4)
+            if compare in thin:
+                _muted_delta_column(ax, 1.75, y, stat_key, compare.delta)
+            else:
+                _delta_column(ax, 1.75, y, stat_key, compare.delta,
+                              compare.without_stack)
+        entries = [(_BLUE, 'with the stack'), (_NEUTRAL, 'without the stack')]
+        if thin:
+            entries.append((_NEUTRAL, f"under {min_games} games a side: too few"))
+        _legend(fig, entries, bottom=0.2 + rows_height + 0.4)
 
     return _render(draw, title, subtitle, body_height=0.2 + rows_height + 0.75)
 
@@ -152,14 +175,21 @@ def render_impact(impacts: Sequence[MemberImpact], names: Dict[int, str],
     pitch = 0.44
     rows_height = len(shown) * pitch
 
+    def mixed_of(impact: MemberImpact) -> bool:
+        return insights.directions_disagree(impact.effect, impact.gap, stat)
+
     def color_of(impact: MemberImpact) -> str:
-        if abs(impact.effect) < _NO_EFFECT:
+        # A mixed member's pooled columns point the other way, so they get
+        # no directional colour: gray, with the row labelled "(mixed)".
+        if mixed_of(impact) or abs(impact.effect) < _NO_EFFECT:
             return _NEUTRAL
         return _BLUE if impact.effect > 0 else _RED
 
     def draw(fig, plt):
         ax = _row_axes(fig, len(shown), pitch, left=2.0, bottom=0.62, width=2.75)
-        effects = [i.effect for i in shown]
+        # Complete separation has no finite effect, so it stays out of the
+        # scale maths and is labelled in words instead of drawn as a bar.
+        effects = [i.effect for i in shown if not math.isinf(i.effect)] or [0.0]
         hi = max(max(effects) * 1.06, _BIG_EFFECT * 1.25)
         lo = min(min(effects) * 1.06, 0)
         ax.set_xlim(lo, hi)
@@ -179,8 +209,18 @@ def render_impact(impacts: Sequence[MemberImpact], names: Dict[int, str],
         _column(ax, 2.35, None, 'in losses', header=True)
         for i, impact in enumerate(shown):
             y = len(shown) - 1 - i
-            _bar(ax, 0, impact.effect, y, color_of(impact), thickness=34)
-            _row_label(ax, y, names.get(impact.member_id, '?'))
+            if impact.separated:
+                ax.annotate('completely separates', xy=(0, y),
+                            xytext=(7 if impact.effect > 0 else -7, 0),
+                            textcoords='offset points',
+                            color=_BLUE if impact.effect > 0 else _RED,
+                            fontsize=10.5, fontweight='bold',
+                            ha='left' if impact.effect > 0 else 'right',
+                            va='center', zorder=6)
+            else:
+                _bar(ax, 0, impact.effect, y, color_of(impact), thickness=34)
+            name = names.get(impact.member_id, '?')
+            _row_label(ax, y, f"{name} (mixed)" if mixed_of(impact) else name)
             _column(ax, 1.15, y, format_value(stat, impact.in_wins))
             _column(ax, 2.35, y, format_value(stat, impact.in_losses),
                     color=_TEXT_SECONDARY)
@@ -203,7 +243,7 @@ def render_impact(impacts: Sequence[MemberImpact], names: Dict[int, str],
 
 def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
                  stat_key: str, title: str,
-                 subtitle: str = '') -> Optional[io.BytesIO]:
+                 subtitle: str = '', min_games: int = 1) -> Optional[io.BytesIO]:
     """Small multiples: one strip per member, all on the same scale.
 
     Five crossing lines in one plot cannot be followed, so each member gets
@@ -270,10 +310,13 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
                             solid_capstyle='round')
             xs = [p[0] for p in trend.points]
             ys = [p[1] for p in trend.points]
-            ax.plot(xs, ys, color=_BLUE, linewidth=2.4, zorder=4,
+            # A member under the game minimum keeps their line for context,
+            # drawn gray so a game or two cannot read as a standing.
+            line_color = _NEUTRAL if trend.games < min_games else _BLUE
+            ax.plot(xs, ys, color=line_color, linewidth=2.4, zorder=4,
                     marker='o', markersize=4.5, markeredgecolor=_SURFACE,
                     markeredgewidth=1.0, solid_capstyle='round')
-            ax.scatter([xs[-1]], [ys[-1]], s=46, color=_BLUE,
+            ax.scatter([xs[-1]], [ys[-1]], s=46, color=line_color,
                        edgecolors=_SURFACE, linewidths=1.6, zorder=5)
 
             ax.annotate(names.get(trend.member_id, '?'), xy=(0, 1),

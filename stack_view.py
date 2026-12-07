@@ -185,8 +185,12 @@ def _together(scope: _Scope) -> _Finding:
         if max(rates) - min(rates) < 10:
             title = "Your win rate barely changes with stack size"
         else:
-            best = max(solid, key=lambda g: g.win_rate)
-            title = f"You win most often {_SIZE_PHRASES[best.size]}"
+            best_rate = max(rates)
+            best = [g for g in solid if round(g.win_rate) == round(best_rate)]
+            if len(best) > 1:
+                title = f"{len(best)} stack sizes share your best win rate"
+            else:
+                title = f"You win most often {_SIZE_PHRASES[best[0].size]}"
     else:
         title = "Too few games at most stack sizes to call yet"
 
@@ -220,12 +224,20 @@ def _duos(scope: _Scope) -> _Finding:
     solid = [p for p in played if p.games >= stack_insights.MIN_GROUP_GAMES]
     if solid:
         best = solid[0]
-        title = f"{short[best.a]} + {short[best.b]} win the most together"
+        tied = [p for p in solid if round(p.win_rate) == round(best.win_rate)]
+        if len(tied) > 1:
+            title = f"{len(tied)} pairs are tied at the top together"
+        else:
+            title = f"{short[best.a]} + {short[best.b]} win the most together"
     else:
         title = "No pair has enough games together to rank yet"
 
+    # Below-threshold pairs are drawn on the chart but never ranked here.
     lines = []
-    for pair in (solid or played)[:3]:
+    if not solid:
+        lines.append(f"No pair has {stack_insights.MIN_GROUP_GAMES} games "
+                     f"together yet.")
+    for pair in solid[:3]:
         line = (f"**{names[pair.a]} + {names[pair.b]}**: {pair.win_rate:.0f}% together")
         if pair.baseline is not None:
             delta = pair.delta
@@ -273,17 +285,22 @@ def _compare(scope: _Scope) -> _Finding:
             f"{label}: each member needs stack games and games away from the stack.\n"
             f"-# Try a longer range or another mode.", pending=pending)
 
-    solid = [c for c in shown
-             if c.with_games >= stack_insights.MIN_GROUP_GAMES
-             and c.without_games >= stack_insights.MIN_GROUP_GAMES
-             and round(c.delta, stat.decimals) != 0]
-    if not solid:
-        title = f"Nobody's {stat.label} changes much with the stack"
-    else:
-        biggest = max(solid, key=lambda c: abs(c.delta))
+    # Insufficient, unavailable, flat and changed are four different
+    # answers: a member with one measured game a side has not been shown
+    # to be unchanged, however large or small that one gap looks.
+    need = stack_insights.MIN_GROUP_GAMES
+    eligible = [c for c in shown
+                if c.with_games >= need and c.without_games >= need]
+    movers = [c for c in eligible if round(c.delta, stat.decimals) != 0]
+    if movers:
+        biggest = max(movers, key=lambda c: abs(c.delta))
         direction = 'rises' if biggest.delta > 0 else 'drops'
         title = (f"{short[biggest.member_id]}'s {stat.label} {direction} "
                  f"most with the stack")
+    elif eligible:
+        title = f"Nobody's {stat.label} changes much with the stack"
+    else:
+        title = f"Not enough games on both sides to call {stat.label} yet"
 
     lines = []
     for compare in compares:
@@ -293,16 +310,20 @@ def _compare(scope: _Scope) -> _Finding:
             lines.append(f"-# **{name}** has no {label} games {side} the stack "
                          f"with {stat.label} in this range.")
         else:
+            thin = compare.with_games < need or compare.without_games < need
+            change = ("(too few games to call)" if thin
+                      else _delta_text(state.stat, compare.delta))
             lines.append(
                 f"**{name}**: {trends.format_value(stat, compare.with_stack)} with "
                 f"the stack, {trends.format_value(stat, compare.without_stack)} "
-                f"without {_delta_text(state.stat, compare.delta)} "
+                f"without {change} "
                 f"- {_plural(compare.with_games, 'game')} with, "
                 f"{compare.without_games} without")
     return _Finding(
         '\n'.join(lines),
-        lambda: stack_chart.render_compare(compares, short, state.stat, title,
-                                           scope.subtitle),
+        lambda: stack_chart.render_compare(
+            compares, short, state.stat, title, scope.subtitle,
+            min_games=stack_insights.MIN_GROUP_GAMES),
         f"Each member's {stat.label} with the stack against without it in {label}",
         pending)
 
@@ -316,34 +337,50 @@ def _impact(scope: _Scope) -> _Finding:
     impacts = stack_insights.member_impact(scope.data, state.mode, state.stat)
     need = insights.MIN_GROUP_GAMES
     if not impacts:
-        games = stack_insights.games_in_mode(scope.data, state.mode)
-        wins = sum(1 for g in games if g.won == 1)
-        losses = sum(1 for g in games if g.won == 0)
-        if wins >= need and losses >= need:
+        # Global stack wins say nothing about per-member measured samples:
+        # one analysed win and loss each is insufficient data, not a
+        # constant stat.
+        samples = stack_insights.impact_samples(scope.data, state.mode, state.stat)
+        if any(w >= need and l >= need for w, l in samples.values()):
             return _Finding(
-                f"Each member's {stat.label} is the same in too many of these "
-                f"{label} stack games to compare wins with losses.",
-                pending=pending)
+                f"Each member's {stat.label} is the same in stack wins and "
+                f"losses in these {label} games, so there is nothing to "
+                f"separate.", pending=pending)
+        best_wins = max((w for w, _ in samples.values()), default=0)
+        best_losses = max((l for _, l in samples.values()), default=0)
         return _Finding(
-            f"Not enough decided {label} stack games to compare: "
-            f"{_plural(wins, 'stack win')} and "
-            f"{_plural(losses, 'stack loss', 'stack losses')}, and each member "
-            f"needs {need} of each with {stat.label}.\n"
+            f"Not enough measured {label} stack games to compare: the most "
+            f"any member has is {_plural(best_wins, 'measured stack win')} and "
+            f"{_plural(best_losses, 'measured stack loss', 'measured stack losses')}, "
+            f"and each member needs {need} of each with {stat.label}.\n"
             f"-# Try a longer range or another mode.", pending=pending)
 
-    top = impacts[0]
-    if abs(top.effect) < 0.2:
-        title = f"No one's {stat.label} separates stack wins from losses"
-    elif top.effect > 0:
-        title = f"The stack wins most when {short[top.member_id]}'s {stat.label} is high"
+    def _mixed(impact) -> bool:
+        return insights.directions_disagree(impact.effect, impact.gap, stat)
+
+    # As in win factors, a mixed member never headlines a direction the
+    # pooled columns next to their bar contradict.
+    clear = [i for i in impacts if not _mixed(i) and abs(i.effect) >= 0.2]
+    if not clear:
+        title = f"No one's {stat.label} cleanly separates stack wins from losses"
+    elif clear[0].separated:
+        title = (f"{short[clear[0].member_id]}'s {stat.label} completely "
+                 f"separates stack wins from losses")
+    elif clear[0].effect > 0:
+        title = f"The stack wins most when {short[clear[0].member_id]}'s {stat.label} is high"
     else:
-        title = f"The stack wins most when {short[top.member_id]}'s {stat.label} is low"
+        title = f"The stack wins most when {short[clear[0].member_id]}'s {stat.label} is low"
 
     lines = [f"**{names[i.member_id]}**: {trends.format_value(stat, i.in_wins)} in "
              f"stack wins, {trends.format_value(stat, i.in_losses)} in losses "
-             f"({insights.effect_label(i.effect)})" for i in impacts]
+             f"({'mixed signal' if _mixed(i) else insights.effect_label(i.effect)})"
+             for i in impacts]
+    if any(_mixed(i) for i in impacts):
+        lines.append("-# Mixed signal: per game the stat tends one way, but pooled "
+                     "over every count it goes the other way, so no direction is "
+                     "claimed for it.")
     flat = [names[i.member_id] for i in impacts if abs(i.effect) < 0.2]
-    if flat and len(flat) == len(impacts):
+    if flat and len(flat) == len(impacts) and not any(_mixed(i) for i in impacts):
         lines = [f"No one's {stat.label} separates stack wins from losses clearly yet."]
     missing = [names[m] for m in scope.member_ids
                if m not in {i.member_id for i in impacts}]
@@ -407,22 +444,39 @@ def _trend(scope: _Scope) -> _Finding:
             f"-# Play some {label} games together, or try a longer range or another mode.",
             pending=pending)
 
-    changes = []
-    for trend in member_trends:
-        change = trend.delta
-        if change is None and len(trend.points) >= 2:
-            change = trend.points[-1][1] - trend.points[0][1]
-        if change is not None and round(change, stat.decimals) != 0:
-            changes.append((trend, change))
+    # Only the recent-vs-previous window (which itself needs enough games
+    # a side) may call a rise or fall: two sparse weekly points may not
+    # bypass that minimum, and a leader needs enough stack games too.
+    changes = [(trend, trend.delta) for trend in member_trends
+               if trend.delta is not None
+               and round(trend.delta, stat.decimals) != 0]
+    solid = [t for t in member_trends
+             if t.games >= stack_insights.MIN_GROUP_GAMES and t.overall is not None]
     if changes:
-        trend, change = max(changes, key=lambda pair: abs(pair[1]))
-        direction = 'rising' if change > 0 else 'falling'
-        title = (f"{short[trend.member_id]}'s {stat.label} is {direction} "
-                 f"most with the stack")
-    else:
+        biggest = max(abs(change) for _, change in changes)
+        leaders = [(t, c) for t, c in changes
+                   if round(abs(c), stat.decimals) == round(biggest, stat.decimals)]
+        if len(leaders) > 1:
+            title = f"Several members' {stat.label} moved the same with the stack"
+        else:
+            trend, change = leaders[0]
+            direction = 'rising' if change > 0 else 'falling'
+            title = (f"{short[trend.member_id]}'s {stat.label} is {direction} "
+                     f"most with the stack")
+    elif any(t.window for t in member_trends):
+        title = f"Nobody's {stat.label} has moved much with the stack"
+    elif solid:
         sign = 1 if stat.higher_is_better else -1
-        leader = max(member_trends, key=lambda t: sign * (t.overall or 0))
-        title = f"{short[leader.member_id]} leads the stack on {stat.label}"
+        best = max(sign * t.overall for t in solid)
+        leaders = [t for t in solid
+                   if round(sign * t.overall, stat.decimals)
+                   == round(best, stat.decimals)]
+        if len(leaders) > 1:
+            title = f"Members are level at the top on {stat.label} with the stack"
+        else:
+            title = f"{short[leaders[0].member_id]} leads the stack on {stat.label}"
+    else:
+        title = f"Not enough stack games to rank {stat.label} yet"
 
     lines = []
     for trend in member_trends:
@@ -449,8 +503,9 @@ def _trend(scope: _Scope) -> _Finding:
         lines.append(f"-# No stack games with {stat.label} yet for: {', '.join(missing)}.")
     return _Finding(
         '\n'.join(lines),
-        lambda: stack_chart.render_trend(member_trends, short, state.stat, title,
-                                         scope.subtitle),
+        lambda: stack_chart.render_trend(
+            member_trends, short, state.stat, title, scope.subtitle,
+            min_games=stack_insights.MIN_GROUP_GAMES),
         f"Each member's weekly {stat.label} in {label} stack games",
         pending)
 
@@ -464,6 +519,25 @@ _VIEW_BUILDERS: Dict[str, Callable[[_Scope], _Finding]] = {
 # ---------------------------------------------------------------------------
 # Building the message
 # ---------------------------------------------------------------------------
+
+def _overlap_notes(usable) -> List[str]:
+    """Warnings for Riot accounts linked to more than one usable member.
+
+    ``build_stack_data`` leaves such an account's games out entirely, so the
+    card must say why a member who clearly played contributes nothing.
+    """
+    owners: Dict[str, List[str]] = {}
+    for _member_id, data in usable:
+        for puuid in set(data.puuids):
+            owners.setdefault(puuid, []).append(data.name)
+    notes = []
+    for names in owners.values():
+        if len(names) > 1:
+            joined = ', '.join(names[:-1]) + f" and {names[-1]}"
+            notes.append(f"⚠️ {joined} have the same Riot account linked, so its "
+                         f"games are left out rather than counted for two members")
+    return notes
+
 
 def _excluded_reason(data) -> Optional[str]:
     """Why a member contributes nothing yet; None when they have history."""
@@ -547,6 +621,7 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
             f"processed each time - press 🔄 in a minute")
     if any(d.sync_failed for d in datas) and finding is not None:
         footer_bits.append("⚠️ Couldn't refresh from the Valorant API - showing saved games")
+    footer_bits.extend(_overlap_notes(usable))
     footer_bits.extend(excluded)
     if chart is not None:
         footer_bits.append(_CAVEAT)
