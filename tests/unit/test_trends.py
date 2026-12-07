@@ -479,7 +479,6 @@ def _texts(view):
 
 class TestTrendState:
     def test_round_trip_through_every_control(self):
-        import re
         state = trend_view.TrendState(123456789012345678, 'kd', ('deathmatch', 'unrated'),
                                       'week', '90d')
         for item_cls, custom_id in (
