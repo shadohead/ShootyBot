@@ -232,6 +232,36 @@ class DatabaseManager:
                     )
                 """)
 
+                # Lightweight per-match scoreboard line for one player, in every
+                # game mode (deathmatch and team deathmatch included). Filled
+                # from Henrik's small stored-matches payloads, so it holds deep
+                # history without ever fetching full match details. This is the
+                # time series behind /shootytrends; round-analysis stats are
+                # joined in from player_match_stats where they exist.
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS player_match_light (
+                        puuid TEXT NOT NULL,
+                        match_id TEXT NOT NULL,
+                        mode TEXT NOT NULL,             -- canonical key (trends.normalize_mode)
+                        map TEXT,
+                        agent TEXT,
+                        started_at TEXT NOT NULL,       -- ISO timestamp (UTC)
+                        kills INTEGER DEFAULT 0,
+                        deaths INTEGER DEFAULT 0,
+                        assists INTEGER DEFAULT 0,
+                        score INTEGER DEFAULT 0,
+                        headshots INTEGER DEFAULT 0,
+                        bodyshots INTEGER DEFAULT 0,
+                        legshots INTEGER DEFAULT 0,
+                        damage_made INTEGER DEFAULT 0,
+                        damage_received INTEGER DEFAULT 0,
+                        rounds_played INTEGER,          -- NULL for modes without rounds
+                        won INTEGER,                    -- NULL when there is no team result
+                        stored_at TEXT NOT NULL,
+                        PRIMARY KEY (puuid, match_id)
+                    )
+                """)
+
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS henrik_accounts (
                         account_key TEXT PRIMARY KEY,  -- Format: username_tag or puuid
@@ -274,6 +304,7 @@ class DatabaseManager:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_accounts_data_size ON henrik_accounts(data_size)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_stats_puuid_mode ON player_match_stats(puuid, mode, started_at DESC)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_stats_match ON player_match_stats(match_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_light_puuid_started ON player_match_light(puuid, started_at)")
                 
                 # Run migrations for existing installations
                 self._run_migrations(conn)
@@ -864,7 +895,8 @@ class DatabaseManager:
                 stats = {}
                 
                 tables = ['users', 'valorant_accounts', 'sessions', 'session_participants', 'channel_settings', 
-                         'match_tracker_state', 'stack_state', 'henrik_matches', 'henrik_player_stats', 'henrik_accounts']
+                         'match_tracker_state', 'stack_state', 'henrik_matches', 'henrik_player_stats', 'henrik_accounts',
+                         'player_match_light']
                 for table in tables:
                     row = conn.execute(f"SELECT COUNT(*) as count FROM {table}").fetchone()
                     stats[table] = row['count']
@@ -1126,6 +1158,148 @@ class DatabaseManager:
             except Exception as e:
                 logging.error(f"Error getting per-match stats by ids for {puuid}: {e}")
                 return {}
+            finally:
+                conn.close()
+
+    # --- Lightweight per-match rows (stat trends) ---------------------------
+
+    _PML_FIELDS = (
+        'mode', 'map', 'agent', 'started_at', 'kills', 'deaths', 'assists',
+        'score', 'headshots', 'bodyshots', 'legshots', 'damage_made',
+        'damage_received', 'rounds_played', 'won',
+    )
+
+    def store_player_match_light_bulk(self, entries: List[Tuple[str, str, Dict[str, Any]]]) -> int:
+        """Store many (puuid, match_id, row) lightweight lines in one transaction.
+
+        Matches are immutable, so an existing row is replaced by an identical
+        one. Rows without a mode or start time can't be placed on a trend and
+        are skipped. Returns the number of rows written.
+        """
+        values = []
+        now = datetime.now(timezone.utc).isoformat()
+        for puuid, match_id, row in entries:
+            if not (puuid and match_id and row.get('mode') and row.get('started_at')):
+                continue
+            values.append([puuid, match_id, now] + [row.get(f) for f in self._PML_FIELDS])
+        if not values:
+            return 0
+        columns = ['puuid', 'match_id', 'stored_at'] + list(self._PML_FIELDS)
+        sql = (f"INSERT OR REPLACE INTO player_match_light ({', '.join(columns)}) "
+               f"VALUES ({', '.join('?' for _ in columns)})")
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                conn.executemany(sql, values)
+                conn.commit()
+                return len(values)
+            except Exception as e:
+                logging.error(f"Error storing lightweight match rows ({len(values)}): {e}")
+                conn.rollback()
+                return 0
+            finally:
+                conn.close()
+
+    def get_known_light_match_ids(self, puuid: str, match_ids: List[str]) -> set:
+        """Which of ``match_ids`` already have a lightweight row for ``puuid``."""
+        if not match_ids:
+            return set()
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                placeholders = ', '.join('?' for _ in match_ids)
+                rows = conn.execute(
+                    f"SELECT match_id FROM player_match_light "
+                    f"WHERE puuid = ? AND match_id IN ({placeholders})",
+                    [puuid] + list(match_ids)
+                ).fetchall()
+                return {r['match_id'] for r in rows}
+            except Exception as e:
+                logging.error(f"Error checking lightweight match rows for {puuid}: {e}")
+                return set()
+            finally:
+                conn.close()
+
+    def count_player_match_light(self, puuid: str) -> int:
+        """Number of lightweight rows stored for ``puuid``."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM player_match_light WHERE puuid = ?",
+                    (puuid,)).fetchone()
+                return row['n'] if row else 0
+            except Exception as e:
+                logging.error(f"Error counting lightweight match rows for {puuid}: {e}")
+                return 0
+            finally:
+                conn.close()
+
+    def get_trend_tracked_accounts(self) -> List[Dict[str, Any]]:
+        """Linked accounts that already have trend history (their owner has
+        opened trends at least once, or the tracker recorded their games)."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                rows = conn.execute("""
+                    SELECT a.username, a.tag, a.puuid
+                    FROM valorant_accounts a
+                    WHERE a.puuid IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM player_match_light l WHERE l.puuid = a.puuid)
+                    GROUP BY a.puuid
+                """).fetchall()
+                return [dict(r) for r in rows]
+            except Exception as e:
+                logging.error(f"Error getting trend-tracked accounts: {e}")
+                return []
+            finally:
+                conn.close()
+
+    def get_trend_rows(self, puuids: List[str], since: str = None) -> List[Dict[str, Any]]:
+        """Per-match rows for trend charts across one player's accounts.
+
+        Every row carries the lightweight scoreboard line. Matches whose full
+        details were processed also carry the round-analysis columns from
+        ``player_match_stats`` with ``has_rich`` = 1; those columns are 0 (and
+        ``has_rich`` 0) otherwise, so callers must gate on ``has_rich`` rather
+        than read a 0 as a measurement. Oldest first. ``since`` is an ISO
+        timestamp lower bound.
+        """
+        puuids = [p for p in puuids if p]
+        if not puuids:
+            return []
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                placeholders = ', '.join('?' for _ in puuids)
+                params: List[Any] = list(puuids)
+                where = f"l.puuid IN ({placeholders})"
+                if since:
+                    where += " AND l.started_at >= ?"
+                    params.append(since)
+                rows = conn.execute(f"""
+                    SELECT l.puuid, l.match_id, l.mode, l.map, l.agent, l.started_at,
+                           l.kills, l.deaths, l.assists, l.score,
+                           l.headshots, l.bodyshots, l.legshots,
+                           l.damage_made, l.damage_received, l.won, l.rounds_played,
+                           CASE WHEN s.match_id IS NULL THEN 0 ELSE 1 END AS has_rich,
+                           COALESCE(s.kast_rounds, 0) AS kast_rounds,
+                           COALESCE(s.first_bloods, 0) AS first_bloods,
+                           COALESCE(s.first_deaths, 0) AS first_deaths,
+                           COALESCE(s.rounds_survived, 0) AS rounds_survived,
+                           COALESCE(s.multikills_3k, 0) AS multikills_3k,
+                           COALESCE(s.multikills_4k, 0) AS multikills_4k,
+                           COALESCE(s.multikills_5k, 0) AS multikills_5k
+                    FROM player_match_light l
+                    LEFT JOIN player_match_stats s
+                           ON s.puuid = l.puuid AND s.match_id = l.match_id
+                    WHERE {where}
+                    ORDER BY l.started_at ASC
+                """, params).fetchall()
+                return [dict(r) for r in rows]
+            except Exception as e:
+                logging.error(f"Error getting trend rows: {e}")
+                return []
             finally:
                 conn.close()
 

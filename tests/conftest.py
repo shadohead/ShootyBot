@@ -111,6 +111,9 @@ def mock_discord_context():
     ctx.guild.id = 987654321
     ctx.send = AsyncMock()
     ctx.reply = AsyncMock()
+    # A prefix command: no interaction. Left to AsyncMock, the synchronous
+    # interaction.response.is_done() would return an un-awaited coroutine.
+    ctx.interaction = None
     return ctx
 
 
