@@ -24,24 +24,29 @@ logger = logging.getLogger(__name__)
 
 
 def warm_up() -> bool:
-    """Eagerly import matplotlib and prime its font cache.
+    """Prime the shared Agg backend, fonts and date axes for all charts.
 
     The first matplotlib import is slow (tens of seconds on a Pi, reading many
     small modules off the SD card). Running this once at startup in an executor
-    moves that cost off the first user's Advanced Stats click, so every click is
-    sub-second. Blocking - run off the event loop. Returns True on success.
+    moves that cost off the first user's click. Blocking - run on the chart
+    worker. Returns True on success.
     """
     try:
         import matplotlib
         matplotlib.use('Agg')
         import matplotlib.pyplot as plt
-        fig = plt.figure()          # first figure builds the font cache
-        fig.savefig(io.BytesIO(), format='png')
-        plt.close(fig)
-        logger.info("Economy chart renderer warmed up")
+        from matplotlib.dates import AutoDateLocator
+
+        fig, ax = plt.subplots()
+        try:
+            ax.xaxis.set_major_locator(AutoDateLocator())
+            fig.savefig(io.BytesIO(), format='png')
+        finally:
+            plt.close(fig)
+        logger.info("Chart renderer warmed up")
         return True
     except Exception as e:  # pragma: no cover - depends on the host env
-        logger.info("Economy chart warm-up skipped (matplotlib unavailable): %s", e)
+        logger.info("Chart warm-up skipped (matplotlib unavailable): %s", e)
         return False
 
 
@@ -125,7 +130,7 @@ _CONDITION_MARKER = {'elim': 'x', 'plant': '^', 'defuse': 'v'}
 _BG = '#101820'
 # Sides keep their fixed Valorant identity: blue team is always blue, red team
 # is always red. The chart plots the blue team's loadout advantage, so positive
-# (blue richer) fills blue and negative (red richer) fills red — no need to work
+# (blue richer) fills blue and negative (red richer) fills red - no need to work
 # out which side the squad was on.
 _BLUE = '#3b82f6'
 _RED = '#ed4245'
@@ -138,7 +143,7 @@ def render_economy_chart(match: Dict[str, Any],
     """Render the economy chart to a PNG ``BytesIO``.
 
     Returns ``None`` (so callers fall back to text) when matplotlib is missing,
-    round data is unavailable, or rendering fails. Blocking — run in an executor.
+    round data is unavailable, or rendering fails. Blocking - run in an executor.
     """
     if not squad_team:
         return None
@@ -208,7 +213,7 @@ def render_economy_chart(match: Dict[str, Any],
         ax.set_axisbelow(True)
 
         ax.set_title(
-            f"Economy — {map_name}   "
+            f"Economy \u2014 {map_name}   "
             f"Blue {blue_rounds} : {red_rounds} Red",
             color=_TEXT, fontsize=11, fontweight='bold', pad=10)
         ax.set_ylabel("Loadout advantage", color=_TEXT, fontsize=8)

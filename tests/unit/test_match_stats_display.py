@@ -1,6 +1,5 @@
 """Tests for the post-match recap rendering helpers."""
 import discord
-import pytest
 
 import match_stats_display as msd
 
@@ -41,7 +40,7 @@ def _match():
 
 def test_player_display_stats_falls_back_to_basic_scoreboard():
     """A player not present in the match's round data still gets ACS/ADR from
-    the basic scoreboard (KAST/FK default to 0)."""
+    the basic scoreboard (KAST/FK are unavailable)."""
     match = {'metadata': {'rounds_played': 20}, 'rounds': [],
              'players': {'all_players': []}}
     pdata = {'stats': {'kills': 10, 'deaths': 5, 'assists': 3, 'score': 5000},
@@ -50,7 +49,7 @@ def test_player_display_stats_falls_back_to_basic_scoreboard():
     assert s['kills'] == 10
     assert s['acs'] == 250   # 5000 / 20
     assert s['adr'] == 150   # 3000 / 20
-    assert s['kast'] == 0 and s['fk'] == 0
+    assert s['kast'] is None and s['fk'] is None
     # No 'character' in the basic player_data → agent comes back empty.
     assert s['agent'] == ''
 
@@ -81,7 +80,7 @@ def test_advanced_scoreboard_highlights_match_leader():
     out = msd.build_advanced_scoreboard(_match())
     # Enemy1 has the top ACS (8100/18=450) so it should carry the match-best
     # (bold yellow) ANSI code somewhere on its row.
-    enemy_line = next(l for l in out.splitlines() if l.startswith('Enemy1'))
+    enemy_line = next(line for line in out.splitlines() if line.startswith('Enemy1'))
     assert msd._BEST_GAME in enemy_line
 
 

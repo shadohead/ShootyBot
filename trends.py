@@ -15,8 +15,12 @@ Two rules shape everything in this module:
   headshot % produce no points there rather than a misleading zero.
 """
 
+from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
+from operator import itemgetter
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+from pytz.tzinfo import BaseTzInfo
 
 # ---------------------------------------------------------------------------
 # Modes
@@ -195,6 +199,42 @@ STATS: Dict[str, Stat] = {s.key: s for s in (
 
 DEFAULT_STAT = 'hs'
 
+# Totals keys whose presence shows a game actually carries a stat's inputs.
+# A game can carry inputs without having a defined single-game value: a
+# deathless game's K/D is undefined, but its kills still belong in every
+# pooled ratio. Series, windows and eligible-game counts use this test,
+# while a per-game value stays ``None`` where the quotient is undefined.
+_STAT_PRESENCE: Dict[str, Tuple[str, ...]] = {
+    'hs': ('headshots', 'bodyshots', 'legshots'),
+    'kd': ('kills', 'deaths'),
+    'kda': ('kills', 'assists', 'deaths'),
+    'kills': ('games',),
+    'acs': ('rounds',),
+    'adr': ('rounds',),
+    'dd': ('rounds',),
+    'kpr': ('rounds',),
+    'win': ('decided',),
+    'kast': ('rich_rounds',),
+    'fbd': ('rich_games',),
+    'surv': ('rich_rounds',),
+    'atk': ('atk_rounds',),
+    'def': ('def_rounds',),
+    'atkkd': ('atk_kills', 'atk_deaths'),
+    'defkd': ('def_kills', 'def_deaths'),
+    'pistol': ('pistol_rounds_played',),
+    'mk': ('rich_games',),
+}
+
+
+def totals_contribute(stat_key: str, totals: Totals) -> bool:
+    """Whether ``totals`` (usually one game's) carry ``stat_key``'s inputs."""
+    return sum(totals[key] for key in _STAT_PRESENCE[stat_key]) > 0
+
+
+def row_contributes(stat_key: str, row: Dict[str, Any]) -> bool:
+    """Whether one match row's counts belong in ``stat_key`` pools and counts."""
+    return totals_contribute(stat_key, accumulate([row]))
+
 # Stats computed from round-by-round analysis of the full match payload. They
 # only exist for matches the bot has fetched and processed in full.
 RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
@@ -203,11 +243,15 @@ RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
 SIDE_STATS = frozenset({'atk', 'def', 'atkkd', 'defkd'})
 
 
+ANALYSIS_VERSION = 2
+
+
 def needs_analysis(row: Dict[str, Any]) -> bool:
     """Whether a round-based match still lacks (some of) its round analysis."""
     if not row.get('rounds_played'):
         return False
-    return not row.get('has_rich') or not row.get('has_sides')
+    return (row.get('analysis_version', 0) != ANALYSIS_VERSION
+            or not row.get('analysis_valid'))
 
 
 def format_value(stat: Stat, value: Optional[float], delta: bool = False) -> str:
@@ -265,6 +309,27 @@ def parse_started_at(value: Any, tz: timezone = timezone.utc) -> Optional[dateti
     return dt.astimezone(tz)
 
 
+class TrendRows(list):
+    """A list snapshot with the UTC index and generations of its cached rows."""
+
+    def __init__(self, rows, generations, dated):
+        super().__init__(rows)
+        self._source = rows
+        self._dated = dated
+        self.generations = generations
+
+    def is_snapshot(self) -> bool:
+        # List comparison is fast when both lists share the same row objects.
+        return self == self._source
+
+    @staticmethod
+    def date_index(rows):
+        # SQLite orders the stored strings. Offsets and older timestamp
+        # formats can place a match differently on the UTC timeline.
+        return sorted(((r['_started_at_utc'], r) for r in rows
+                       if r['_started_at_utc'] is not None), key=itemgetter(0))
+
+
 def filter_rows(rows: Sequence[Dict[str, Any]], modes: Sequence[str],
                 range_key: str, now: datetime, tz: Any = timezone.utc) -> List[Dict[str, Any]]:
     """Rows in the selected modes and time range, oldest first.
@@ -275,20 +340,49 @@ def filter_rows(rows: Sequence[Dict[str, Any]], modes: Sequence[str],
     days = RANGES.get(range_key, RANGES[DEFAULT_RANGE])[1]
     cutoff = now.astimezone(tz) - timedelta(days=days) if days else None
     wanted = set(modes)
+    # With pytz and fixed offsets, ordering in local time matches UTC order.
+    # Other tzinfo implementations can compare wall times within a DST fold.
+    utc_order = isinstance(tz, (BaseTzInfo, timezone))
+    start = 0
+    indexed = utc_order and isinstance(rows, TrendRows) and rows.is_snapshot()
+    if indexed:
+        dated = rows._dated
+        if cutoff is not None:
+            start = bisect_left(dated, (cutoff.astimezone(timezone.utc),))
+    else:
+        dated = []
+        for row in rows:
+            if row.get('mode') not in wanted:
+                continue
+            dt = (row['_started_at_utc'] if '_started_at_utc' in row
+                  else parse_started_at(row.get('started_at')))
+            if dt is not None:
+                dated.append((dt, row))
     kept = []
-    for row in rows:
-        if row.get('mode') not in wanted:
+    for i in range(start, len(dated)):
+        dt, row = dated[i]
+        if indexed and row.get('mode') not in wanted:
             continue
-        dt = parse_started_at(row.get('started_at'), tz)
-        if dt is None or (cutoff and dt < cutoff):
-            continue
-        kept.append(dict(row, _dt=dt))
-    kept.sort(key=lambda r: r['_dt'])
+        dt = dt.astimezone(tz)
+        if indexed or cutoff is None or dt >= cutoff:
+            result = row.copy() if indexed else dict(row)
+            result.pop('_started_at_utc', None)
+            result['_dt'] = dt
+            kept.append(result)
+    if not indexed:
+        kept.sort(key=itemgetter('_dt'))
     return kept
 
 
 def _bucket_start(dt: datetime, granularity: str) -> datetime:
-    day = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    """The local calendar day (or Monday) ``dt`` falls in, as a naive midnight.
+
+    Keyed on the local date, never on ``dt`` with its time zeroed: that keeps
+    ``dt``'s own UTC offset, so a week spanning a daylight saving change
+    would split into two buckets an hour apart. Naive midnights also plot on
+    their own date, where an aware one is drawn at its UTC instant.
+    """
+    day = datetime.combine(dt.date(), datetime.min.time())
     if granularity == 'week':
         return day - timedelta(days=day.weekday())  # Monday
     return day
@@ -319,10 +413,6 @@ class Series(NamedTuple):
         return self.recent - self.previous
 
 
-def _has_data(stat: Stat, row: Dict[str, Any]) -> bool:
-    return stat.compute(accumulate([row])) is not None
-
-
 def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[str],
                  granularity: str) -> List[Series]:
     """One :class:`Series` per selected mode from already-filtered rows.
@@ -343,14 +433,21 @@ def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[
         mode_rows = [r for r in rows if r.get('mode') == mode]
         if not mode_rows:
             continue
-        usable = [r for r in mode_rows if _has_data(stat, r)]
+        # Contributing games feed every pool below even when their own
+        # single-game value is undefined (a deathless game's K/D), so their
+        # kills are never dropped from buckets, windows or the overall value.
+        # The per-game ``raw`` for such a game stays None.
+        usable_values = [(r, stat.compute(totals))
+                         for r in mode_rows
+                         for totals in (accumulate([r]),)
+                         if totals_contribute(stat_key, totals)]
+        usable = [r for r, _ in usable_values]
 
         points: List[Point] = []
         if granularity == 'game':
-            for i, row in enumerate(usable):
+            for i, (row, raw) in enumerate(usable_values):
                 window = usable[max(0, i - ROLLING_WINDOW + 1):i + 1]
                 smooth = stat.compute(accumulate(window))
-                raw = stat.compute(accumulate([row]))
                 if smooth is not None:
                     points.append(Point(game_index[id(row)], smooth, len(window), raw))
         else:
@@ -367,6 +464,11 @@ def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[
         if window >= MIN_COMPARE_GAMES:
             recent = stat.compute(accumulate(usable[-window:]))
             previous = stat.compute(accumulate(usable[-2 * window:-window]))
+            if recent is None or previous is None:
+                # A window can still pool to no finite ratio (every game in
+                # it deathless); that is no comparison, not a flat one.
+                recent = previous = None
+                window = 0
         else:
             window = 0
 
