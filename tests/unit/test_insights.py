@@ -267,6 +267,20 @@ class TestLevels:
         assert levels[0].win_rate == 0 and levels[-1].win_rate == 100
         assert levels[0].high <= levels[1].low <= levels[1].high <= levels[2].low
 
+    def test_equal_values_are_never_split_by_result(self):
+        # 10 losses then 20 wins, all with the same headshot %, plus a spread.
+        same = [row(days_ago=i, won=int(i > 10), head=10, body=30) for i in range(1, 31)]
+        spread = [row(days_ago=40 + i, won=i % 2, head=1 + i % 2, body=30) for i in range(6)]
+        spread += [row(days_ago=50 + i, won=i % 2, head=20 + i, body=30) for i in range(6)]
+        levels = insights.win_rate_by_level(same + spread, 'hs')
+        assert [level.games for level in levels] == [6, 30, 6]
+        assert levels[1].low == levels[1].high == 25
+        assert levels[1].wins == 20
+
+    def test_a_stat_that_never_varies_has_no_levels(self):
+        rows = [row(days_ago=i, won=i % 2) for i in range(1, 31)]
+        assert insights.win_rate_by_level(rows, 'hs') == []
+
     def test_too_few_games(self):
         rows = [row(days_ago=i) for i in range(1, insights.MIN_LEVEL_GAMES)]
         assert insights.win_rate_by_level(rows, 'hs') == []
@@ -372,6 +386,10 @@ class TestBreakdown:
 # Charts
 # ---------------------------------------------------------------------------
 
+def _png_height(chart):
+    return int.from_bytes(chart.getvalue()[20:24], 'big')
+
+
 class TestCharts:
     def rows(self):
         return prepared(history())
@@ -410,6 +428,43 @@ class TestCharts:
                 groups, stat, insights.pooled(trends.STATS[stat], comp), 'T', 'S')
             assert chart.getvalue().startswith(PNG)
         assert insight_chart.render_breakdown([], 'win', None, 'T') is None
+
+    def test_breakdown_marks_groups_with_too_few_games(self):
+        groups = [insights.Group('Ascent', 60.0, 9), insights.Group('Bind', 100.0, 1)]
+        chart = insight_chart.render_breakdown(groups, 'win', 64.0, 'T', 'S', min_games=3)
+        plain = insight_chart.render_breakdown(groups, 'win', 64.0, 'T', 'S')
+        # The colour key only appears (making the image taller) when it is needed.
+        assert _png_height(chart) > _png_height(plain)
+
+    def test_factors_in_both_directions_get_a_colour_key(self):
+        one_way = [insights.Factor('kd', 1.3, 0.7, 9, 9, 1.4)]
+        both = one_way + [insights.Factor('mk', 0.6, 0.9, 9, 9, -0.5),
+                          insights.Factor('hs', 21.0, 20.6, 9, 9, 0.05)]
+        short = _png_height(insight_chart.render_factors(one_way * 3, 'T'))
+        assert _png_height(insight_chart.render_factors(both, 'T')) > short
+
+    def test_warmup_with_no_difference_and_a_drop(self):
+        warmup = insights.Warmup(5, 5, [insights.WarmupMetric('win', 50.0, 50.0),
+                                        insights.WarmupMetric('kd', 0.9, 1.2)])
+        assert insight_chart.render_warmup(warmup, 'T', 'S').getvalue().startswith(PNG)
+
+    @pytest.mark.parametrize('title,lines', [
+        ('Short title', ['Short title']),
+        ('KAST separates your wins from your losses the most',
+         ['KAST separates your wins from your losses the most']),
+        ('When Team Deathmatch Headshot % is higher, Competitive Attack round win % '
+         'tends to be higher',
+         ['When Team Deathmatch Headshot % is higher,',
+          'Competitive Attack round win % tends to be higher']),
+        ('', [''])])
+    def test_titles_wrap_evenly_without_orphans(self, title, lines):
+        assert insight_chart._wrap_title(title) == lines
+
+    def test_long_titles_make_the_image_taller_not_clipped(self):
+        levels = insights.win_rate_by_level(self.rows(), 'hs')
+        short = insight_chart.render_levels(levels, 'hs', 'Short')
+        long = insight_chart.render_levels(levels, 'hs', 'word ' * 30)
+        assert _png_height(long) > _png_height(short)
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +595,12 @@ class TestBuildInsightMessage:
         assert files == [] and f'0 of the {insights.MIN_LEVEL_GAMES} needed' in _texts(view)
 
     @pytest.mark.asyncio
+    async def test_levels_of_a_stat_that_never_varies(self):
+        view, files, _ = await build(insight_view.InsightState(1, 'levels', stat='def'))
+        assert files == []
+        assert 'Your Defense round win % is the same in too many' in _texts(view)
+
+    @pytest.mark.asyncio
     async def test_link_across_modes(self):
         view, files, _ = await build(insight_view.InsightState(1, 'link', stat='atk'))
         text = _texts(view)
@@ -611,6 +672,37 @@ class TestBuildInsightMessage:
         state = insight_view.InsightState(1, 'split', mode='swiftplay')
         view, files, _ = await build(state)
         assert files == [] and 'No Swiftplay games with Headshot %' in _texts(view)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('state,renderer,title', [
+        (insight_view.InsightState(1), 'render_factors',
+         'KDA separates your wins from your losses the most'),
+        (insight_view.InsightState(1, 'levels', stat='kd'), 'render_levels',
+         'You win more often when your K/D is high'),
+        (insight_view.InsightState(1, 'link', x_mode='competitive', stat='kd'),
+         'render_relationship',
+         'When Competitive Headshot % is higher, Competitive K/D tends to be higher'),
+        (insight_view.InsightState(1, 'warmup'), 'render_warmup',
+         'You win more often after a warm-up'),
+        (insight_view.InsightState(1, 'split', stat='win', dimension='agent'),
+         'render_breakdown', 'Win rate is best as Omen, worst as Jett'),
+    ])
+    async def test_chart_title_states_the_finding(self, state, renderer, title):
+        with patch(f'insight_view.insight_chart.{renderer}', return_value=None) as render:
+            await build(state)
+        args = render.call_args.args
+        assert title in args
+        subtitle = args[args.index(title) + 1]
+        assert subtitle.startswith('Ming  ·  ') and '90 days' in subtitle
+
+    @pytest.mark.asyncio
+    async def test_levels_title_when_the_stat_makes_no_difference(self):
+        rows = recent_history()
+        for i, r in enumerate(r for r in rows if r['mode'] == 'competitive'):
+            r['headshots'] = 5 + (i // 2) % 7       # unrelated to the alternating result
+        with patch('insight_view.insight_chart.render_levels', return_value=None) as render:
+            await build(insight_view.InsightState(1, 'levels'), rows)
+        assert render.call_args.args[2] == 'Your win rate barely changes with your Headshot %'
 
     @pytest.mark.asyncio
     async def test_unanalysed_games_are_backfilled_and_mentioned(self):

@@ -142,21 +142,40 @@ def win_rate_by_level(rows: Sequence[Dict[str, Any]], stat_key: str) -> List[Lev
     """Win rate in your lowest, middle and highest third of games for a stat.
 
     Thirds are of *your own* games, so "High" means high for you. Returns []
-    below ``MIN_LEVEL_GAMES`` decided games with the stat.
+    below ``MIN_LEVEL_GAMES`` decided games with the stat, or when the stat
+    varies too little to form three levels.
     """
     stat = STATS[stat_key]
     games = [(game_value(stat, r), r['won']) for r in rows if r.get('won') is not None]
-    games = sorted((v, won) for v, won in games if v is not None)
+    games = sorted(((v, won) for v, won in games if v is not None), key=lambda g: g[0])
     if len(games) < MIN_LEVEL_GAMES:
         return []
     n = len(games)
-    cuts = [0, n // 3, n - n // 3, n]
+    values = [v for v, _ in games]
+    # Games with the same value must share a level: splitting a tie would put
+    # them in "Low" or "High" arbitrarily and invent a pattern. Each cut moves
+    # to the nearest boundary between two different values.
+    cuts = [0, _tie_safe_cut(values, n // 3), _tie_safe_cut(values, n - n // 3), n]
+    if not cuts[0] < cuts[1] < cuts[2] < cuts[3]:
+        return []
     levels = []
     for label, start, end in zip(('Low', 'Middle', 'High'), cuts, cuts[1:]):
         chunk = games[start:end]
         levels.append(Level(label, chunk[0][0], chunk[-1][0], len(chunk),
                             sum(1 for _, won in chunk if won)))
     return levels
+
+
+def _tie_safe_cut(values: Sequence[float], index: int) -> int:
+    """The position nearest ``index`` in sorted ``values`` that does not
+    separate two equal values."""
+    down = index
+    while 0 < down < len(values) and values[down - 1] == values[down]:
+        down -= 1
+    up = index
+    while 0 < up < len(values) and values[up - 1] == values[up]:
+        up += 1
+    return down if index - down <= up - index else up
 
 
 # ---------------------------------------------------------------------------
