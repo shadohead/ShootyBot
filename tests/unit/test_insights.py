@@ -37,6 +37,8 @@ def row(mode='competitive', days_ago=1.0, head=10, body=30, kills=20, deaths=10,
         'headshots': head, 'bodyshots': body, 'legshots': 0,
         'damage_made': 3000, 'damage_received': 2500,
         'rounds_played': rounds, 'won': won, 'has_rich': 0, 'has_sides': 0,
+        'practice_covered': True, 'analysis_version': trends.ANALYSIS_VERSION,
+        'analysis_valid': True,
     }
     base.update(extra)
     return base
@@ -181,13 +183,14 @@ class TestSideStatsInMatchRow:
         # A row analysed before side tracking existed: no side keys in extra.
         old = dict(stats_row, extra={k: v for k, v in stats_row['extra'].items()
                                      if k[:4] not in ('atk_', 'def_')})
+        old['extra']['analysis_version'] = 0
         temp_db.store_player_match_stats('p1', 'm0', old)
         light_old = dict(client.light_row_from_match(match, 'p1'),
                          started_at='2020-01-01T00:00:00+00:00')
         temp_db.store_player_match_light_bulk([('p1', 'm0', light_old)])
 
         before, after = temp_db.get_trend_rows(['p1'])
-        assert before['has_rich'] == 1 and before['has_sides'] == 0
+        assert before['has_rich'] == 0 and before['has_sides'] == 0
         assert trends.needs_analysis(before)
         assert after['has_sides'] == 1 and after['atk_rounds'] == 12 and after['def_wins'] == 5
         assert not trends.needs_analysis(after)
@@ -450,8 +453,8 @@ class TestCharts:
         assert _png_height(insight_chart.render_factors(both, 'T')) > short
 
     def test_warmup_with_no_difference_and_a_drop(self):
-        warmup = insights.Warmup(5, 5, [insights.WarmupMetric('win', 50.0, 50.0),
-                                        insights.WarmupMetric('kd', 0.9, 1.2)])
+        warmup = insights.Warmup(5, 5, [insights.WarmupMetric('win', 50.0, 50.0, 5, 5),
+                                        insights.WarmupMetric('kd', 0.9, 1.2, 5, 5)])
         assert insight_chart.render_warmup(warmup, 'T', 'S').getvalue().startswith(PNG)
 
     @pytest.mark.parametrize('title,lines', [
@@ -653,7 +656,7 @@ class TestBuildInsightMessage:
         view, files, _ = await build(insight_view.InsightState(1, 'warmup'))
         text = _texts(view)
         assert len(files) == 1
-        assert '**Win rate**: 100% warm, 0% cold (+100 pts)' in text
+        assert '**Win rate**: 100% warm, 0% no warm-up (+100 pts)' in text
         assert 'within 2 hours before the game' in text
         modes = [o.value for o in _selects(view)['m'].options]
         assert 'deathmatch' not in modes and 'competitive' in modes
@@ -662,7 +665,7 @@ class TestBuildInsightMessage:
     async def test_warmup_without_practice(self):
         rows = [r for r in recent_history() if r['mode'] == 'competitive']
         view, files, _ = await build(insight_view.InsightState(1, 'warmup'), rows)
-        assert files == [] and '0 after a warm-up and 40 cold' in _texts(view)
+        assert files == [] and '0 after a warm-up and 40 with no recorded warm-up' in _texts(view)
 
     @pytest.mark.asyncio
     async def test_split_card(self):
@@ -695,7 +698,7 @@ class TestBuildInsightMessage:
          'render_relationship',
          'When Competitive Headshot % is higher, Competitive K/D tends to be higher'),
         (insight_view.InsightState(1, 'warmup'), 'render_warmup',
-         'You win more often after a warm-up'),
+         'Observed win rate: 100% after warm-up, 0% without'),
         (insight_view.InsightState(1, 'split', stat='win', dimension='agent'),
          'render_breakdown', 'Win rate is best as Omen, worst as Jett'),
     ])
@@ -722,6 +725,7 @@ class TestBuildInsightMessage:
         for r in rows[:6]:
             if r['mode'] == 'competitive':
                 r['has_sides'] = 0
+                r['analysis_version'] = 0
         pending_ids = {r['match_id'] for r in rows[:6] if r['mode'] == 'competitive'}
         view, _, client = await build(insight_view.InsightState(1), rows)
         (pending,) = client.schedule_rich_backfill.call_args.args
@@ -733,6 +737,7 @@ class TestBuildInsightMessage:
         rows = recent_history()
         for r in rows:
             r['has_rich'] = r['has_sides'] = 0
+            r['analysis_version'] = 0
         state = insight_view.InsightState(1, 'split', stat='kd')
         _, _, client = await build(state, rows)
         client.schedule_rich_backfill.assert_not_called()

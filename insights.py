@@ -289,12 +289,15 @@ class WarmupMetric(NamedTuple):
     stat: str
     warm: Optional[float]
     cold: Optional[float]
+    warm_games: int = 0
+    cold_games: int = 0
 
 
 class Warmup(NamedTuple):
     warm_games: int
     cold_games: int
     metrics: List[WarmupMetric]
+    unknown_games: int = 0
 
 
 def warmup_effect(rows: Sequence[Dict[str, Any]], mode: str) -> Warmup:
@@ -303,20 +306,39 @@ def warmup_effect(rows: Sequence[Dict[str, Any]], mode: str) -> Warmup:
     A game is "warmed up" when a deathmatch or team deathmatch started within
     ``WARMUP_WINDOW`` before it. ``rows`` must hold every mode (the practice
     games are the evidence) and come from ``trends.filter_rows``.
+    Targets need ``practice_covered`` for the full lookback; other targets
+    are unknown, excluded from both cohorts and counted separately.
     """
     practice = sorted(r['_dt'] for r in rows if r.get('mode') in WARMUP_MODES)
     warm, cold = [], []
+    unknown = 0
     for row in rows:
         if row.get('mode') != mode:
+            continue
+        if not row.get('practice_covered'):
+            unknown += 1
             continue
         start = row['_dt']
         previous = bisect_left(practice, start) - 1
         warmed = previous >= 0 and practice[previous] >= start - WARMUP_WINDOW
         (warm if warmed else cold).append(row)
-    warm_totals, cold_totals = accumulate(warm), accumulate(cold)
-    metrics = [WarmupMetric(key, STATS[key].compute(warm_totals), STATS[key].compute(cold_totals))
-               for key in WARMUP_STATS]
-    return Warmup(len(warm), len(cold), metrics)
+
+    def eligible(key, cohort):
+        # Deathless games contribute real counts to pooled K/D even though
+        # their individual quotient is undefined.
+        if key in ('kd', 'kda'):
+            fields = ('kills', 'deaths', 'assists') if key == 'kda' else ('kills', 'deaths')
+            return [r for r in cohort if all(r.get(f) is not None for f in fields)]
+        return [r for r in cohort if game_value(STATS[key], r) is not None]
+
+    metrics = []
+    for key in WARMUP_STATS:
+        measured_warm, measured_cold = eligible(key, warm), eligible(key, cold)
+        metrics.append(WarmupMetric(
+            key, STATS[key].compute(accumulate(measured_warm)),
+            STATS[key].compute(accumulate(measured_cold)),
+            len(measured_warm), len(measured_cold)))
+    return Warmup(len(warm), len(cold), metrics, unknown)
 
 
 # ---------------------------------------------------------------------------

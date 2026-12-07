@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional, Any, Tuple
 from threading import RLock
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
-from trends import TrendRows, parse_started_at
+from trends import ANALYSIS_VERSION, TrendRows, parse_started_at
 
 
 class DatabaseManager:
@@ -328,6 +328,15 @@ class DatabaseManager:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_stats_match ON player_match_stats(match_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_light_puuid_started ON player_match_light(puuid, started_at)")
                 
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS practice_coverage (
+                        puuid TEXT NOT NULL,
+                        since TEXT NOT NULL,
+                        through TEXT NOT NULL,
+                        PRIMARY KEY (puuid, since)
+                    )
+                """)
+
                 # Run migrations for existing installations
                 self._run_migrations(conn)
                 
@@ -974,7 +983,7 @@ class DatabaseManager:
                 conn.close()
     
     def store_match(self, match_id: str, match_data: Dict[str, Any]) -> bool:
-        """Store match data permanently"""
+        """Store match data in the size-limited cache."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -1295,12 +1304,46 @@ class DatabaseManager:
             if puuid in self._trend_cache:
                 self._trend_cache[puuid] = (object(), None)
 
+    def get_practice_coverage(self, puuid: str) -> Optional[Dict[str, Any]]:
+        """Latest successfully observed practice-history interval for an account."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                row = conn.execute(
+                    "SELECT since, through FROM practice_coverage WHERE puuid = ? "
+                    "ORDER BY through DESC LIMIT 1", (puuid,)).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def record_practice_coverage(self, puuid: str, through: datetime, bridge: bool,
+                                 since: Optional[datetime] = None) -> None:
+        """Extend continuous coverage, or start a new interval after a gap.
+
+        A new interval starts at ``since`` when the fetch proved history back
+        to then (the oldest practice game it returned), else at ``through``.
+        """
+        with self._lock:
+            previous = self.get_practice_coverage(puuid) if bridge else None
+            if previous:
+                since = previous['since']
+            else:
+                since = min(since or through, through).isoformat()
+            conn = self._get_connection()
+            try:
+                conn.execute("INSERT OR REPLACE INTO practice_coverage VALUES (?, ?, ?)",
+                             (puuid, since, through.isoformat()))
+                conn.commit()
+                self._invalidate_trend_rows([puuid])
+            finally:
+                conn.close()
+
     def get_trend_rows(self, puuids: List[str], since: str = None) -> List[Dict[str, Any]]:
         """Per-match rows for trend charts across one player's accounts.
 
         Every row carries the lightweight scoreboard line. Matches whose full
         details were processed also carry the round-analysis columns from
-        ``player_match_stats`` with ``has_rich`` = 1; those columns are 0 (and
+        ``player_match_stats`` with ``has_rich`` = 1; those columns are NULL (and
         ``has_rich`` 0) otherwise, so callers must gate on ``has_rich`` rather
         than read a 0 as a measurement. The attack/defense split is gated the
         same way by ``has_sides``. Oldest first. ``since`` is an ISO
@@ -1350,16 +1393,21 @@ class DatabaseManager:
                            l.headshots, l.bodyshots, l.legshots,
                            l.damage_made, l.damage_received, l.won, l.rounds_played, l.team,
                            CASE WHEN s.match_id IS NULL THEN 0 ELSE 1 END AS has_rich,
-                           COALESCE(s.kast_rounds, 0) AS kast_rounds,
-                           COALESCE(s.first_bloods, 0) AS first_bloods,
-                           COALESCE(s.first_deaths, 0) AS first_deaths,
-                           COALESCE(s.rounds_survived, 0) AS rounds_survived,
-                           COALESCE(s.multikills_3k, 0) AS multikills_3k,
-                           COALESCE(s.multikills_4k, 0) AS multikills_4k,
-                           COALESCE(s.multikills_5k, 0) AS multikills_5k,
-                           COALESCE(s.pistol_rounds_won, 0) AS pistol_rounds_won,
-                           COALESCE(s.pistol_rounds_played, 0) AS pistol_rounds_played,
-                           s.extra AS extra_json
+                           s.kast_rounds AS kast_rounds,
+                           s.first_bloods AS first_bloods,
+                           s.first_deaths AS first_deaths,
+                           s.rounds_survived AS rounds_survived,
+                           s.multikills_3k AS multikills_3k,
+                           s.multikills_4k AS multikills_4k,
+                           s.multikills_5k AS multikills_5k,
+                           s.pistol_rounds_won AS pistol_rounds_won,
+                           s.pistol_rounds_played AS pistol_rounds_played,
+                           s.extra AS extra_json,
+                           EXISTS (SELECT 1 FROM practice_coverage c
+                                   WHERE c.puuid = l.puuid
+                                     AND julianday(l.started_at) >= julianday(c.since) + 2.0/24
+                                     AND julianday(l.started_at) <= julianday(c.through))
+                               AS practice_covered
                     FROM player_match_light l
                     LEFT JOIN player_match_stats s
                            ON s.puuid = l.puuid AND s.match_id = l.match_id
@@ -1381,8 +1429,8 @@ class DatabaseManager:
     def _trend_row(self, result: Dict[str, Any]) -> Mapping[str, Any]:
         """Flatten one trend query row, lifting the side split out of ``extra``.
 
-        ``has_sides`` is 1 only for rows analysed since side tracking existed:
-        older rows have no such keys and must not read as "0 attack rounds".
+        ``has_sides`` requires current, valid analysis and inferred side rounds.
+        Unknown sides and old or unavailable analysis never certify zeros.
         """
         extra = {}
         extra_json = result.pop('extra_json', None)
@@ -1391,9 +1439,20 @@ class DatabaseManager:
                 extra = json.loads(extra_json) or {}
             except (TypeError, ValueError):
                 pass
-        result['has_sides'] = 1 if 'atk_rounds' in extra else 0
+        result['analysis_version'] = extra.get('analysis_version', 0)
+        result['analysis_valid'] = bool(extra.get('analysis_valid'))
+        result['observed_rounds'] = extra.get('observed_rounds', 0)
+        result['has_rich'] = int(result['analysis_version'] == ANALYSIS_VERSION
+                                 and result['analysis_valid'])
+        result['has_sides'] = int(result['has_rich'] and extra.get('sides_analysed', False)
+                                  and bool(extra.get('atk_rounds') or extra.get('def_rounds')))
+        if not result['has_rich']:
+            for field in ('kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
+                          'multikills_3k', 'multikills_4k', 'multikills_5k',
+                          'pistol_rounds_won', 'pistol_rounds_played'):
+                result[field] = None
         for field in self._SIDE_FIELDS:
-            result[field] = extra.get(field) or 0
+            result[field] = extra.get(field) if result['has_sides'] else None
         result['_started_at_utc'] = parse_started_at(result['started_at'])
         return MappingProxyType(result)
 

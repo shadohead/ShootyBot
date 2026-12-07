@@ -653,8 +653,10 @@ class MatchTracker:
             tot_d = sum(s['deaths'] for _, s, _ in entries)
             tot_a = sum(s['assists'] for _, s, _ in entries)
             avg_acs = round(sum(s['acs'] for _, s, _ in entries) / len(entries))
-            tot_fk = sum(s['fk'] for _, s, _ in entries)
-            tot_fd = sum(s['fd'] for _, s, _ in entries)
+            entries_measured = all(s['fk'] is not None and s['fd'] is not None
+                                   for _, s, _ in entries)
+            tot_fk = sum(s['fk'] for _, s, _ in entries) if entries_measured else 0
+            tot_fd = sum(s['fd'] for _, s, _ in entries) if entries_measured else 0
             summary = f"**Squad:** {tot_k}/{tot_d}/{tot_a}"
             if avg_acs:
                 summary += f" · {avg_acs} avg ACS"
@@ -1567,7 +1569,7 @@ class MatchTracker:
             except Exception as e:
                 log_error("computing advanced match stats", e)
                 row = None
-            if row:
+            if row and (row.get('extra') or {}).get('analysis_valid'):
                 rows.append((member, row))
 
         if not rows:
