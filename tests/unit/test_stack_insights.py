@@ -188,6 +188,31 @@ class TestCollectStackGames:
         data = data_of(rows)
         assert [g.match_id for g in data.games] == ['m1']
 
+    def test_unknown_team_row_cannot_merge_known_opponents(self):
+        # A legacy row with no team and a loss matches both known teams on
+        # the result, so it must join neither instead of merging them.
+        rows = {1: [row('p1', 'm1', team='red', won=0)],
+                2: [row('p2', 'm1', team=None, won=0)],
+                3: [row('p3', 'm1', team='blue', won=0)]}
+        assert data_of(rows).games == []
+
+    def test_unknown_team_row_joins_the_one_compatible_team(self):
+        rows = {1: [row('p1', 'm1', team='red', won=1)],
+                2: [row('p2', 'm1', team=None, won=1)],
+                3: [row('p3', 'm1', team='blue', won=0)]}
+        data = data_of(rows)
+        assert len(data.games) == 1 and data.games[0].member_ids == (1, 2)
+
+    def test_one_riot_account_linked_to_two_members_is_not_a_stack(self):
+        rows = {1: [row('same', 'm1', team='red', won=1)],
+                2: [row('same', 'm1', team='red', won=1)],
+                3: [row('p3', 'm1', team='red', won=1)]}
+        data = data_of(rows)
+        assert data.games == []
+        assert data.overlaps == (('same', (1, 2)),)
+        assert data.rows_by_member[1] == [] and data.rows_by_member[2] == []
+        assert len(data.rows_by_member[3]) == 1
+
     def test_shared_deathmatch_and_undecided_rows_make_no_game(self):
         rows = {1: [row('p1', 'dm', mode='deathmatch', team='red', won=None, rounds=None),
                     row('p1', 'm1', team=None, won=None)],
@@ -297,7 +322,33 @@ class TestCompareWithWithout:
         assert compares[2].delta == pytest.approx(0)
 
 
+    def test_games_count_only_measured_games(self):
+        rows = {1: [], 2: []}
+        for i in range(5):
+            rows[1].append(row('p1', f't{i}', days_ago=10 - i,
+                               **({'has_rich': 1, 'kast_rounds': 20} if i == 0 else {})))
+            rows[2].append(row('p2', f't{i}', days_ago=10 - i))
+            rows[1].append(row('p1', f's{i}', days_ago=20 - i,
+                               **({'has_rich': 1, 'kast_rounds': 5} if i == 0 else {})))
+        compares = {c.member_id: c for c in stack_insights.compare_with_without(
+            data_of(rows), 'competitive', 'kast')}
+        alice = compares[1]
+        assert (alice.with_games, alice.without_games) == (1, 1)
+        assert (alice.with_stack, alice.without_stack) == (100, 25)
+
+
 class TestMemberImpact:
+    def test_perfect_separation_is_explicit(self):
+        import math
+        rows = {1: [], 2: []}
+        for i in range(10):
+            won = 1 if i < 5 else 0
+            rows[1].append(row('p1', f'm{i}', days_ago=i + 1, won=won,
+                               score=6000 if won else 2000))
+            rows[2].append(row('p2', f'm{i}', days_ago=i + 1, won=won, score=4000))
+        impacts = stack_insights.member_impact(data_of(rows), 'competitive', 'acs')
+        assert [i.member_id for i in impacts] == [1]
+        assert impacts[0].separated and math.isinf(impacts[0].effect)
     def test_ranked_by_the_standardised_gap(self):
         impacts = stack_insights.member_impact(data_of(stack_rows()), 'competitive', 'acs')
         assert [i.member_id for i in impacts] == [1, 3, 2]
@@ -740,6 +791,133 @@ class TestBuildStackMessage:
         view, _, client = await build(state, datas=datas)
         client.schedule_rich_backfill.assert_called_once()
         assert "aren't analysed yet" in _texts(view)
+
+    @pytest.mark.asyncio
+    async def test_maps_tied_at_the_top_are_called_tied(self):
+        rows = {1: [], 2: []}
+        for i in range(6):
+            for m in (1, 2):
+                rows[m].append(row(f'p{m}', f'a{i}', days_ago=30 - i, won=1,
+                                   map_name='Ascent'))
+                rows[m].append(row(f'p{m}', f'b{i}', days_ago=20 - i, won=1,
+                                   map_name='Bind'))
+                rows[m].append(row(f'p{m}', f'c{i}', days_ago=10 - i, won=0,
+                                   map_name='Split'))
+        with patch('stack_view.stack_chart.render_maps', return_value=None) as render:
+            view, _, _ = await build(stack_view.StackState(1, 'maps'),
+                                     member_ids=(1, 2),
+                                     datas=make_datas((1, 2), recent(rows)))
+        text = _texts(view)
+        title = render.call_args.args[2]
+        assert 'tied' in title and "best map is Ascent" not in title
+        assert '**Ascent**' in text and '**Bind**' in text
+
+    @pytest.mark.asyncio
+    async def test_compare_with_one_game_each_side_is_insufficient_not_flat(self):
+        rows = {1: [row('p1', 't1', kills=30), row('p1', 's1', days_ago=2, kills=1)],
+                2: [row('p2', 't1', kills=10), row('p2', 's2', days_ago=2, kills=10)]}
+        state = stack_view.StackState(1, 'compare', stat='kills')
+        with patch('stack_view.stack_chart.render_compare', return_value=None) as render:
+            view, _, _ = await build(state, member_ids=(1, 2),
+                                     datas=make_datas((1, 2), recent(rows)))
+        title = render.call_args.args[3]
+        assert 'Not enough games on both sides' in title
+        assert 'changes much' not in title
+        assert 'too few games to call' in _texts(view)
+
+    @pytest.mark.asyncio
+    async def test_duos_tied_pairs_have_no_single_best(self):
+        rows = {1: [], 2: [], 3: []}
+        for i in range(10):
+            for m in (1, 2, 3):
+                rows[m].append(row(f'p{m}', f't{i}', days_ago=20 - i, won=i % 2))
+        with patch('stack_view.stack_chart.render_duos', return_value=None) as render:
+            await build(stack_view.StackState(1, 'duos'),
+                        datas=make_datas((1, 2, 3), recent(rows)))
+        title = render.call_args.args[2]
+        assert 'tied' in title and 'win the most together' not in title
+
+    @pytest.mark.asyncio
+    async def test_trend_from_one_game_names_no_leader(self):
+        rows = {1: [row('p1', 't1', kills=30)], 2: [row('p2', 't1', kills=10)]}
+        state = stack_view.StackState(1, 'trend', stat='kills')
+        with patch('stack_view.stack_chart.render_trend', return_value=None) as render:
+            await build(state, member_ids=(1, 2), datas=make_datas((1, 2), recent(rows)))
+        title = render.call_args.args[3]
+        assert 'Not enough stack games' in title and 'leads the stack' not in title
+
+    @pytest.mark.asyncio
+    async def test_trend_from_two_single_game_weeks_names_no_rise(self):
+        rows = {1: [row('p1', 'w1', days_ago=8, kills=1),
+                    row('p1', 'w2', days_ago=1, kills=30)],
+                2: [row('p2', 'w1', days_ago=8, kills=10),
+                    row('p2', 'w2', days_ago=1, kills=10)]}
+        state = stack_view.StackState(1, 'trend', stat='kills')
+        with patch('stack_view.stack_chart.render_trend', return_value=None) as render:
+            await build(state, member_ids=(1, 2), datas=make_datas((1, 2), recent(rows)))
+        title = render.call_args.args[3]
+        assert 'rising most' not in title and 'Not enough stack games' in title
+
+    @pytest.mark.asyncio
+    async def test_impact_with_too_few_measured_games_says_so(self):
+        rows = {1: [], 2: []}
+        for i in range(10):
+            won = 1 if i < 5 else 0
+            rich = {'has_rich': 1, 'kast_rounds': 20 if won else 10} \
+                if i in (0, 5) else {}
+            for m in (1, 2):
+                rows[m].append(row(f'p{m}', f'm{i}', days_ago=20 - i, won=won, **rich))
+        state = stack_view.StackState(1, 'impact', stat='kast')
+        view, files, _ = await build(state, member_ids=(1, 2),
+                                     datas=make_datas((1, 2), recent(rows)))
+        text = _texts(view)
+        assert files == [] and 'measured' in text
+        assert 'is the same in too many' not in text
+
+    @pytest.mark.asyncio
+    async def test_impact_complete_separation_is_named(self):
+        rows = {1: [], 2: []}
+        for i in range(10):
+            won = 1 if i < 5 else 0
+            rows[1].append(row('p1', f'm{i}', days_ago=20 - i, won=won,
+                               score=6000 if won else 2000))
+            rows[2].append(row('p2', f'm{i}', days_ago=20 - i, won=won, score=4000))
+        state = stack_view.StackState(1, 'impact', stat='acs')
+        with patch('stack_view.stack_chart.render_impact', return_value=None) as render:
+            view, _, _ = await build(state, member_ids=(1, 2),
+                                     datas=make_datas((1, 2), recent(rows)))
+        assert 'complete separation' in _texts(view)
+        assert 'completely separates' in render.call_args.args[3]
+
+    @pytest.mark.asyncio
+    async def test_impact_mixed_direction_gets_no_directional_title(self):
+        rows = {1: [], 2: []}
+        for i in range(5):
+            head, body = (20, 180) if i == 4 else (8, 12)
+            rows[1].append(row('p1', f'w{i}', days_ago=20 - i, won=1,
+                               head=head, body=body))
+            rows[2].append(row('p2', f'w{i}', days_ago=20 - i, won=1))
+            rows[1].append(row('p1', f'l{i}', days_ago=10 - i, won=0,
+                               head=25, body=75))
+            rows[2].append(row('p2', f'l{i}', days_ago=10 - i, won=0))
+        state = stack_view.StackState(1, 'impact', stat='hs')
+        with patch('stack_view.stack_chart.render_impact', return_value=None) as render:
+            view, _, _ = await build(state, member_ids=(1, 2),
+                                     datas=make_datas((1, 2), recent(rows)))
+        assert 'mixed signal' in _texts(view)
+        assert 'wins most when' not in render.call_args.args[3]
+
+    @pytest.mark.asyncio
+    async def test_shared_riot_account_is_warned_about_and_not_a_duo(self):
+        rows = recent({1: [row('same', 'm1', team='red', won=1)],
+                       2: [row('same', 'm1', team='red', won=1)]})
+        datas = {1: PlayerData('Alice', [{'puuid': 'same'}], ['same'], rows[1], False),
+                 2: PlayerData('Bob', [{'puuid': 'same'}], ['same'], rows[2], False)}
+        view, files, _ = await build(stack_view.StackState(1), member_ids=(1, 2),
+                                     datas=datas)
+        text = _texts(view)
+        assert 'same Riot account' in text
+        assert 'No decided Competitive games for this stack' in text
 
     @pytest.mark.asyncio
     async def test_chart_failure_degrades_to_text(self):
