@@ -561,6 +561,12 @@ Rules that are easy to break:
   `stat`/`mode` are the subject of every view; `x_stat`/`x_mode` are only the horizontal axis of `link`.
 - A select that has a value shows that option's label and not its placeholder, so every option label names what it sets ("Mode: Competitive", "Horizontal: Headshot %").
 
+**Performance**
+
+- A 16-account LRU holds read-only trend rows indexed by UTC start time, and committed light or rich writes invalidate the affected accounts and advance their generations.
+- A shared PNG LRU is bounded by 24 trend, insight and stack charts and 4 MiB, with keys based on card state, row generations and the selected time window.
+- One chart worker serializes all pyplot renders and warms the shared matplotlib backend at startup.
+
 ### Stack Insights (`/shootystack`)
 
 `/shootystack [player1..player5] [view]` analyses a stack of 2 to 5 Discord members who queue together.

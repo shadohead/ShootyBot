@@ -15,6 +15,7 @@ size and the callers refuse to draw conclusions below ``MIN_*`` thresholds.
 """
 
 import math
+from bisect import bisect_left
 from datetime import timedelta
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -85,13 +86,19 @@ def win_factors(rows: Sequence[Dict[str, Any]],
     """
     wins = [r for r in rows if r.get('won') == 1]
     losses = [r for r in rows if r.get('won') == 0]
+    if min(len(wins), len(losses)) < MIN_GROUP_GAMES:
+        return []
+
+    win_totals = [accumulate([r]) for r in wins]
+    loss_totals = [accumulate([r]) for r in losses]
+    win_groups, loss_groups = {}, {}
     factors = []
     for key in stat_keys:
         stat = STATS[key]
-        won = [(r, v) for r, v in ((r, game_value(stat, r)) for r in wins)
-               if v is not None]
-        lost = [(r, v) for r, v in ((r, game_value(stat, r)) for r in losses)
-                if v is not None]
+        won = [(i, value) for i, t in enumerate(win_totals)
+               if (value := stat.compute(t)) is not None]
+        lost = [(i, value) for i, t in enumerate(loss_totals)
+                if (value := stat.compute(t)) is not None]
         if len(won) < MIN_GROUP_GAMES or len(lost) < MIN_GROUP_GAMES:
             continue
         w_vals, l_vals = [v for _, v in won], [v for _, v in lost]
@@ -100,14 +107,23 @@ def win_factors(rows: Sequence[Dict[str, Any]],
                            / (len(w_vals) + len(l_vals) - 2))
         if spread == 0:
             continue
-        in_wins = pooled(stat, [r for r, _ in won])
-        in_losses = pooled(stat, [r for r, _ in lost])
+        in_wins = stat.compute(_factor_group_totals(wins, won, win_groups))
+        in_losses = stat.compute(_factor_group_totals(losses, lost, loss_groups))
         if in_wins is None or in_losses is None:
             continue
         factors.append(Factor(key, in_wins, in_losses, len(w_vals), len(l_vals),
                               (_mean(w_vals) - _mean(l_vals)) / spread))
     factors.sort(key=lambda f: abs(f.effect), reverse=True)
     return factors
+
+
+def _factor_group_totals(rows, samples, groups):
+    # Several stats can use exactly the same matches. Reuse the pooled counts
+    # while keeping matches without the stat's inputs out of its denominator.
+    indices = tuple(i for i, _ in samples)
+    if indices not in groups:
+        groups[indices] = accumulate([rows[i] for i in indices])
+    return groups[indices]
 
 
 def effect_label(effect: float) -> str:
@@ -219,7 +235,8 @@ def relationship(rows: Sequence[Dict[str, Any]], x_stat: str, x_mode: str,
         for row in rows:
             if row.get('mode') != x_mode:
                 continue
-            x, y = game_value(sx, row), game_value(sy, row)
+            totals = accumulate([row])
+            x, y = sx.compute(totals), sy.compute(totals)
             if x is not None and y is not None:
                 points.append((x, y))
     else:
@@ -229,8 +246,13 @@ def relationship(rows: Sequence[Dict[str, Any]], x_stat: str, x_mode: str,
             if row.get('mode') in (x_mode, y_mode):
                 days.setdefault(row['_dt'].date(), {}).setdefault(row['mode'], []).append(row)
         for day in sorted(days):
-            x = pooled(sx, days[day].get(x_mode, []))
-            y = pooled(sy, days[day].get(y_mode, []))
+            x_rows = days[day].get(x_mode, [])
+            y_rows = days[day].get(y_mode, [])
+            if not x_rows or not y_rows:
+                continue
+            x_totals = accumulate(x_rows)
+            y_totals = x_totals if x_mode == y_mode else accumulate(y_rows)
+            x, y = sx.compute(x_totals), sy.compute(y_totals)
             if x is not None and y is not None:
                 points.append((x, y))
 
@@ -288,9 +310,11 @@ def warmup_effect(rows: Sequence[Dict[str, Any]], mode: str) -> Warmup:
         if row.get('mode') != mode:
             continue
         start = row['_dt']
-        warmed = any(start - WARMUP_WINDOW <= p < start for p in practice)
+        previous = bisect_left(practice, start) - 1
+        warmed = previous >= 0 and practice[previous] >= start - WARMUP_WINDOW
         (warm if warmed else cold).append(row)
-    metrics = [WarmupMetric(key, pooled(STATS[key], warm), pooled(STATS[key], cold))
+    warm_totals, cold_totals = accumulate(warm), accumulate(cold)
+    metrics = [WarmupMetric(key, STATS[key].compute(warm_totals), STATS[key].compute(cold_totals))
                for key in WARMUP_STATS]
     return Warmup(len(warm), len(cold), metrics)
 

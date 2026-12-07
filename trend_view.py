@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable, List, NamedTuple, Optional, Tuple
 import discord
 import pytz
 
+import chart_runtime
 import trends
 from config import TRENDS_TIMEZONE
 from database import database_manager
@@ -139,6 +140,16 @@ def missing_history_text(data: PlayerData) -> Optional[str]:
     return None
 
 
+def chart_cache_key(kind, state, data, now, tz, filtered_rows):
+    if not isinstance(data.rows, trends.TrendRows) or not data.rows.is_snapshot():
+        return None
+    day = now.astimezone(tz).date() if trends.RANGES[state.range][1] else None
+    # For the same snapshot, a rolling cutoff can only trim the front. The
+    # row count detects a match leaving the range even within the same day.
+    return (kind, state, data.name, data.rows.generations, tz, day,
+            len(data.rows), len(filtered_rows))
+
+
 async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
                               client: discord.Client, sync: bool = True,
                               force_sync: bool = False
@@ -165,10 +176,10 @@ async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
     chart = None
     if any(s.points for s in series):
         subtitle = f"{gran_label}  ·  {range_label}  ·  {len(rows)} games"
-        loop = asyncio.get_running_loop()
         try:
-            chart = await loop.run_in_executor(
-                None, render_trend_chart, series, state.stat, state.granularity,
+            key = chart_cache_key('trend', state, data, now, tz, rows)
+            chart = await chart_runtime.render_cached(
+                key, render_trend_chart, series, state.stat, state.granularity,
                 f"{stat.label} - {name}", subtitle)
         except Exception as e:
             log_error("rendering trend chart", e)

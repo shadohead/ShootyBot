@@ -2,10 +2,16 @@ import sqlite3
 import logging
 import os
 import json
+from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional, Any, Tuple
+from heapq import merge
+from operator import itemgetter
+from types import MappingProxyType
+from typing import Dict, List, Mapping, Optional, Any, Tuple
 from threading import RLock
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
+from trends import TrendRows, parse_started_at
+
 
 class DatabaseManager:
     """
@@ -13,6 +19,8 @@ class DatabaseManager:
     Provides ACID compliance and better concurrency than JSON files.
     """
     
+    _MAX_TREND_PLAYERS = 16
+
     def __init__(self, db_path: str = None):
         if db_path is None:
             self.db_path = os.path.join(DATA_DIR, "shooty_bot.db")
@@ -20,6 +28,7 @@ class DatabaseManager:
             self.db_path = db_path
         
         self._lock = RLock()
+        self._trend_cache = OrderedDict()
         self._ensure_data_dir()
         self._init_database()
         
@@ -1119,6 +1128,7 @@ class DatabaseManager:
                      for puuid, match_id, row in entries]
                 )
                 conn.commit()
+                self._invalidate_trend_rows({puuid for puuid, _, _ in entries})
                 return len(entries)
             except Exception as e:
                 logging.error(f"Error storing per-match stats batch ({len(entries)} rows): {e}")
@@ -1214,6 +1224,7 @@ class DatabaseManager:
             try:
                 conn.executemany(sql, values)
                 conn.commit()
+                self._invalidate_trend_rows({row[0] for row in values})
                 return len(values)
             except Exception as e:
                 logging.error(f"Error storing lightweight match rows ({len(values)}): {e}")
@@ -1277,6 +1288,13 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    def _invalidate_trend_rows(self, puuids) -> None:
+        # Called under the DB lock after a successful commit. An evicted or
+        # unseen account gets a fresh generation when its rows are next read.
+        for puuid in puuids:
+            if puuid in self._trend_cache:
+                self._trend_cache[puuid] = (object(), None)
+
     def get_trend_rows(self, puuids: List[str], since: str = None) -> List[Dict[str, Any]]:
         """Per-match rows for trend charts across one player's accounts.
 
@@ -1286,21 +1304,47 @@ class DatabaseManager:
         ``has_rich`` 0) otherwise, so callers must gate on ``has_rich`` rather
         than read a 0 as a measurement. The attack/defense split is gated the
         same way by ``has_sides``. Oldest first. ``since`` is an ISO
-        timestamp lower bound.
+        timestamp lower bound, compared lexically as in SQLite. The list can
+        be changed by the caller and its shared rows are read-only.
         """
-        puuids = [p for p in puuids if p]
+        puuids = sorted({p for p in puuids if p})
         if not puuids:
             return []
         with self._lock:
-            conn = self._get_connection()
             try:
-                placeholders = ', '.join('?' for _ in puuids)
-                params: List[Any] = list(puuids)
-                where = f"l.puuid IN ({placeholders})"
+                missing = [p for p in puuids if self._trend_cache.get(p, (None, None))[1] is None]
+                fresh = self._read_trend_rows(missing) if missing else {}
+                histories, generations = [], []
+                for puuid in puuids:
+                    generation, history = self._trend_cache.get(puuid, (None, None))
+                    if history is None:
+                        generation = generation or object()
+                        rows = fresh[puuid]
+                        history = (rows, TrendRows.date_index(rows))
+                        self._trend_cache[puuid] = (generation, history)
+                    self._trend_cache.move_to_end(puuid)
+                    histories.append(history)
+                    generations.append(generation)
+                while len(self._trend_cache) > self._MAX_TREND_PLAYERS:
+                    self._trend_cache.popitem(last=False)
+                if len(histories) == 1 and not since:
+                    rows, dated = histories[0]
+                    return TrendRows(rows, tuple(generations), dated)
+                rows = merge(*(rows for rows, _ in histories), key=itemgetter('started_at'))
                 if since:
-                    where += " AND l.started_at >= ?"
-                    params.append(since)
-                rows = conn.execute(f"""
+                    rows = (row for row in rows if row['started_at'] >= since)
+                rows = list(rows)
+                return TrendRows(rows, tuple(generations), TrendRows.date_index(rows))
+            except Exception as e:
+                logging.error(f"Error getting trend rows: {e}")
+                return []
+
+    def _read_trend_rows(self, puuids):
+        conn = self._get_connection()
+        try:
+            placeholders = ', '.join('?' for _ in puuids)
+            groups = {puuid: [] for puuid in puuids}
+            cursor = conn.execute(f"""
                     SELECT l.puuid, l.match_id, l.mode, l.map, l.agent, l.started_at,
                            l.kills, l.deaths, l.assists, l.score,
                            l.headshots, l.bodyshots, l.legshots,
@@ -1319,36 +1363,39 @@ class DatabaseManager:
                     FROM player_match_light l
                     LEFT JOIN player_match_stats s
                            ON s.puuid = l.puuid AND s.match_id = l.match_id
-                    WHERE {where}
+                    WHERE l.puuid IN ({placeholders})
                     ORDER BY l.started_at ASC
-                """, params).fetchall()
-                return [self._trend_row(r) for r in rows]
-            except Exception as e:
-                logging.error(f"Error getting trend rows: {e}")
-                return []
-            finally:
-                conn.close()
+                """, puuids)
+            columns = [column[0] for column in cursor.description]
+            for row in cursor:
+                result = dict(zip(columns, row))
+                groups[result['puuid']].append(self._trend_row(result))
+            return groups
+        finally:
+            conn.close()
 
     # Attack/defense counters kept in player_match_stats.extra
     _SIDE_FIELDS = ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
                     'def_rounds', 'def_wins', 'def_kills', 'def_deaths')
 
-    def _trend_row(self, row) -> Dict[str, Any]:
+    def _trend_row(self, result: Dict[str, Any]) -> Mapping[str, Any]:
         """Flatten one trend query row, lifting the side split out of ``extra``.
 
         ``has_sides`` is 1 only for rows analysed since side tracking existed:
         older rows have no such keys and must not read as "0 attack rounds".
         """
-        result = dict(row)
         extra = {}
-        try:
-            extra = json.loads(result.pop('extra_json', None) or '{}') or {}
-        except (TypeError, ValueError):
-            pass
+        extra_json = result.pop('extra_json', None)
+        if extra_json:
+            try:
+                extra = json.loads(extra_json) or {}
+            except (TypeError, ValueError):
+                pass
         result['has_sides'] = 1 if 'atk_rounds' in extra else 0
         for field in self._SIDE_FIELDS:
             result[field] = extra.get(field) or 0
-        return result
+        result['_started_at_utc'] = parse_started_at(result['started_at'])
+        return MappingProxyType(result)
 
     # --- Stacks (stat insights across several players) ----------------------
 
@@ -1505,8 +1552,6 @@ class DatabaseManager:
             
             if total_size_mb > max_size_mb:
                 # Delete oldest accessed entries until we're under the limit
-                target_size = max_size_mb * 0.8 * 1024 * 1024  # 80% of limit
-                
                 deleted = conn.execute("""
                     DELETE FROM henrik_matches WHERE match_id IN (
                         SELECT match_id FROM henrik_matches

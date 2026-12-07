@@ -15,8 +15,12 @@ Two rules shape everything in this module:
   headshot % produce no points there rather than a misleading zero.
 """
 
+from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
+from operator import itemgetter
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+from pytz.tzinfo import BaseTzInfo
 
 # ---------------------------------------------------------------------------
 # Modes
@@ -265,6 +269,27 @@ def parse_started_at(value: Any, tz: timezone = timezone.utc) -> Optional[dateti
     return dt.astimezone(tz)
 
 
+class TrendRows(list):
+    """A list snapshot with the UTC index and generations of its cached rows."""
+
+    def __init__(self, rows, generations, dated):
+        super().__init__(rows)
+        self._source = rows
+        self._dated = dated
+        self.generations = generations
+
+    def is_snapshot(self) -> bool:
+        # List comparison is fast when both lists share the same row objects.
+        return self == self._source
+
+    @staticmethod
+    def date_index(rows):
+        # SQLite orders the stored strings. Offsets and older timestamp
+        # formats can place a match differently on the UTC timeline.
+        return sorted(((r['_started_at_utc'], r) for r in rows
+                       if r['_started_at_utc'] is not None), key=itemgetter(0))
+
+
 def filter_rows(rows: Sequence[Dict[str, Any]], modes: Sequence[str],
                 range_key: str, now: datetime, tz: Any = timezone.utc) -> List[Dict[str, Any]]:
     """Rows in the selected modes and time range, oldest first.
@@ -275,15 +300,37 @@ def filter_rows(rows: Sequence[Dict[str, Any]], modes: Sequence[str],
     days = RANGES.get(range_key, RANGES[DEFAULT_RANGE])[1]
     cutoff = now.astimezone(tz) - timedelta(days=days) if days else None
     wanted = set(modes)
+    # With pytz and fixed offsets, ordering in local time matches UTC order.
+    # Other tzinfo implementations can compare wall times within a DST fold.
+    utc_order = isinstance(tz, (BaseTzInfo, timezone))
+    start = 0
+    indexed = utc_order and isinstance(rows, TrendRows) and rows.is_snapshot()
+    if indexed:
+        dated = rows._dated
+        if cutoff is not None:
+            start = bisect_left(dated, (cutoff.astimezone(timezone.utc),))
+    else:
+        dated = []
+        for row in rows:
+            if row.get('mode') not in wanted:
+                continue
+            dt = (row['_started_at_utc'] if '_started_at_utc' in row
+                  else parse_started_at(row.get('started_at')))
+            if dt is not None:
+                dated.append((dt, row))
     kept = []
-    for row in rows:
-        if row.get('mode') not in wanted:
+    for i in range(start, len(dated)):
+        dt, row = dated[i]
+        if indexed and row.get('mode') not in wanted:
             continue
-        dt = parse_started_at(row.get('started_at'), tz)
-        if dt is None or (cutoff and dt < cutoff):
-            continue
-        kept.append(dict(row, _dt=dt))
-    kept.sort(key=lambda r: r['_dt'])
+        dt = dt.astimezone(tz)
+        if indexed or cutoff is None or dt >= cutoff:
+            result = row.copy() if indexed else dict(row)
+            result.pop('_started_at_utc', None)
+            result['_dt'] = dt
+            kept.append(result)
+    if not indexed:
+        kept.sort(key=itemgetter('_dt'))
     return kept
 
 
@@ -326,10 +373,6 @@ class Series(NamedTuple):
         return self.recent - self.previous
 
 
-def _has_data(stat: Stat, row: Dict[str, Any]) -> bool:
-    return stat.compute(accumulate([row])) is not None
-
-
 def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[str],
                  granularity: str) -> List[Series]:
     """One :class:`Series` per selected mode from already-filtered rows.
@@ -350,14 +393,15 @@ def build_series(rows: Sequence[Dict[str, Any]], stat_key: str, modes: Sequence[
         mode_rows = [r for r in rows if r.get('mode') == mode]
         if not mode_rows:
             continue
-        usable = [r for r in mode_rows if _has_data(stat, r)]
+        values = ((r, stat.compute(accumulate([r]))) for r in mode_rows)
+        usable_values = [(r, value) for r, value in values if value is not None]
+        usable = [r for r, _ in usable_values]
 
         points: List[Point] = []
         if granularity == 'game':
-            for i, row in enumerate(usable):
+            for i, (row, raw) in enumerate(usable_values):
                 window = usable[max(0, i - ROLLING_WINDOW + 1):i + 1]
                 smooth = stat.compute(accumulate(window))
-                raw = stat.compute(accumulate([row]))
                 if smooth is not None:
                     points.append(Point(game_index[id(row)], smooth, len(window), raw))
         else:

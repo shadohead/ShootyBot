@@ -16,7 +16,6 @@ and never times out, and a control used by someone other than the command's
 author answers with a private copy.
 """
 
-import asyncio
 import io
 import logging
 import re
@@ -25,10 +24,11 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import discord
 
+import chart_runtime
 import insight_chart
 import insights
 import trends
-from trend_view import (_ACCENT, _MODE_ORDER, _timezone, load_player_data,
+from trend_view import (_ACCENT, _MODE_ORDER, _timezone, chart_cache_key, load_player_data,
                         missing_history_text, show)
 from utils import log_error
 from valorant_client import valorant_client
@@ -421,14 +421,14 @@ async def build_insight_message(state: InsightState, guild: Optional[discord.Gui
     finding = None
     body = missing_history_text(data)
     if body is None:
-        rows = trends.filter_rows(data.rows, _MODE_ORDER, state.range,
-                                  datetime.now(timezone.utc), _timezone())
+        now, tz = datetime.now(timezone.utc), _timezone()
+        rows = trends.filter_rows(data.rows, _MODE_ORDER, state.range, now, tz)
         finding = _VIEW_BUILDERS[state.view](_Scope(state, data.name, rows, range_label))
         body = finding.body
         if finding.render is not None:
             try:
-                chart = await asyncio.get_running_loop().run_in_executor(
-                    None, finding.render)
+                key = chart_cache_key('insight', state, data, now, tz, rows)
+                chart = await chart_runtime.render_cached(key, finding.render)
             except Exception as e:
                 log_error("rendering insight chart", e)
 

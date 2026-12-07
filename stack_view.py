@@ -27,13 +27,14 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import discord
 
+import chart_runtime
 import insights
 import stack_chart
 import stack_insights
 import trends
 from database import database_manager
 from insight_view import _Finding, _pending, _plural
-from trend_view import (_ACCENT, _MODE_ORDER, _timezone, load_player_data,
+from trend_view import (_ACCENT, _MODE_ORDER, _timezone, chart_cache_key, load_player_data,
                         show)
 from utils import log_error
 from valorant_client import valorant_client
@@ -527,9 +528,13 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
         finding = _VIEW_BUILDERS[state.view](scope)
         body = finding.body
         if finding.render is not None:
+            # One key per member: new games for any of them re-render.
+            member_keys = tuple(
+                chart_cache_key('stack', state, data, now, tz, rows_by_member[member_id])
+                for member_id, data in usable)
+            key = None if None in member_keys else ('stack', state, member_keys)
             try:
-                chart = await asyncio.get_running_loop().run_in_executor(
-                    None, finding.render)
+                chart = await chart_runtime.render_cached(key, finding.render)
             except Exception as e:
                 log_error("rendering stack chart", e)
 
