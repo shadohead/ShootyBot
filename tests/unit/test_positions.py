@@ -11,7 +11,7 @@ import pytest
 
 from database import DatabaseManager
 from position_geometry import GeometryCache, geometry_hash
-from position_insights import lurk_formations, setup_formations
+from position_insights import lurk_formations, setup_formations, shape_of, site_split
 from position_store import load, record, status
 from positions import RULES_VERSION, analyze_positions, shape
 from valorant_client import ValorantClient
@@ -355,9 +355,46 @@ def test_opponents_alts_and_map_timing_strata():
         dict(f, within_15s=False, snapshot_ms=20000) if f["round_index"] > 5 else f
         for f in facts
     ]
-    assert {
-        r["band"] for r in setup_formations(rows, changed, "competitive")["rows"]
-    } == {"0-15s", "15-30s"}
+    timed = setup_formations(rows, changed, "competitive")
+    # Timing is summarised for the card, never a separate bucket.
+    assert timed["within_15s"] == 30 and timed["classified"] == 60
+    assert len(timed["rows"]) == len(setup_formations(rows, facts, "competitive")["rows"])
+
+
+def test_shapes_are_map_independent():
+    attack = dict(side="attack", cluster_sizes=[5], region_counts={"A": 5})
+    assert shape_of(attack) == "All 5 together"
+    assert shape_of(dict(attack, cluster_sizes=[4, 1], isolated_puuid="x")) == (
+        "4 together + possible lurk")
+    assert shape_of(dict(attack, cluster_sizes=[4, 1])) == "4 together + 1 apart"
+    assert shape_of(dict(attack, cluster_sizes=[3, 2])) == "Split 3-2"
+    assert shape_of(dict(attack, cluster_sizes=[2, 1, 1, 1])) == "Spread out"
+    # Four defenders on one site is a stack even with the fifth nearby.
+    defense = dict(side="defense", cluster_sizes=[5], region_counts={"B": 4, "Mid": 1})
+    assert shape_of(defense) == "Stacked on one site"
+    assert shape_of(dict(defense, region_counts={"Mid": 4, "B": 1})) == "All 5 together"
+    assert site_split({"region_counts": {"B": 2, "A": 2, "Attacker Side": 1}}) == (
+        "A 2 · B 2 · spawn 1")
+
+
+def test_rounds_pool_across_maps_and_map_filter_narrows():
+    rows, facts = aggregate_fixture(games=6)
+    for member in rows:
+        for r in rows[member][3:]:
+            r["map"] = "Ascent"
+    facts = [dict(f, map="Ascent") if int(f["match_id"]) >= 3 else f for f in facts]
+    pooled = setup_formations(rows, facts, "competitive")["rows"]
+    lurk_row = next(r for r in pooled if r["label"] == "4 together + possible lurk")
+    assert lurk_row["rounds"] == 24 and lurk_row["games"] == 6
+    assert lurk_row["common_split"] == "A 4 · B 1"
+    assert abs(sum(r["share"] for r in pooled) - 1) < 1e-9
+    bind = setup_formations(rows, facts, "competitive", map_filter="bind")
+    assert bind["total"] == 36
+    assert {r["games"] for r in bind["rows"]} == {3}
+    member = lurk_formations(rows, facts, "competitive", map_filter="ascent")["rows"][0]
+    assert member["member"] == 1 and member["attack_rounds"] == 36
+    assert member["share"] == 12 / 36 and member["delta"] == member["rate"] - (
+        member["other"]["rate"])
 
 
 def test_full_recording_calls_classifier_once_and_no_extra_henrik(tmp_path):

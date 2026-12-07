@@ -615,7 +615,7 @@ Rules that are easy to break:
 
 `/shootystack [player1..player5] [view]` analyses a stack of 2 to 5 Discord members who queue together.
 With no players named it uses this channel's queued members plus the author.
-It has eight views, switched with a select on the card:
+It has eight views, switched with a select on the card (the two formation views are described under Formations below):
 
 - `together` - win rate solo, as a duo, as a trio and in bigger stacks.
 - `duos` - each pair's win rate together against the average pair's (all pairs' games pooled).
@@ -666,8 +666,11 @@ Rules that are easy to break:
 
 #### Formations
 
-- `setups` shows your team's formation in shared games at first contact, separated by map, attack/defense and 0-15s/15-30s observation bands.
-- `lurk` shows each selected member's isolated attack observations versus that member's other eligible attack rounds on the same map and timing band.
+- `setups` shows round win rate by your team's shape at first contact, attack above defense.
+- `lurk` shows, per selected member, the team's attack round win rate when that member was the possible lurk against their other attack rounds.
+- Shapes are map-independent (`position_insights.shape_of`): all 5 together, 4 together + possible lurk, 4 together + 1 apart, splits 3-2 / 3-1-1 / 2-2-1, spread out, and on defense "stacked on one site" (4+ on A, B or C) checked first.
+  Rounds pool across maps and timing so groups can reach the evidence gates; the map select narrows the pool, and each row names its most common site split ("A 2 · Mid 1 · B 2").
+  Timing is summarised on the card (median snapshot second, share within 15s), never a separate bucket.
 - The labels describe all five teammates, with controls for at least two selected members or all selected members present.
 - `positions.py` is pure and normalizes v2/v3 and v4 events without additional Henrik requests.
 - Choose the earliest timestamped snapshot and add only the absent victim's death location from that same kill; never repair it with another event's positions.
@@ -684,9 +687,10 @@ Rules that are easy to break:
 - A rules or geometry change replaces that match's facts atomically; viewing formations schedules at most three retained raw matches on one background worker with zero Henrik calls.
 - Raw `henrik_matches` is size-limited and can be evicted, so missing older analyses cannot always be rebuilt without the existing explicit rich-fetch workflow.
 - Positional joins require actual payload team IDs, never the older equal-result fallback, and deduplicate match + team + round.
-- Win rates pool decided round wins/counts, never game percentages; coverage includes excluded and unanalysed team-rounds from saved scoreboard totals.
-- Setup evidence requires 30 decided rounds and five games per group; member comparisons require 20 candidate and 30 other rounds with five games each, and both require 60% eligible map coverage.
+- Win rates pool decided round wins/counts, never game percentages; coverage is the classified share of all team-rounds in scope, including excluded and unanalysed ones from saved scoreboard totals.
+- Setup evidence requires 30 decided rounds and five games per group; member comparisons require 20 candidate and 30 other rounds with five games each, and both require 60% of the team-rounds in scope to be classified.
 - Below gates, show gray counts and limited data with no ranking or verdict; intervals above gates resample whole games in a bounded deterministic bootstrap.
+- Titles state numbers only above the gates: the two highest attack shapes (else defense), and the most frequent possible lurk against their own other attack rounds.
 - Formation custom-id suffixes are optional, leaving old message IDs decodable; append view keys and never change existing keys or mode indexes.
 - PNG keys include formation rules, geometry and result content so analysis changes invalidate the chart.
 - Snapshots occur at kills/plant only, callouts are sparse labels rather than reviewed polygons, and proximity does not imply trade access through walls.

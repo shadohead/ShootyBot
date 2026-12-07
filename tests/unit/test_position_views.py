@@ -56,7 +56,7 @@ async def test_formation_card_builds_png_and_honest_scope(key):
     assert len(files) == 1
     assert files[0].fp.getvalue().startswith(b"\x89PNG")
     text = texts(view)
-    assert "Your team's formation in shared games" in text
+    assert "All five teammates' positions" in text
     assert "Classified 60/60" in text
     assert "limited data" in text and "Association only" in text
     assert "best" not in text.lower()
@@ -71,10 +71,10 @@ async def test_formation_card_builds_png_and_honest_scope(key):
 async def test_formation_card_missing_data_and_filters(key):
     view, files = await build(key, facts=[])
     assert not files
-    assert "no eligible observations" in texts(view)
+    assert "no classified rounds" in texts(view)
     view, files = await build(key, map_key="ascent")
     assert not files
-    assert "no eligible observations" in texts(view)
+    assert "no classified rounds" in texts(view)
 
 
 async def test_old_and_new_state_custom_ids_roundtrip():
@@ -136,4 +136,4 @@ async def test_all_selected_present_does_not_drop_member_without_history():
             sync=False,
         )
     assert not files
-    assert "no eligible observations" in texts(view)
+    assert "no classified rounds" in texts(view)
