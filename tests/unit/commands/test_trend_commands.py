@@ -1,4 +1,4 @@
-"""/shootytrends command and its background history sync."""
+"""/shootytrends and /shootyinsights commands and the background history sync."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,6 +8,7 @@ from discord.ext import commands
 
 import trends
 from commands.trend_commands import TrendCommands
+from insight_view import VIEWS, InsightState
 from trend_view import TrendState
 
 
@@ -28,6 +29,49 @@ def ctx():
     context.guild = MagicMock(spec=discord.Guild)
     context.send = AsyncMock()
     return context
+
+
+class TestShootyInsights:
+    async def test_defaults_to_caller_and_win_factors(self, cog, ctx):
+        with patch('commands.trend_commands.build_insight_message',
+                   AsyncMock(return_value=('view', ['file']))) as build:
+            await cog.stat_insights.callback(cog, ctx)
+
+        assert build.call_args.args[0] == InsightState(target_id=111, view='factors')
+        cog.defer_if_slash.assert_awaited_once()
+        ctx.send.assert_awaited_once_with(view='view', files=['file'])
+
+    async def test_member_and_view_by_label(self, cog, ctx):
+        member = MagicMock(spec=discord.Member)
+        member.id = 222
+        with patch('commands.trend_commands.build_insight_message',
+                   AsyncMock(return_value=('view', []))) as build:
+            await cog.stat_insights.callback(cog, ctx, member, 'Warm-up effect')
+        # No chart, no attachment argument at all
+        ctx.send.assert_awaited_once_with(view='view')
+        assert build.call_args.args[0] == InsightState(target_id=222, view='warmup')
+
+    async def test_unknown_view_is_rejected(self, cog, ctx):
+        with patch('commands.trend_commands.build_insight_message', AsyncMock()) as build:
+            await cog.stat_insights.callback(cog, ctx, None, 'vibes')
+        build.assert_not_called()
+        cog.send_error_embed.assert_awaited_once()
+        assert cog.send_error_embed.call_args.args[1] == "Unknown view"
+
+    async def test_failure_is_reported(self, cog, ctx):
+        with patch('commands.trend_commands.build_insight_message',
+                   AsyncMock(side_effect=RuntimeError('boom'))):
+            await cog.stat_insights.callback(cog, ctx)
+        assert cog.send_error_embed.call_args.args[1:] == ("Error Building Insights", 'boom')
+
+    @pytest.mark.parametrize('value,expected', [
+        ('link', 'link'), (' Stat vs stat ', 'link'), ('', None), ('nope', None)])
+    def test_resolve_view(self, value, expected):
+        assert TrendCommands._resolve_view(value) == expected
+
+    def test_every_view_is_a_slash_choice(self):
+        choices = TrendCommands.stat_insights.app_command._params['view'].choices
+        assert [c.value for c in choices] == list(VIEWS)
 
 
 class TestShootyTrends:

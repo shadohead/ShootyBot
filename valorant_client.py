@@ -683,6 +683,10 @@ class ValorantClient(BaseAPIClient):
                 # None (not 0) when the API omitted ability data entirely, so
                 # consumers can tell "cast nothing" apart from "unknown"
                 'ability_casts': ability_total if ability else None,
+                # Attack / defense split (see _attacking_team_by_round). The
+                # key's presence marks a row as carrying side analysis.
+                'atk_rounds': 0, 'atk_wins': 0, 'atk_kills': 0, 'atk_deaths': 0,
+                'def_rounds': 0, 'def_wins': 0, 'def_kills': 0, 'def_deaths': 0,
             },
         }
 
@@ -711,11 +715,18 @@ class ValorantClient(BaseAPIClient):
 
         player_team = (players.get(player_puuid, {}).get('team') or '').lower()
         extra = row['extra']
+        attackers = self._attacking_team_by_round(rounds_data, players, row.get('mode'))
 
         for round_num, round_data in enumerate(rounds_data):
             round_events = round_data.get('player_stats', [])
             winning_team = (round_data.get('winning_team') or '').lower()
             team_won_round = bool(winning_team) and winning_team == player_team
+            side = None
+            if player_team and winning_team and attackers[round_num]:
+                side = 'atk' if attackers[round_num] == player_team else 'def'
+                extra[f'{side}_rounds'] += 1
+                if team_won_round:
+                    extra[f'{side}_wins'] += 1
 
             # Track kills/deaths/assists in this round for each player
             round_kills = defaultdict(int)
@@ -765,6 +776,10 @@ class ValorantClient(BaseAPIClient):
                                 damage >= 50):
                             round_assists[puuid] += 1
                             break
+
+            if side:
+                extra[f'{side}_kills'] += round_kills[player_puuid]
+                extra[f'{side}_deaths'] += round_deaths[player_puuid]
 
             # Multi-kills - exact kill counts from round data
             kills_in_round = round_kills[player_puuid]
@@ -851,6 +866,52 @@ class ValorantClient(BaseAPIClient):
                         if team_won_round:
                             row['eco_rounds_won'] += 1
                     break
+
+    # Rounds per half in modes that swap sides. Other modes get no side stats.
+    _HALF_LENGTH = {'competitive': 12, 'unrated': 12, 'premier': 12, 'custom': 12,
+                    'swiftplay': 4}
+
+    @staticmethod
+    def _attacking_team_by_round(rounds_data: List[Dict[str, Any]], players: Dict[str, Dict],
+                                 mode: Optional[str]) -> List[Optional[str]]:
+        """Which team ('red'/'blue') attacked in each round; None when unknown.
+
+        Nothing in the payload names the sides, so they are read off the spike:
+        only attackers can plant. The team that plants in the first half
+        attacked it, and the halves swap. Overtime alternates in an order the
+        data doesn't state, so an overtime round only gets a side when the
+        spike was planted in it.
+        """
+        def planter_team(round_data: Dict[str, Any]) -> Optional[str]:
+            planted_by = (round_data.get('plant_events') or {}).get('planted_by') or {}
+            team = (players.get(planted_by.get('puuid'), {}).get('team')
+                    or planted_by.get('team') or '')
+            team = str(team).lower()
+            return team if team in ('red', 'blue') else None
+
+        half = ValorantClient._HALF_LENGTH.get(normalize_mode(mode))
+        result: List[Optional[str]] = [None] * len(rounds_data)
+        if not half:
+            return result
+
+        first_half_attackers = next(
+            (team for team in map(planter_team, rounds_data[:half]) if team), None)
+        if first_half_attackers is None:
+            # No plant in the whole first half: the second half tells us just as well.
+            second = next((team for team in map(planter_team, rounds_data[half:2 * half])
+                           if team), None)
+            if second:
+                first_half_attackers = 'blue' if second == 'red' else 'red'
+        other = {'red': 'blue', 'blue': 'red'}.get(first_half_attackers)
+
+        for i, round_data in enumerate(rounds_data):
+            if i < half:
+                result[i] = first_half_attackers
+            elif i < 2 * half:
+                result[i] = other
+            else:
+                result[i] = planter_team(round_data)
+        return result
 
     @staticmethod
     def _track_kill_records(kill_event: Dict[str, Any], player_puuid: str,

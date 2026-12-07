@@ -1262,7 +1262,8 @@ class DatabaseManager:
         details were processed also carry the round-analysis columns from
         ``player_match_stats`` with ``has_rich`` = 1; those columns are 0 (and
         ``has_rich`` 0) otherwise, so callers must gate on ``has_rich`` rather
-        than read a 0 as a measurement. Oldest first. ``since`` is an ISO
+        than read a 0 as a measurement. The attack/defense split is gated the
+        same way by ``has_sides``. Oldest first. ``since`` is an ISO
         timestamp lower bound.
         """
         puuids = [p for p in puuids if p]
@@ -1289,19 +1290,43 @@ class DatabaseManager:
                            COALESCE(s.rounds_survived, 0) AS rounds_survived,
                            COALESCE(s.multikills_3k, 0) AS multikills_3k,
                            COALESCE(s.multikills_4k, 0) AS multikills_4k,
-                           COALESCE(s.multikills_5k, 0) AS multikills_5k
+                           COALESCE(s.multikills_5k, 0) AS multikills_5k,
+                           COALESCE(s.pistol_rounds_won, 0) AS pistol_rounds_won,
+                           COALESCE(s.pistol_rounds_played, 0) AS pistol_rounds_played,
+                           s.extra AS extra_json
                     FROM player_match_light l
                     LEFT JOIN player_match_stats s
                            ON s.puuid = l.puuid AND s.match_id = l.match_id
                     WHERE {where}
                     ORDER BY l.started_at ASC
                 """, params).fetchall()
-                return [dict(r) for r in rows]
+                return [self._trend_row(r) for r in rows]
             except Exception as e:
                 logging.error(f"Error getting trend rows: {e}")
                 return []
             finally:
                 conn.close()
+
+    # Attack/defense counters kept in player_match_stats.extra
+    _SIDE_FIELDS = ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
+                    'def_rounds', 'def_wins', 'def_kills', 'def_deaths')
+
+    def _trend_row(self, row) -> Dict[str, Any]:
+        """Flatten one trend query row, lifting the side split out of ``extra``.
+
+        ``has_sides`` is 1 only for rows analysed since side tracking existed:
+        older rows have no such keys and must not read as "0 attack rounds".
+        """
+        result = dict(row)
+        extra = {}
+        try:
+            extra = json.loads(result.pop('extra_json', None) or '{}') or {}
+        except (TypeError, ValueError):
+            pass
+        result['has_sides'] = 1 if 'atk_rounds' in extra else 0
+        for field in self._SIDE_FIELDS:
+            result[field] = extra.get(field) or 0
+        return result
 
     def get_linked_puuids(self) -> set:
         """All real (non-placeholder) PUUIDs linked to any Discord user.

@@ -1,0 +1,362 @@
+"""Insights: what goes with winning, and how stats relate across game modes.
+
+Pure computation over the same per-match rows as ``trends`` (see
+``database.get_trend_rows``). Each function answers one question:
+
+* :func:`win_factors` - which stats differ most between your wins and losses?
+* :func:`win_rate_by_level` - do you win more when a given stat is high?
+* :func:`relationship` - does stat X (in one mode) move with stat Y (in another)?
+* :func:`warmup_effect` - do you play better after deathmatch warm-up?
+* :func:`breakdown` - how does a stat split by map, agent, weekday or fatigue?
+
+Everything here describes association in one player's own history. None of it
+proves cause, and small samples are noisy, so every result carries its sample
+size and the callers refuse to draw conclusions below ``MIN_*`` thresholds.
+"""
+
+import math
+from datetime import timedelta
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+from trends import STATS, Stat, accumulate, mode_label
+
+# Stats that can explain a result. Win rate is the outcome itself.
+FACTOR_STATS: Tuple[str, ...] = tuple(k for k in STATS if k != 'win')
+
+# Smallest group sizes worth reporting.
+MIN_GROUP_GAMES = 5         # wins and losses each, per factor
+MIN_LEVEL_GAMES = 12        # decided games to split into three levels
+MIN_POINTS = 6              # points for a correlation
+MIN_WARMUP_GAMES = 4        # warmed-up and cold games each
+
+# A practice game counts as a warm-up for a match starting within this window.
+WARMUP_WINDOW = timedelta(hours=2)
+WARMUP_MODES = frozenset({'deathmatch', 'teamdeathmatch'})
+# A break this long starts a new play session (for "game N of the session").
+SESSION_GAP = timedelta(hours=3)
+
+
+def game_value(stat: Stat, row: Dict[str, Any]) -> Optional[float]:
+    """A stat's value in one match; None when the match lacks its inputs."""
+    return stat.compute(accumulate([row]))
+
+
+def pooled(stat: Stat, rows: Sequence[Dict[str, Any]]) -> Optional[float]:
+    """A stat over several matches, from summed counts."""
+    return stat.compute(accumulate(rows)) if rows else None
+
+
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values)
+
+
+def _variance(values: Sequence[float]) -> float:
+    if len(values) < 2:
+        return 0.0
+    m = _mean(values)
+    return sum((v - m) ** 2 for v in values) / (len(values) - 1)
+
+
+# ---------------------------------------------------------------------------
+# Win factors
+# ---------------------------------------------------------------------------
+
+class Factor(NamedTuple):
+    stat: str
+    in_wins: float          # stat pooled over wins
+    in_losses: float        # stat pooled over losses
+    wins: int               # wins that had the stat's inputs
+    losses: int
+    effect: float           # standardised gap between wins and losses
+
+    @property
+    def gap(self) -> float:
+        return self.in_wins - self.in_losses
+
+
+def win_factors(rows: Sequence[Dict[str, Any]],
+                stat_keys: Sequence[str] = FACTOR_STATS) -> List[Factor]:
+    """Stats ranked by how sharply they separate wins from losses.
+
+    The ranking uses a standardised effect size (Cohen's d over per-game
+    values): the gap between the average win and the average loss, in units of
+    the stat's own game-to-game spread. That makes a 3-point headshot gap and a
+    0.3 K/D gap comparable. Levels shown to the reader are pooled from counts.
+    """
+    wins = [r for r in rows if r.get('won') == 1]
+    losses = [r for r in rows if r.get('won') == 0]
+    factors = []
+    for key in stat_keys:
+        stat = STATS[key]
+        won = [(r, v) for r, v in ((r, game_value(stat, r)) for r in wins)
+               if v is not None]
+        lost = [(r, v) for r, v in ((r, game_value(stat, r)) for r in losses)
+                if v is not None]
+        if len(won) < MIN_GROUP_GAMES or len(lost) < MIN_GROUP_GAMES:
+            continue
+        w_vals, l_vals = [v for _, v in won], [v for _, v in lost]
+        spread = math.sqrt(((len(w_vals) - 1) * _variance(w_vals)
+                            + (len(l_vals) - 1) * _variance(l_vals))
+                           / (len(w_vals) + len(l_vals) - 2))
+        if spread == 0:
+            continue
+        in_wins = pooled(stat, [r for r, _ in won])
+        in_losses = pooled(stat, [r for r, _ in lost])
+        if in_wins is None or in_losses is None:
+            continue
+        factors.append(Factor(key, in_wins, in_losses, len(w_vals), len(l_vals),
+                              (_mean(w_vals) - _mean(l_vals)) / spread))
+    factors.sort(key=lambda f: abs(f.effect), reverse=True)
+    return factors
+
+
+def effect_label(effect: float) -> str:
+    """Plain-language size of a standardised wins-vs-losses gap."""
+    size = abs(effect)
+    if size < 0.2:
+        return 'no real difference'
+    if size < 0.5:
+        return 'small difference'
+    if size < 0.8:
+        return 'clear difference'
+    return 'big difference'
+
+
+# ---------------------------------------------------------------------------
+# Win rate by level of a stat
+# ---------------------------------------------------------------------------
+
+class Level(NamedTuple):
+    label: str              # 'Low' / 'Middle' / 'High'
+    low: float              # stat range of the games in this level
+    high: float
+    games: int
+    wins: int
+
+    @property
+    def win_rate(self) -> float:
+        return self.wins / self.games * 100
+
+
+def win_rate_by_level(rows: Sequence[Dict[str, Any]], stat_key: str) -> List[Level]:
+    """Win rate in your lowest, middle and highest third of games for a stat.
+
+    Thirds are of *your own* games, so "High" means high for you. Returns []
+    below ``MIN_LEVEL_GAMES`` decided games with the stat, or when the stat
+    varies too little to form three levels.
+    """
+    stat = STATS[stat_key]
+    games = [(game_value(stat, r), r['won']) for r in rows if r.get('won') is not None]
+    games = sorted(((v, won) for v, won in games if v is not None), key=lambda g: g[0])
+    if len(games) < MIN_LEVEL_GAMES:
+        return []
+    n = len(games)
+    values = [v for v, _ in games]
+    # Games with the same value must share a level: splitting a tie would put
+    # them in "Low" or "High" arbitrarily and invent a pattern. Each cut moves
+    # to the nearest boundary between two different values.
+    cuts = [0, _tie_safe_cut(values, n // 3), _tie_safe_cut(values, n - n // 3), n]
+    if not cuts[0] < cuts[1] < cuts[2] < cuts[3]:
+        return []
+    levels = []
+    for label, start, end in zip(('Low', 'Middle', 'High'), cuts, cuts[1:]):
+        chunk = games[start:end]
+        levels.append(Level(label, chunk[0][0], chunk[-1][0], len(chunk),
+                            sum(1 for _, won in chunk if won)))
+    return levels
+
+
+def _tie_safe_cut(values: Sequence[float], index: int) -> int:
+    """The position nearest ``index`` in sorted ``values`` that does not
+    separate two equal values."""
+    down = index
+    while 0 < down < len(values) and values[down - 1] == values[down]:
+        down -= 1
+    up = index
+    while 0 < up < len(values) and values[up - 1] == values[up]:
+        up += 1
+    return down if index - down <= up - index else up
+
+
+# ---------------------------------------------------------------------------
+# Relationship between two stats
+# ---------------------------------------------------------------------------
+
+class Relationship(NamedTuple):
+    points: List[Tuple[float, float]]
+    unit: str                       # what one point is: 'game' or 'day'
+    r: Optional[float]              # Pearson correlation, None below MIN_POINTS
+    slope: Optional[float]          # least-squares line y = slope * x + intercept
+    intercept: Optional[float]
+
+
+def pearson(points: Sequence[Tuple[float, float]]) -> Optional[float]:
+    if len(points) < 2:
+        return None
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    mx, my = _mean(xs), _mean(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    if sxx == 0 or syy == 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in points) / math.sqrt(sxx * syy)
+
+
+def relationship(rows: Sequence[Dict[str, Any]], x_stat: str, x_mode: str,
+                 y_stat: str, y_mode: str) -> Relationship:
+    """Pair stat X in ``x_mode`` with stat Y in ``y_mode``.
+
+    Within one mode each point is a game. Across modes a single game can't
+    carry both, so each point is a calendar day on which both modes were
+    played: that day's X against that day's Y. Win rate is all-or-nothing in
+    a single game, so it is always paired per day too. ``rows`` must come
+    from ``trends.filter_rows`` (they need ``_dt``).
+    """
+    sx, sy = STATS[x_stat], STATS[y_stat]
+    points: List[Tuple[float, float]] = []
+    if x_mode == y_mode and 'win' not in (x_stat, y_stat):
+        unit = 'game'
+        for row in rows:
+            if row.get('mode') != x_mode:
+                continue
+            x, y = game_value(sx, row), game_value(sy, row)
+            if x is not None and y is not None:
+                points.append((x, y))
+    else:
+        unit = 'day'
+        days: Dict[Any, Dict[str, List[Dict[str, Any]]]] = {}
+        for row in rows:
+            if row.get('mode') in (x_mode, y_mode):
+                days.setdefault(row['_dt'].date(), {}).setdefault(row['mode'], []).append(row)
+        for day in sorted(days):
+            x = pooled(sx, days[day].get(x_mode, []))
+            y = pooled(sy, days[day].get(y_mode, []))
+            if x is not None and y is not None:
+                points.append((x, y))
+
+    r = slope = intercept = None
+    if len(points) >= MIN_POINTS:
+        r = pearson(points)
+        if r is not None:
+            xs, ys = [p[0] for p in points], [p[1] for p in points]
+            mx, my = _mean(xs), _mean(ys)
+            slope = sum((x - mx) * (y - my) for x, y in points) / sum((x - mx) ** 2 for x in xs)
+            intercept = my - slope * mx
+    return Relationship(points, unit, r, slope, intercept)
+
+
+def correlation_label(r: Optional[float]) -> str:
+    """Plain-language strength and direction of a correlation."""
+    if r is None:
+        return 'not enough data'
+    size = abs(r)
+    if size < 0.2:
+        return 'no clear link'
+    strength = 'weak' if size < 0.4 else 'moderate' if size < 0.6 else 'strong'
+    return f"{strength} {'positive' if r > 0 else 'negative'} link"
+
+
+# ---------------------------------------------------------------------------
+# Warm-up effect
+# ---------------------------------------------------------------------------
+
+WARMUP_STATS: Tuple[str, ...] = ('win', 'hs', 'kd', 'acs', 'adr')
+
+
+class WarmupMetric(NamedTuple):
+    stat: str
+    warm: Optional[float]
+    cold: Optional[float]
+
+
+class Warmup(NamedTuple):
+    warm_games: int
+    cold_games: int
+    metrics: List[WarmupMetric]
+
+
+def warmup_effect(rows: Sequence[Dict[str, Any]], mode: str) -> Warmup:
+    """Compare ``mode`` games played after a practice warm-up with cold ones.
+
+    A game is "warmed up" when a deathmatch or team deathmatch started within
+    ``WARMUP_WINDOW`` before it. ``rows`` must hold every mode (the practice
+    games are the evidence) and come from ``trends.filter_rows``.
+    """
+    practice = sorted(r['_dt'] for r in rows if r.get('mode') in WARMUP_MODES)
+    warm, cold = [], []
+    for row in rows:
+        if row.get('mode') != mode:
+            continue
+        start = row['_dt']
+        warmed = any(start - WARMUP_WINDOW <= p < start for p in practice)
+        (warm if warmed else cold).append(row)
+    metrics = [WarmupMetric(key, pooled(STATS[key], warm), pooled(STATS[key], cold))
+               for key in WARMUP_STATS]
+    return Warmup(len(warm), len(cold), metrics)
+
+
+# ---------------------------------------------------------------------------
+# Breakdown by a dimension
+# ---------------------------------------------------------------------------
+
+DIMENSIONS: Dict[str, str] = {
+    'map': 'Map',
+    'agent': 'Agent',
+    'session': 'Game of the session',
+    'weekday': 'Day of the week',
+}
+_WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+_SESSION_LABELS = ('1st', '2nd', '3rd', '4th', '5th+')
+
+
+class Group(NamedTuple):
+    label: str
+    value: Optional[float]
+    games: int
+
+
+def _session_positions(rows: Sequence[Dict[str, Any]]) -> List[int]:
+    """Zero-based position of each (time-ordered) row within its play session."""
+    positions, previous, position = [], None, 0
+    for row in rows:
+        position = 0 if previous is None or row['_dt'] - previous > SESSION_GAP else position + 1
+        positions.append(position)
+        previous = row['_dt']
+    return positions
+
+
+def breakdown(rows: Sequence[Dict[str, Any]], dimension: str, stat_key: str) -> List[Group]:
+    """A stat split by map, agent, position in the play session or weekday.
+
+    Maps and agents are ordered best first; the ordered dimensions keep their
+    natural order. ``rows`` must be one mode's rows from ``trends.filter_rows``.
+    """
+    stat = STATS[stat_key]
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    if dimension == 'session':
+        for row, position in zip(rows, _session_positions(rows)):
+            label = _SESSION_LABELS[min(position, len(_SESSION_LABELS) - 1)]
+            buckets.setdefault(label, []).append(row)
+        order = [label for label in _SESSION_LABELS if label in buckets]
+    elif dimension == 'weekday':
+        for row in rows:
+            buckets.setdefault(_WEEKDAYS[row['_dt'].weekday()], []).append(row)
+        order = [label for label in _WEEKDAYS if label in buckets]
+    else:
+        for row in rows:
+            buckets.setdefault(row.get(dimension) or 'Unknown', []).append(row)
+        order = None
+
+    groups = [Group(label, pooled(stat, members), len(members))
+              for label, members in buckets.items()]
+    if order is not None:
+        by_label = {g.label: g for g in groups}
+        return [by_label[label] for label in order]
+    groups.sort(key=lambda g: (g.value is None, -(g.value or 0), g.label))
+    return groups
+
+
+def describe_modes(x_mode: str, y_mode: str) -> str:
+    if x_mode == y_mode:
+        return mode_label(x_mode)
+    return f"{mode_label(x_mode)} vs {mode_label(y_mode)}"
