@@ -4,14 +4,25 @@ One renderer per view, all sharing the trend chart's dark style. Each returns a
 PNG ``BytesIO`` or ``None`` (nothing to plot, or matplotlib unavailable), and
 is blocking - run it in an executor.
 
-Colour carries meaning, not decoration: blue/red is the diverging pair for
-"higher in wins" / "higher in losses", and a single blue is used wherever bars
-only show magnitude.
+The charts are built to be read in a few seconds on a phone:
+
+* **The title is the finding** ("You win more often after a warm-up"), not a
+  description of the axes. The caller writes it; the subtitle carries who,
+  which mode, which range and how many games.
+* **Every bar chart is the same list**: a name on the left, a thin bar, the
+  value at the bar's tip, supporting numbers in aligned columns. Nothing has
+  to be read off an axis.
+* **Colour means something or is absent.** Blue is the thing being measured,
+  gray is context (the comparison, or too few games to trust), and blue/red
+  is reserved for the two directions of "higher in wins" / "higher in losses".
+  Green and red text mark a change as good or bad and always come with an
+  arrow and a signed number, never colour alone.
 """
 
 import io
 import logging
-from typing import Callable, List, Optional, Sequence
+import textwrap
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from insights import Factor, Group, Level, Relationship, Warmup
 from trend_chart import _AXIS, _GRID, _SURFACE, _TEXT, _TEXT_SECONDARY
@@ -22,15 +33,33 @@ logger = logging.getLogger(__name__)
 _BLUE = '#338ced'
 _RED = '#eb6263'
 _ORANGE = '#e76624'
-_MUTED = '#5c6470'
+_NEUTRAL = '#6b7380'        # context: comparisons and low-confidence bars
+_GOOD = '#53c556'           # delta text only, always with an arrow
+_BAD = '#eb6263'
 
-MAX_FACTORS = 12
+MAX_FACTORS = 10
 MAX_GROUPS = 12
 
+_WIDTH = 8.0                # inches; 1200 px at the export dpi
+_DPI = 150
+_TITLE_WRAP = 52            # most characters that fit on a title line
+_BAR_RADIUS = 8             # px: rounded data end, square at the baseline
+# Standardised wins-vs-losses gaps (see insights.effect_label): below the
+# first there is no real difference, from the second the gap is big.
+_NO_EFFECT, _BIG_EFFECT = 0.2, 0.8
 
-def _render(draw: Callable, title: str, subtitle: str, figsize=(8, 4.5),
-            top: float = 0.80) -> Optional[io.BytesIO]:
-    """Shared figure scaffolding: lazy matplotlib import, header, PNG export."""
+
+# ---------------------------------------------------------------------------
+# Scaffolding
+# ---------------------------------------------------------------------------
+
+def _render(draw: Callable, title: str, subtitle: str,
+            body_height: float) -> Optional[io.BytesIO]:
+    """Shared figure scaffolding: lazy matplotlib import, header, PNG export.
+
+    ``draw(fig, plt)`` lays the chart out in the bottom ``body_height`` inches
+    of the figure; the header above it grows with the wrapped title.
+    """
     try:
         import matplotlib
         matplotlib.use('Agg')
@@ -39,17 +68,19 @@ def _render(draw: Callable, title: str, subtitle: str, figsize=(8, 4.5),
         logger.info("Insight chart skipped (matplotlib unavailable): %s", e)
         return None
 
+    lines = _wrap_title(title)
+    header = 0.42 + 0.33 * len(lines) + (0.42 if subtitle else 0.12)
+    height = header + body_height
     fig = None
     try:
-        fig = plt.figure(figsize=figsize, dpi=150)
+        fig = plt.figure(figsize=(_WIDTH, height), dpi=_DPI)
         fig.patch.set_facecolor(_SURFACE)
         draw(fig, plt)
-        height = figsize[1]
-        fig.text(0.04, 1 - 0.2 / height, title, color=_TEXT, fontsize=17,
-                 fontweight='bold', ha='left', va='top')
+        fig.text(0.04, 1 - 0.22 / height, '\n'.join(lines), color=_TEXT, fontsize=17,
+                 fontweight='bold', ha='left', va='top', linespacing=1.25)
         if subtitle:
-            fig.text(0.04, 1 - 0.56 / height, subtitle, color=_TEXT_SECONDARY,
-                     fontsize=11, ha='left', va='top')
+            fig.text(0.04, 1 - (0.3 + 0.33 * len(lines)) / height, subtitle,
+                     color=_TEXT_SECONDARY, fontsize=11, ha='left', va='top')
         buf = io.BytesIO()
         fig.savefig(buf, format='png', facecolor=_SURFACE)
         buf.seek(0)
@@ -65,23 +96,129 @@ def _render(draw: Callable, title: str, subtitle: str, figsize=(8, 4.5),
                 pass
 
 
-def _style_axes(ax, grid_axis: Optional[str] = 'y', bottom_spine: bool = True) -> None:
+def _wrap_title(title: str) -> List[str]:
+    """Wrap onto as few lines as fit, then even them out so the last line is
+    never a lone word."""
+    lines = textwrap.wrap(title, _TITLE_WRAP) or ['']
+    for width in range(max(map(len, lines)), 0, -1):
+        tighter = textwrap.wrap(title, width)
+        if len(tighter) > len(lines):
+            break
+        lines = tighter
+    return lines
+
+
+def _axes(fig, left: float, bottom: float, width: float, height: float):
+    """Add axes positioned in inches from the figure's bottom-left corner."""
+    fig_width, fig_height = fig.get_size_inches()
+    ax = fig.add_axes([left / fig_width, bottom / fig_height,
+                       width / fig_width, height / fig_height])
     ax.set_facecolor(_SURFACE)
     ax.tick_params(colors=_TEXT_SECONDARY, labelsize=11, length=0, pad=7)
-    for name, spine in ax.spines.items():
-        spine.set_visible(bottom_spine and name == 'bottom')
-        spine.set_color(_AXIS)
-    if grid_axis:
-        ax.grid(axis=grid_axis, color=_GRID, linewidth=0.8)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
     ax.set_axisbelow(True)
+    return ax
 
 
-def _top(height: float, header_inches: float = 1.05) -> float:
-    return 1 - header_inches / height
+def _row_axes(fig, rows: int, pitch: float, left: float, bottom: float, width: float):
+    """Axes for a list of horizontal bars: row ``i`` (from the top) sits at
+    y = rows - 1 - i, with no ticks of its own."""
+    ax = _axes(fig, left, bottom, width, rows * pitch)
+    ax.set_ylim(-0.5, rows - 0.5)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    return ax
+
+
+def _bar(ax, base: float, value: float, center: float, color: str,
+         thickness: float, zorder: float = 3) -> None:
+    """A horizontal bar from ``base`` to ``value`` at y = ``center``, ``thickness``
+    px thick, rounded at the data end and square at the baseline.
+
+    Drawn in pixels so the corner radius is the same on every bar whatever the
+    axis scale; call it after the axis limits are final.
+    """
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path
+    from matplotlib.transforms import IdentityTransform
+
+    (x0, y), (x1, _) = ax.transData.transform([(base, center), (value, center)])
+    if x0 == x1:
+        return
+    half = thickness / 2
+    direction = 1 if x1 > x0 else -1
+    radius = min(_BAR_RADIUS, abs(x1 - x0), half)
+    inner = x1 - direction * radius
+    path = Path(
+        [(x0, y - half), (inner, y - half), (x1, y - half), (x1, y - half + radius),
+         (x1, y + half - radius), (x1, y + half), (inner, y + half), (x0, y + half),
+         (x0, y - half)],
+        [Path.MOVETO, Path.LINETO, Path.CURVE3, Path.CURVE3,
+         Path.LINETO, Path.CURVE3, Path.CURVE3, Path.LINETO, Path.CLOSEPOLY])
+    ax.add_patch(PathPatch(path, facecolor=color, edgecolor='none',
+                           transform=IdentityTransform(), clip_on=False, zorder=zorder))
+
+
+def _row_label(ax, y: float, text: str, detail: str = '') -> None:
+    """Name of a row, right-aligned against the bars; ``detail`` goes under it."""
+    ax.annotate(text, xy=(0, y), xycoords=('axes fraction', 'data'),
+                xytext=(-12, 9 if detail else 0), textcoords='offset points',
+                color=_TEXT, fontsize=11.5, ha='right', va='center')
+    if detail:
+        ax.annotate(detail, xy=(0, y), xycoords=('axes fraction', 'data'),
+                    xytext=(-12, -9), textcoords='offset points',
+                    color=_TEXT_SECONDARY, fontsize=10, ha='right', va='center')
+
+
+def _tip_label(ax, value: float, y: float, text: str, bold: bool = True) -> None:
+    """The value at the end of a bar, on the far side from the baseline."""
+    left = value < 0
+    ax.annotate(text, xy=(value, y), xytext=(-7 if left else 7, 0),
+                textcoords='offset points', color=_TEXT, fontsize=11.5,
+                fontweight='bold' if bold else 'normal',
+                ha='right' if left else 'left', va='center', zorder=6,
+                # Keeps a reference line from striking through the number.
+                bbox=dict(facecolor=_SURFACE, edgecolor='none', pad=1.5))
+
+
+def _column(ax, inches: float, y: Optional[float], text: str, header: bool = False,
+            color: str = _TEXT) -> None:
+    """Right-aligned text in a column ``inches`` to the right of the bars; a
+    ``header`` sits above the top row."""
+    if header:
+        ax.annotate(text, xy=(1, 1), xycoords='axes fraction',
+                    xytext=(inches * 72, 6), textcoords='offset points',
+                    color=_TEXT_SECONDARY, fontsize=10, ha='right', va='bottom')
+    else:
+        ax.annotate(text, xy=(1, y), xycoords=('axes fraction', 'data'),
+                    xytext=(inches * 72, 0), textcoords='offset points',
+                    color=color, fontsize=11.5, ha='right', va='center')
+
+
+def _legend(fig, entries: Sequence[Tuple[str, str]], bottom: float,
+            left: float = 0.32) -> None:
+    """A one-line colour key, ``bottom`` inches above the figure's bottom edge."""
+    from matplotlib.patches import Patch
+    fig_width, fig_height = fig.get_size_inches()
+    fig.legend(handles=[Patch(facecolor=color, edgecolor='none', label=label)
+                        for color, label in entries],
+               loc='lower left', bbox_to_anchor=(left / fig_width, bottom / fig_height),
+               ncol=len(entries), frameon=False, fontsize=10.5,
+               labelcolor=_TEXT_SECONDARY, handlelength=0.9, handleheight=0.9,
+               handletextpad=0.5, columnspacing=1.8, borderaxespad=0)
+
+
+def _reference_line(ax, x: float, text: str) -> None:
+    """A vertical "this is your overall level" line, named above the rows."""
+    ax.axvline(x, color=_TEXT_SECONDARY, linewidth=1, zorder=4)
+    ax.annotate(text, xy=(x, 1), xycoords=('data', 'axes fraction'),
+                xytext=(0, 6), textcoords='offset points',
+                color=_TEXT_SECONDARY, fontsize=10, ha='center', va='bottom')
 
 
 # ---------------------------------------------------------------------------
-# Win factors: diverging bars
+# Win factors: ranked bars of how far apart wins and losses are
 # ---------------------------------------------------------------------------
 
 def render_factors(factors: Sequence[Factor], title: str,
@@ -89,38 +226,59 @@ def render_factors(factors: Sequence[Factor], title: str,
     shown = list(factors[:MAX_FACTORS])
     if not shown:
         return None
-    height = 1.75 + 0.42 * len(shown)
+    pitch = 0.44
+    rows_height = len(shown) * pitch
+
+    def color_of(factor: Factor) -> str:
+        if abs(factor.effect) < _NO_EFFECT:
+            return _NEUTRAL
+        return _BLUE if factor.effect > 0 else _RED
 
     def draw(fig, plt):
-        ax = fig.add_axes([0.27, 0.62 / height, 0.36, 1 - (1.2 + 0.62) / height])
-        _style_axes(ax, grid_axis='x', bottom_spine=False)
-        ys = list(range(len(shown)))[::-1]  # strongest at the top
-        limit = max(abs(f.effect) for f in shown) * 1.12 or 1
-        for y, f in zip(ys, shown):
-            ax.barh(y, f.effect, height=0.62, color=_BLUE if f.effect >= 0 else _RED,
-                    zorder=3)
-            stat = STATS[f.stat]
-            # The actual levels sit in their own column so they stay readable
-            # whichever way the bar points.
-            ax.annotate(
-                f"{format_value(stat, f.in_wins)} in wins  ·  "
-                f"{format_value(stat, f.in_losses)} in losses",
-                xy=(1.06, y), xycoords=('axes fraction', 'data'),
-                color=_TEXT, fontsize=10.5, ha='left', va='center')
+        ax = _row_axes(fig, len(shown), pitch, left=2.25, bottom=0.62, width=2.75)
+        effects = [f.effect for f in shown]
+        # Always reach the "big gap" mark, so a bar can be read against it.
+        hi = max(max(effects) * 1.06, _BIG_EFFECT * 1.25)
+        lo = min(min(effects) * 1.06, 0)
+        ax.set_xlim(lo, hi)
+        for x in (_BIG_EFFECT, -_BIG_EFFECT):
+            if lo < x < hi:
+                ax.axvline(x, color=_GRID, linewidth=1, zorder=1)
+                ax.annotate('big gap', xy=(x, 1), xycoords=('data', 'axes fraction'),
+                            xytext=(0, 6), textcoords='offset points',
+                            color=_TEXT_SECONDARY, fontsize=10, ha='center', va='bottom')
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        ax.set_xlim(-limit, limit)
-        ax.set_ylim(-0.6, len(shown) - 0.4)
-        ax.set_yticks(ys)
-        ax.set_yticklabels([STATS[f.stat].label for f in shown], color=_TEXT, fontsize=11)
-        ax.set_xticks([-limit * 0.62, limit * 0.62])
-        ax.set_xticklabels(['higher in losses', 'higher in wins'],
-                           color=_TEXT_SECONDARY, fontsize=10)
+        ax.annotate("longer bar = bigger gap between wins and losses",
+                    xy=(0.5, 0), xycoords='axes fraction', xytext=(0, -9),
+                    textcoords='offset points', color=_TEXT_SECONDARY, fontsize=10,
+                    ha='center', va='top')
 
-    return _render(draw, title, subtitle, figsize=(8, height))
+        _column(ax, 1.15, None, 'in wins', header=True)
+        _column(ax, 2.35, None, 'in losses', header=True)
+        for i, factor in enumerate(shown):
+            y = len(shown) - 1 - i
+            stat = STATS[factor.stat]
+            _bar(ax, 0, factor.effect, y, color_of(factor), thickness=34)
+            _row_label(ax, y, stat.label)
+            _column(ax, 1.15, y, format_value(stat, factor.in_wins))
+            _column(ax, 2.35, y, format_value(stat, factor.in_losses),
+                    color=_TEXT_SECONDARY)
+
+        if mixed:
+            _legend(fig, [(color, label) for color, label in (
+                (_BLUE, 'higher when you win'), (_RED, 'higher when you lose'),
+                (_NEUTRAL, 'about the same')) if color in colors],
+                bottom=0.62 + rows_height + 0.42)
+
+    # One colour needs no key when it is the expected one: the title says it.
+    colors = {color_of(f) for f in shown}
+    mixed = colors != {_BLUE}
+    return _render(draw, title, subtitle,
+                   body_height=0.62 + rows_height + (0.78 if mixed else 0.42))
 
 
 # ---------------------------------------------------------------------------
-# Win rate by level: three bars against the overall rate
+# Win rate by level: three rows against the overall rate
 # ---------------------------------------------------------------------------
 
 def render_levels(levels: Sequence[Level], stat_key: str, title: str,
@@ -130,35 +288,22 @@ def render_levels(levels: Sequence[Level], stat_key: str, title: str,
     stat = STATS[stat_key]
     games = sum(level.games for level in levels)
     overall = sum(level.wins for level in levels) / games * 100
+    pitch = 0.68
 
     def draw(fig, plt):
-        ax = fig.add_axes([0.09, 0.2, 0.8, _top(4.5) - 0.2])
-        _style_axes(ax)
-        xs = range(len(levels))
-        ax.bar(xs, [level.win_rate for level in levels], width=0.56, color=_BLUE, zorder=3)
-        for x, level in zip(xs, levels):
-            ax.annotate(f"{level.win_rate:.0f}%", xy=(x, level.win_rate), xytext=(0, 6),
-                        textcoords='offset points', color=_TEXT, fontsize=13,
-                        fontweight='bold', ha='center', va='bottom')
-        ax.axhline(overall, color=_TEXT_SECONDARY, linewidth=1.2, linestyle=(0, (4, 4)),
-                   zorder=4)
-        # Outside the plot, so it can never sit on top of a bar or its label.
-        ax.annotate(f"overall\n{overall:.0f}%", xy=(1.0, overall),
-                    xycoords=('axes fraction', 'data'), xytext=(7, 0),
-                    textcoords='offset points', color=_TEXT_SECONDARY,
-                    fontsize=10, ha='left', va='center', linespacing=1.3)
-        ax.set_xticks(list(xs))
-        ax.set_xticklabels(
-            [f"{level.label}\n{format_value(stat, level.low)} to "
-             f"{format_value(stat, level.high)}\n{level.games} games" for level in levels],
-            color=_TEXT, fontsize=10.5, linespacing=1.5)
-        ax.set_xlim(-0.6, len(levels) - 0.4)
-        ax.set_ylim(0, max(100.0 if max(level.win_rate for level in levels) > 82 else 0,
-                           max(level.win_rate for level in levels) * 1.22, overall * 1.22))
-        ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0f}%"))
-        ax.set_ylabel("Win rate", color=_TEXT_SECONDARY, fontsize=10, labelpad=8)
+        ax = _row_axes(fig, len(levels), pitch, left=3.0, bottom=0.3, width=4.0)
+        ax.set_xlim(0, max([level.win_rate for level in levels] + [overall, 1]) * 1.16)
+        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
+        _reference_line(ax, overall, f"overall {overall:.0f}%")
+        for i, level in enumerate(levels):
+            y = len(levels) - 1 - i
+            _bar(ax, 0, level.win_rate, y, _BLUE, thickness=40)
+            _tip_label(ax, level.win_rate, y, f"{level.win_rate:.0f}% won")
+            _row_label(ax, y, f"{level.label} {stat.label}",
+                       f"{format_value(stat, level.low)} to {format_value(stat, level.high)}"
+                       f"  ·  {level.games} games")
 
-    return _render(draw, title, subtitle)
+    return _render(draw, title, subtitle, body_height=0.3 + len(levels) * pitch + 0.4)
 
 
 # ---------------------------------------------------------------------------
@@ -179,108 +324,122 @@ def render_relationship(rel: Relationship, x_stat: str, y_stat: str, x_label: st
     sx, sy = STATS[x_stat], STATS[y_stat]
 
     def draw(fig, plt):
-        ax = fig.add_axes([0.105, 0.155, 0.87, _top(4.8) - 0.155])
-        _style_axes(ax, grid_axis='both')
+        ax = _axes(fig, 1.0, 0.78, 6.7, 3.0)
+        ax.grid(color=_GRID, linewidth=1)
+        ax.spines['bottom'].set_visible(True)
+        ax.spines['bottom'].set_color(_AXIS)
         xs = [p[0] for p in rel.points]
         ys = [p[1] for p in rel.points]
         # Many points overlap: shrink and fade them so density stays readable.
         dense = len(xs) > 60
-        ax.scatter(xs, ys, s=34 if dense else 58, color=_BLUE,
-                   alpha=0.55 if dense else 0.8, edgecolors=_SURFACE,
-                   linewidths=1.0 if dense else 1.4, zorder=3)
+        ax.scatter(xs, ys, s=44 if dense else 84, color=_BLUE,
+                   alpha=0.6 if dense else 0.9, edgecolors=_SURFACE,
+                   linewidths=1.2 if dense else 2, zorder=3)
         x_pad = (max(xs) - min(xs)) * 0.08 or max(abs(max(xs)) * 0.1, 1.0)
-        y_pad = (max(ys) - min(ys)) * 0.12 or max(abs(max(ys)) * 0.1, 1.0)
+        y_pad = (max(ys) - min(ys)) * 0.14 or max(abs(max(ys)) * 0.1, 1.0)
         ax.set_xlim(min(xs) - x_pad, max(xs) + x_pad)
         ax.set_ylim(min(ys) - y_pad, max(ys) + y_pad)
         if rel.slope is not None:
+            # A flat-ish cloud gets a gray line: orange would promise a trend.
+            real = rel.r is not None and abs(rel.r) >= 0.2
             x0, x1 = min(xs), max(xs)
-            ax.plot([x0, x1], [rel.slope * x0 + rel.intercept, rel.slope * x1 + rel.intercept],
-                    color=_ORANGE, linewidth=2.4, solid_capstyle='round', zorder=4)
+            y0, y1 = rel.slope * x0 + rel.intercept, rel.slope * x1 + rel.intercept
+            ax.plot([x0, x1], [y0, y1], color=_ORANGE if real else _NEUTRAL,
+                    linewidth=2.6, solid_capstyle='round', zorder=4)
+            ax.annotate('trend' if real else 'no clear trend', xy=(x1, y1),
+                        xytext=(0, 9), textcoords='offset points', color=_TEXT,
+                        fontsize=10.5, ha='right', va='bottom', zorder=5,
+                        bbox=dict(facecolor=_SURFACE, edgecolor='none', pad=1.5, alpha=0.85))
         ax.xaxis.set_major_formatter(_axis_formatter(plt, sx))
         ax.yaxis.set_major_formatter(_axis_formatter(plt, sy))
-        ax.xaxis.set_major_locator(plt.MaxNLocator(nbins=7))
-        ax.yaxis.set_major_locator(plt.MaxNLocator(nbins=6))
-        ax.set_xlabel(x_label, color=_TEXT, fontsize=11, labelpad=9)
-        ax.set_ylabel(y_label, color=_TEXT, fontsize=11, labelpad=9)
+        ax.xaxis.set_major_locator(plt.MaxNLocator(nbins=6))
+        ax.yaxis.set_major_locator(plt.MaxNLocator(nbins=5))
+        ax.set_xlabel(f"{x_label}  →", color=_TEXT, fontsize=11.5, labelpad=9)
+        ax.set_ylabel(f"{y_label}  →", color=_TEXT, fontsize=11.5, labelpad=9)
 
-    return _render(draw, title, subtitle, figsize=(8, 4.8))
+    return _render(draw, title, subtitle, body_height=3.95)
 
 
 # ---------------------------------------------------------------------------
-# Warm-up effect: one small panel per stat (each has its own scale)
+# Warm-up effect: a warm and a cold bar per stat, and the difference
 # ---------------------------------------------------------------------------
 
 def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io.BytesIO]:
     metrics = [m for m in warmup.metrics if m.warm is not None and m.cold is not None]
     if not metrics:
         return None
+    pitch = 0.8
+    rows_height = len(metrics) * pitch
 
     def draw(fig, plt):
-        n = len(metrics)
-        left, right, gap = 0.045, 0.975, 0.03
-        width = (right - left - gap * (n - 1)) / n
+        ax = _row_axes(fig, len(metrics), pitch, left=1.75, bottom=0.2, width=4.1)
+        # Each stat has its own unit, so each row is scaled to its own larger
+        # bar: lengths compare warm with cold, never one stat with another.
+        ax.set_xlim(0, 1.2)
+        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
+        _column(ax, 1.75, None, 'warm vs cold', header=True)
         for i, metric in enumerate(metrics):
+            y = len(metrics) - 1 - i
             stat = STATS[metric.stat]
-            ax = fig.add_axes([left + i * (width + gap), 0.2, width, _top(4.5, 1.45) - 0.2])
-            _style_axes(ax, grid_axis=None)
-            values = [metric.warm, metric.cold]
-            ax.bar([0, 1], values, width=0.66, color=[_ORANGE, _MUTED], zorder=3)
-            top = max(values) or 1
-            for x, value in enumerate(values):
-                ax.annotate(format_value(stat, value), xy=(x, max(value, 0)), xytext=(0, 5),
-                            textcoords='offset points', color=_TEXT, fontsize=10.5,
-                            fontweight='bold', ha='center', va='bottom')
-            ax.set_ylim(min(0, min(values) * 1.25), top * 1.22)
-            ax.set_xlim(-0.62, 1.62)
-            ax.set_xticks([0, 1])
-            ax.set_xticklabels(['Warm', 'Cold'], color=_TEXT_SECONDARY, fontsize=10.5)
-            ax.set_yticks([])
-            ax.set_title(stat.label, color=_TEXT, fontsize=11.5, pad=12)
+            scale = max(metric.warm, metric.cold) or 1
+            for value, offset, color in ((metric.warm, 0.2, _BLUE),
+                                         (metric.cold, -0.2, _NEUTRAL)):
+                _bar(ax, 0, max(value, 0) / scale, y + offset, color, thickness=30)
+                _tip_label(ax, max(value, 0) / scale, y + offset,
+                           format_value(stat, value), bold=color == _BLUE)
+            _row_label(ax, y, stat.label)
+            gap = metric.warm - metric.cold
+            if round(gap, stat.decimals) == 0:
+                _column(ax, 1.75, y, 'same', color=_TEXT_SECONDARY)
+            else:
+                better = (gap > 0) == stat.higher_is_better
+                _column(ax, 1.75, y,
+                        f"{'▲' if gap > 0 else '▼'} {format_value(stat, gap, delta=True)}",
+                        color=_GOOD if better else _BAD)
+        _legend(fig, [(_BLUE, 'after a warm-up'), (_NEUTRAL, 'cold')],
+                bottom=0.2 + rows_height + 0.4)
 
-    return _render(draw, title, subtitle)
+    return _render(draw, title, subtitle, body_height=0.2 + rows_height + 0.75)
 
 
 # ---------------------------------------------------------------------------
-# Breakdown: horizontal bars against the overall level
+# Breakdown: one row per group against the overall level
 # ---------------------------------------------------------------------------
 
 def render_breakdown(groups: Sequence[Group], stat_key: str, overall: Optional[float],
                      title: str, subtitle: str = '',
-                     ordered: bool = False) -> Optional[io.BytesIO]:
+                     min_games: int = 1) -> Optional[io.BytesIO]:
+    """``min_games``: groups with fewer games are drawn gray, as too few to trust."""
     shown: List[Group] = [g for g in groups if g.value is not None][:MAX_GROUPS]
     if not shown:
         return None
     stat = STATS[stat_key]
-    height = 1.8 + 0.44 * len(shown)
+    pitch = 0.44
+    rows_height = len(shown) * pitch
+    thin = [g for g in shown if g.games < min_games]
 
     def draw(fig, plt):
-        ax = fig.add_axes([0.2, 0.3 / height, 0.5, 1 - (1.45 + 0.3) / height])
-        _style_axes(ax, grid_axis='x', bottom_spine=False)
-        ys = list(range(len(shown)))[::-1]
+        ax = _row_axes(fig, len(shown), pitch, left=1.9, bottom=0.25, width=4.2)
         values = [g.value for g in shown]
         lo = min(values + [0, overall or 0])
         hi = max(values + [0, overall or 0])
         span = (hi - lo) or 1
-        ax.barh(ys, values, height=0.62, color=_BLUE, zorder=3)
-        for y, group in zip(ys, shown):
-            ax.annotate(
-                f"{format_value(stat, group.value)}  ·  {group.games} "
-                f"game{'s' if group.games != 1 else ''}",
-                xy=(1.04, y), xycoords=('axes fraction', 'data'),
-                color=_TEXT, fontsize=10.5, ha='left', va='center')
+        # Room for the value printed past each bar's tip.
+        ax.set_xlim(lo - (span * 0.2 if lo < 0 else 0), hi + span * 0.2)
+        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
         if overall is not None:
-            ax.axvline(overall, color=_TEXT_SECONDARY, linewidth=1.2,
-                       linestyle=(0, (4, 4)), zorder=4)
-            ax.annotate(f"overall {format_value(stat, overall)}",
-                        xy=(overall, 1.0), xycoords=('data', 'axes fraction'),
-                        xytext=(0, 4), textcoords='offset points',
-                        color=_TEXT_SECONDARY, fontsize=10, ha='center', va='bottom')
-        if lo < 0:
-            ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        ax.set_xlim(lo - (span * 0.04 if lo < 0 else 0), hi + span * 0.04)
-        ax.set_ylim(-0.6, len(shown) - 0.4)
-        ax.set_yticks(ys)
-        ax.set_yticklabels([g.label for g in shown], color=_TEXT, fontsize=11)
-        ax.set_xticks([])
+            _reference_line(ax, overall, f"overall {format_value(stat, overall)}")
+        _column(ax, 1.55, None, 'games', header=True)
+        for i, group in enumerate(shown):
+            y = len(shown) - 1 - i
+            _bar(ax, 0, group.value, y, _NEUTRAL if group in thin else _BLUE, thickness=34)
+            _tip_label(ax, group.value, y, format_value(stat, group.value))
+            _row_label(ax, y, group.label)
+            _column(ax, 1.55, y, str(group.games), color=_TEXT_SECONDARY)
+        if thin:
+            _legend(fig, [(_BLUE, f"{min_games} or more games"),
+                          (_NEUTRAL, f"under {min_games} games: too few to trust")],
+                    bottom=0.25 + rows_height + 0.42)
 
-    return _render(draw, title, subtitle, figsize=(8, height))
+    return _render(draw, title, subtitle,
+                   body_height=0.25 + rows_height + (0.78 if thin else 0.42))

@@ -61,6 +61,9 @@ _MATCH_MODES: Tuple[str, ...] = tuple(m for m in _MODE_ORDER
                                       if m not in insights.WARMUP_MODES)
 # A group needs this many games to be named best or worst in a breakdown.
 _MIN_SPLIT_GAMES = 3
+# How a group of each dimension reads in a chart title.
+_SPLIT_PHRASES = {'map': 'on {}', 'agent': 'as {}', 'session': 'in your {} game',
+                  'weekday': 'on {}'}
 _CAVEAT = ("These are patterns in your own games, not proof of cause, "
            "and small samples swing a lot")
 
@@ -185,8 +188,13 @@ def _factors(scope: _Scope) -> _Finding:
     elif flat:
         lines = ["Nothing separates your wins from your losses clearly yet."]
 
-    title = f"{VIEWS['factors'][0]} - {scope.name}"
-    subtitle = (f"{label}  ·  {scope.range_label}  ·  "
+    top = factors[0]
+    if abs(top.effect) < 0.2:
+        title = "No stat clearly separates your wins from your losses"
+    else:
+        title = (f"{trends.STATS[top.stat].label} separates your wins from "
+                 f"your losses the most")
+    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
                 f"{_plural(wins, 'win')}, {_plural(losses, 'loss', 'losses')}")
     return _Finding(
         '\n'.join(lines),
@@ -206,6 +214,10 @@ def _levels(scope: _Scope) -> _Finding:
     if not levels:
         have = sum(1 for r in rows if r.get('won') is not None
                    and insights.game_value(stat, r) is not None)
+        if have >= insights.MIN_LEVEL_GAMES:
+            return _Finding(
+                f"Your {stat.label} is the same in too many of these {label} games "
+                f"to sort them into low, middle and high.", pending=pending)
         return _Finding(
             f"Not enough {label} games with {stat.label} in this range: "
             f"{have} of the {insights.MIN_LEVEL_GAMES} needed.\n"
@@ -216,15 +228,18 @@ def _levels(scope: _Scope) -> _Finding:
     gap = high.win_rate - low.win_rate
     if abs(gap) < 10:
         takeaway = f"Your win rate barely moves with {stat.label}."
+        title = f"Your win rate barely changes with your {stat.label}"
     else:
-        takeaway = (f"You win {'more' if gap > 0 else 'less'} often in your "
+        direction = 'more' if gap > 0 else 'less'
+        takeaway = (f"You win {direction} often in your "
                     f"high {stat.label} games ({abs(gap):.0f} pts).")
+        title = f"You win {direction} often when your {stat.label} is high"
     body = (f"Win rate from your low to your high {stat.label} games: **{rates}**\n"
             f"{takeaway}\n"
             f"-# Low, middle and high are thirds of your own games.")
-    title = f"Win rate by {stat.label} - {scope.name}"
     games = sum(level.games for level in levels)
-    subtitle = f"{label}  ·  {scope.range_label}  ·  {_plural(games, 'game')}"
+    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
+                f"{_plural(games, 'game')} split into thirds")
     return _Finding(
         body,
         lambda: insight_chart.render_levels(levels, state.stat, title, subtitle),
@@ -252,6 +267,8 @@ def _link(scope: _Scope) -> _Finding:
     else:
         what = "each point is a game"
 
+    title = f"{x_label} against {y_label}"
+    verdict = f"needs {insights.MIN_POINTS} for a verdict"
     if rel.r is None:
         if len(rel.points) < insights.MIN_POINTS:
             body = (f"Only {count} with both **{x_label}** and **{y_label}** in this "
@@ -262,9 +279,13 @@ def _link(scope: _Scope) -> _Finding:
                     f"so there is nothing to relate.")
     else:
         strength = insights.correlation_label(rel.r)
+        verdict = f"{strength} (r = {rel.r:+.2f})"
         if abs(rel.r) < 0.2:
             meaning = f"{x_label} says little about {y_label}."
+            title = f"{x_label} says little about {y_label}"
         else:
+            title = (f"When {x_label} is higher, {y_label} tends to be "
+                     f"{'higher' if rel.r > 0 else 'lower'}")
             meaning = (f"{rel.unit.title()}s with higher {x_label} tend to have "
                        f"{'higher' if rel.r > 0 else 'lower'} {y_label}.")
         body = (f"**{strength[0].upper()}{strength[1:]}** (r = {rel.r:+.2f}) across {count}\n"
@@ -272,8 +293,8 @@ def _link(scope: _Scope) -> _Finding:
 
     if not rel.points:
         return _Finding(body, pending=pending)
-    title = f"{sx.label} vs {sy.label} - {scope.name}"
-    subtitle = f"{insights.describe_modes(state.x_mode, state.mode)}  ·  {scope.range_label}  ·  {count}"
+    subtitle = (f"{scope.name}  ·  {scope.range_label}  ·  "
+                f"each dot is one {rel.unit} ({len(rel.points)})  ·  {verdict}")
     return _Finding(
         body,
         lambda: insight_chart.render_relationship(
@@ -305,9 +326,15 @@ def _warmup(scope: _Scope) -> _Finding:
                      f"{trends.format_value(stat, metric.cold)} cold "
                      f"({trends.format_value(stat, metric.warm - metric.cold, delta=True)})")
     lines.append(definition)
-    title = f"{VIEWS['warmup'][0]} - {scope.name}"
-    subtitle = (f"{label}  ·  {scope.range_label}  ·  "
-                f"{_plural(warmup.warm_games, 'game')} after practice, {warmup.cold_games} cold")
+    win = next((m for m in warmup.metrics if m.stat == 'win'), None)
+    win_gap = (win.warm - win.cold) if win and None not in (win.warm, win.cold) else 0
+    if abs(win_gap) < 5:
+        title = "A warm-up makes little difference to your win rate"
+    else:
+        title = f"You win {'more' if win_gap > 0 else 'less'} often after a warm-up"
+    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
+                f"{_plural(warmup.warm_games, 'game')} after a warm-up, "
+                f"{warmup.cold_games} cold")
     return _Finding(
         '\n'.join(lines),
         lambda: insight_chart.render_warmup(warmup, title, subtitle),
@@ -331,6 +358,7 @@ def _split(scope: _Scope) -> _Finding:
     overall = insights.pooled(stat, rows)
     lines = [f"Overall: **{trends.format_value(stat, overall)}** across "
              f"{_plural(len(rows), 'game')}"]
+    title = f"{stat.label} by {dimension.lower()}"
     solid = [g for g in groups if g.games >= _MIN_SPLIT_GAMES]
     if len(solid) >= 2:
         sign = 1 if stat.higher_is_better else -1
@@ -340,6 +368,10 @@ def _split(scope: _Scope) -> _Finding:
                      f"({_plural(best.games, 'game')})  ·  "
                      f"Worst: **{worst.label}** {trends.format_value(stat, worst.value)} "
                      f"({_plural(worst.games, 'game')})")
+        if best.value != worst.value:
+            where = _SPLIT_PHRASES[state.dimension]
+            title = (f"{stat.label} is best {where.format(best.label)}, "
+                     f"worst {where.format(worst.label)}")
         if len(solid) < len(groups):
             lines.append(f"-# Best and worst skip groups with under "
                          f"{_MIN_SPLIT_GAMES} games.")
@@ -347,13 +379,12 @@ def _split(scope: _Scope) -> _Finding:
         hours = int(insights.SESSION_GAP.total_seconds() // 3600)
         lines.append(f"-# A break of {hours} hours or more starts a new session.")
 
-    title = f"{stat.label} by {dimension.lower()} - {scope.name}"
-    subtitle = f"{label}  ·  {scope.range_label}"
-    ordered = state.dimension in ('session', 'weekday')
+    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
+                f"{_plural(len(rows), 'game')}")
     return _Finding(
         '\n'.join(lines),
         lambda: insight_chart.render_breakdown(groups, state.stat, overall, title,
-                                               subtitle, ordered=ordered),
+                                               subtitle, min_games=_MIN_SPLIT_GAMES),
         f"{scope.name}'s {label} {stat.label} by {dimension.lower()}",
         pending)
 

@@ -548,6 +548,15 @@ Rules that are easy to break:
 - **Every result carries its sample size and nothing is concluded below the `insights.MIN_*` thresholds.**
   The card says what is missing instead of drawing a chart from a handful of games.
 - **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
+- **Games with the same stat value always share a level** (`insights._tie_safe_cut`).
+  Splitting a tie would sort equal games into "Low" and "High" arbitrarily and invent a pattern, so a stat that barely varies yields no levels at all.
+- **Chart titles state the finding, not the axes** ("You win more often after a warm-up").
+  `insight_view` writes the title from the same numbers as the body text; the subtitle carries player, mode, range and sample size.
+- **Every insights bar chart is the same list**: name on the left, thin bar rounded at the data end (`insight_chart._bar`), value at the tip, supporting numbers in aligned columns, no value axis to read.
+  Blue is the measured thing, gray is context (the cold comparison, or a group with too few games), and blue/red is only for higher in wins / higher in losses.
+  A colour key appears only when a chart uses more than one colour.
+  Green and red text mark a change as good or bad and always come with an arrow and a signed number.
+- The scatter's trend line is orange only when the link is at least weak (`|r| >= 0.2`); otherwise it is gray and labelled "no clear trend".
 - State lives in custom ids (`shooty:ins:<control>:<player>:<view>:<range>:<mode>:<stat>:<x mode>:<x stat>:<dimension>`), with the same append-only mode indexes as trends.
   `stat`/`mode` are the subject of every view; `x_stat`/`x_mode` are only the horizontal axis of `link`.
 - A select that has a value shows that option's label and not its placeholder, so every option label names what it sets ("Mode: Competitive", "Horizontal: Headshot %").
