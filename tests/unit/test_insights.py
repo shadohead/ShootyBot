@@ -261,6 +261,39 @@ class TestWinFactors:
         (factor,) = insights.win_factors(rows, ('kd',))
         assert factor.effect < 0 and factor.gap < 0
 
+    def test_perfect_separation_is_explicit_not_dropped(self):
+        import math
+        rows = [row(won=1, kills=20, days_ago=i) for i in range(1, 6)]
+        rows += [row(won=0, kills=10, days_ago=10 + i) for i in range(5)]
+        (factor,) = insights.win_factors(rows, ('kills',))
+        assert factor.separated and math.isinf(factor.effect) and factor.effect > 0
+        assert (factor.in_wins, factor.in_losses) == (20, 10)
+        assert insights.effect_label(factor.effect) == 'complete separation'
+        # The same constant on both sides is still nothing to separate.
+        flat = [row(won=i % 2, kills=15, days_ago=i) for i in range(1, 11)]
+        assert insights.win_factors(flat, ('kills',)) == []
+
+    def test_pooled_levels_keep_deathless_games(self):
+        rows = [row(won=1, kills=10 + i, deaths=10, days_ago=i) for i in range(1, 6)]
+        rows.append(row(won=1, kills=30, deaths=0, days_ago=6))
+        rows += [row(won=0, kills=5 + i % 2, deaths=10, days_ago=10 + i)
+                 for i in range(5)]
+        (factor,) = insights.win_factors(rows, ('kd',))
+        # Pooled wins count the deathless game's kills and the game itself,
+        # even though its own K/D cannot join the per-game effect sample.
+        assert factor.in_wins == pytest.approx((sum(range(11, 16)) + 30) / 50)
+        assert factor.wins == 6
+
+    def test_mixed_direction_is_flagged(self):
+        # Per game, headshot % runs higher in wins; pooled over all shots it
+        # runs lower, because the one huge game in wins drags the pool down.
+        rows = [row(won=1, head=8, body=12, days_ago=i) for i in range(1, 5)]
+        rows.append(row(won=1, head=20, body=180, days_ago=5))
+        rows += [row(won=0, head=25, body=75, days_ago=10 + i) for i in range(5)]
+        (factor,) = insights.win_factors(rows, ('hs',))
+        assert factor.effect > 0 and factor.gap < 0
+        assert factor.mixed and not factor.separated
+
     @pytest.mark.parametrize('effect,label', [
         (0.1, 'no real difference'), (-0.3, 'small difference'),
         (0.6, 'clear difference'), (-1.4, 'big difference')])
@@ -384,6 +417,29 @@ class TestBreakdown:
         rows = [row(agent='Jett', head=0, body=0, days_ago=1), row(agent='Omen', days_ago=2)]
         groups = insights.breakdown(prepared(rows), 'agent', 'hs')
         assert [g.label for g in groups] == ['Omen', 'Jett'] and groups[1].value is None
+
+    def test_group_games_count_only_measured_games(self):
+        # One analysed KAST game plus four unanalysed ones is one eligible
+        # game, not five: thresholds and the games column must say so.
+        rows = [row(map='Ascent', has_rich=1, kast_rounds=20, days_ago=1)]
+        rows += [row(map='Ascent', days_ago=2 + i) for i in range(4)]
+        rows += [row(map='Bind', has_rich=1, kast_rounds=10, days_ago=10 + i)
+                 for i in range(5)]
+        groups = {g.label: g for g in insights.breakdown(prepared(rows), 'map', 'kast')}
+        assert (groups['Ascent'].value, groups['Ascent'].games) == (100, 1)
+        assert (groups['Bind'].value, groups['Bind'].games) == (50, 5)
+
+    def test_session_gap_of_exactly_three_hours_starts_a_new_session(self):
+        rows = [row(days_ago=1 + 3 / 24, match_id='a'), row(days_ago=1, match_id='b')]
+        groups = insights.breakdown(prepared(rows), 'session', 'win')
+        assert [(g.label, g.games) for g in groups] == [('1st', 2)]
+
+    def test_annotated_positions_carry_pre_range_session_context(self):
+        full = prepared([row(days_ago=1 + 1 / 24, match_id='prior'),
+                         row(days_ago=1, match_id='edge')])
+        insights.annotate_session_positions(full)
+        groups = insights.breakdown(full[1:], 'session', 'win')
+        assert [(g.label, g.games) for g in groups] == [('2nd', 1)]
 
     def test_describe_modes(self):
         assert insights.describe_modes('competitive', 'competitive') == 'Competitive'
@@ -680,7 +736,93 @@ class TestBuildInsightMessage:
     async def test_split_by_session_explains_sessions(self):
         state = insight_view.InsightState(1, 'split', dimension='session')
         view, _, _ = await build(state)
-        assert 'A break of 3 hours or more starts a new session' in _texts(view)
+        text = _texts(view)
+        assert 'A gap of 3 hours or more between game starts starts a new session' in text
+        assert 'Sessions count games in every mode' in text
+
+    @pytest.mark.asyncio
+    async def test_split_counts_only_measured_games_for_best_and_worst(self):
+        rows = [row(map='Ascent', has_rich=1, kast_rounds=20, days_ago=1)]
+        rows += [row(map='Ascent', days_ago=2 + i) for i in range(4)]
+        rows += [row(map='Bind', has_rich=1, kast_rounds=10, days_ago=10 + i)
+                 for i in range(5)]
+        state = insight_view.InsightState(1, 'split', stat='kast', dimension='map')
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_breakdown',
+                      return_value=None) as render:
+            view, _, _ = await build(state, rows)
+        text = _texts(view)
+        assert 'across 6 games with KAST' in text
+        assert 'Best: **Ascent**' not in text
+        assert 'KAST is best on Ascent' not in str(render.call_args)
+
+    @pytest.mark.asyncio
+    async def test_session_split_uses_history_before_the_range_and_all_modes(self):
+        rows = [row('deathmatch', days_ago=14 + 30 / 1440, won=None, rounds=None,
+                    match_id='prior'),
+                row(days_ago=14 - 10 / 1440, match_id='edge')]
+        state = insight_view.InsightState(1, 'split', range='14d', stat='kd',
+                                          dimension='session')
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_breakdown',
+                      return_value=None) as render:
+            await build(state, rows)
+        groups = render.call_args.args[0]
+        assert [(g.label, g.games) for g in groups] == [('2nd', 1)]
+
+    @pytest.mark.asyncio
+    async def test_levels_describe_a_middle_peak(self):
+        rows = [row(head=20, body=80, won=0, days_ago=1 + i) for i in range(4)]
+        rows += [row(head=30, body=70, won=1, days_ago=10 + i) for i in range(4)]
+        rows += [row(head=40, body=60, won=0, days_ago=20 + i) for i in range(4)]
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_levels',
+                      return_value=None) as render:
+            await build(insight_view.InsightState(1, 'levels', stat='hs'), rows)
+        title = render.call_args.args[2]
+        assert 'peaks in your middle' in title and 'barely' not in title
+
+    @pytest.mark.asyncio
+    async def test_levels_with_tiny_groups_get_no_verdict_or_thirds(self):
+        rows = [row(kills=0, won=0, days_ago=1)]
+        rows += [row(kills=10, won=0, days_ago=2 + i) for i in range(9)]
+        rows += [row(kills=20, won=1, days_ago=20 + i) for i in range(2)]
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_levels',
+                      return_value=None) as render:
+            view, _, _ = await build(
+                insight_view.InsightState(1, 'levels', stat='kills'), rows)
+        text = _texts(view)
+        title = render.call_args.args[2]
+        assert 'Not enough games in every' in title
+        assert 'You win more often' not in text and 'thirds' not in text
+        assert 'Low 1 game' in text and 'Middle 9 games' in text \
+            and 'High 2 games' in text
+
+    @pytest.mark.asyncio
+    async def test_factors_mixed_direction_gets_no_directional_title(self):
+        rows = [row(won=1, head=8, body=12, days_ago=i) for i in range(1, 5)]
+        rows.append(row(won=1, head=20, body=180, days_ago=5))
+        rows += [row(won=0, head=25, body=75, days_ago=10 + i) for i in range(5)]
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_factors',
+                      return_value=None) as render:
+            view, _, _ = await build(insight_view.InsightState(1), rows)
+        text = _texts(view)
+        title = render.call_args.args[1]
+        assert 'mixed signal' in text
+        assert 'separates your wins from your losses the most' not in title
+
+    @pytest.mark.asyncio
+    async def test_factors_complete_separation_is_named(self):
+        rows = [row(won=1, kills=20, days_ago=i) for i in range(1, 6)]
+        rows += [row(won=0, kills=10, days_ago=10 + i) for i in range(5)]
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_factors',
+                      return_value=None) as render:
+            view, _, _ = await build(insight_view.InsightState(1), rows)
+        assert 'complete separation' in _texts(view)
+        assert 'completely' in render.call_args.args[1]
 
     @pytest.mark.asyncio
     async def test_split_with_no_games(self):

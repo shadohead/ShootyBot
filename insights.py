@@ -19,7 +19,7 @@ from bisect import bisect_left
 from datetime import timedelta
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from trends import STATS, Stat, accumulate, mode_label
+from trends import STATS, Stat, accumulate, mode_label, row_contributes, totals_contribute
 
 # Stats that can explain a result. Win rate is the outcome itself.
 FACTOR_STATS: Tuple[str, ...] = tuple(k for k in STATS if k != 'win')
@@ -27,6 +27,7 @@ FACTOR_STATS: Tuple[str, ...] = tuple(k for k in STATS if k != 'win')
 # Smallest group sizes worth reporting.
 MIN_GROUP_GAMES = 5         # wins and losses each, per factor
 MIN_LEVEL_GAMES = 12        # decided games to split into three levels
+MIN_PER_LEVEL_GAMES = 4     # games in every level before it gets a verdict
 MIN_POINTS = 6              # points for a correlation
 MIN_WARMUP_GAMES = 4        # warmed-up and cold games each
 
@@ -62,17 +63,41 @@ def _variance(values: Sequence[float]) -> float:
 # Win factors
 # ---------------------------------------------------------------------------
 
+def directions_disagree(effect: float, gap: float, stat: Stat) -> bool:
+    """Whether a per-game effect and the pooled levels point opposite ways.
+
+    The effect compares the average game in wins with the average game in
+    losses, while the pooled levels weigh every count, so one huge game can
+    flip the pooled direction. A gap that rounds to nothing on the card
+    cannot visibly contradict anything, so it never disagrees.
+    """
+    if not effect or round(gap, stat.decimals) == 0:
+        return False
+    return (effect > 0) != (gap > 0)
+
+
 class Factor(NamedTuple):
     stat: str
     in_wins: float          # stat pooled over wins
     in_losses: float        # stat pooled over losses
-    wins: int               # wins that had the stat's inputs
+    wins: int               # wins carrying the stat's inputs (the pool's games)
     losses: int
-    effect: float           # standardised gap between wins and losses
+    effect: float           # standardised gap between wins and losses;
+                            # +/-inf for complete separation (see win_factors)
 
     @property
     def gap(self) -> float:
         return self.in_wins - self.in_losses
+
+    @property
+    def separated(self) -> bool:
+        """Every win shares one value and every loss another: no finite d."""
+        return math.isinf(self.effect)
+
+    @property
+    def mixed(self) -> bool:
+        """The per-game gap and the pooled levels point opposite ways."""
+        return directions_disagree(self.effect, self.gap, STATS[self.stat])
 
 
 def win_factors(rows: Sequence[Dict[str, Any]],
@@ -82,7 +107,14 @@ def win_factors(rows: Sequence[Dict[str, Any]],
     The ranking uses a standardised effect size (Cohen's d over per-game
     values): the gap between the average win and the average loss, in units of
     the stat's own game-to-game spread. That makes a 3-point headshot gap and a
-    0.3 K/D gap comparable. Levels shown to the reader are pooled from counts.
+    0.3 K/D gap comparable. Levels shown to the reader are pooled from counts
+    over every game carrying the stat's inputs, including games whose own
+    value is undefined (a deathless game's kills still pool).
+
+    When every win shares one value and every loss another, the spread is
+    zero and no finite d exists: that is complete separation, reported with
+    an infinite effect of the right sign rather than silently dropped. The
+    same constant on both sides still separates nothing and is left out.
     """
     wins = [r for r in rows if r.get('won') == 1]
     losses = [r for r in rows if r.get('won') == 0]
@@ -105,22 +137,32 @@ def win_factors(rows: Sequence[Dict[str, Any]],
         spread = math.sqrt(((len(w_vals) - 1) * _variance(w_vals)
                             + (len(l_vals) - 1) * _variance(l_vals))
                            / (len(w_vals) + len(l_vals) - 2))
+        w_mean, l_mean = _mean(w_vals), _mean(l_vals)
         if spread == 0:
-            continue
-        in_wins = stat.compute(_factor_group_totals(wins, won, win_groups))
-        in_losses = stat.compute(_factor_group_totals(losses, lost, loss_groups))
+            if w_mean == l_mean:
+                continue
+            effect = math.inf if w_mean > l_mean else -math.inf
+        else:
+            effect = (w_mean - l_mean) / spread
+        # The pooled levels take every game carrying the stat's inputs, not
+        # only those with a defined single-game value.
+        won_pool = tuple(i for i, t in enumerate(win_totals)
+                         if totals_contribute(key, t))
+        lost_pool = tuple(i for i, t in enumerate(loss_totals)
+                          if totals_contribute(key, t))
+        in_wins = stat.compute(_factor_group_totals(wins, won_pool, win_groups))
+        in_losses = stat.compute(_factor_group_totals(losses, lost_pool, loss_groups))
         if in_wins is None or in_losses is None:
             continue
-        factors.append(Factor(key, in_wins, in_losses, len(w_vals), len(l_vals),
-                              (_mean(w_vals) - _mean(l_vals)) / spread))
+        factors.append(Factor(key, in_wins, in_losses, len(won_pool),
+                              len(lost_pool), effect))
     factors.sort(key=lambda f: abs(f.effect), reverse=True)
     return factors
 
 
-def _factor_group_totals(rows, samples, groups):
+def _factor_group_totals(rows, indices, groups):
     # Several stats can use exactly the same matches. Reuse the pooled counts
     # while keeping matches without the stat's inputs out of its denominator.
-    indices = tuple(i for i, _ in samples)
     if indices not in groups:
         groups[indices] = accumulate([rows[i] for i in indices])
     return groups[indices]
@@ -128,6 +170,8 @@ def _factor_group_totals(rows, samples, groups):
 
 def effect_label(effect: float) -> str:
     """Plain-language size of a standardised wins-vs-losses gap."""
+    if math.isinf(effect):
+        return 'complete separation'
     size = abs(effect)
     if size < 0.2:
         return 'no real difference'
@@ -155,11 +199,14 @@ class Level(NamedTuple):
 
 
 def win_rate_by_level(rows: Sequence[Dict[str, Any]], stat_key: str) -> List[Level]:
-    """Win rate in your lowest, middle and highest third of games for a stat.
+    """Win rate in your low, middle and high games for a stat.
 
-    Thirds are of *your own* games, so "High" means high for you. Returns []
-    below ``MIN_LEVEL_GAMES`` decided games with the stat, or when the stat
-    varies too little to form three levels.
+    The three tie-safe levels aim at thirds of *your own* games, so "High"
+    means high for you; equal values always share a level, so the levels can
+    be very uneven and are only called thirds when their sizes nearly match.
+    Returns [] below ``MIN_LEVEL_GAMES`` decided games with the stat, or when
+    the stat varies too little to form three levels. Callers must not draw a
+    verdict while any level holds under ``MIN_PER_LEVEL_GAMES`` games.
     """
     stat = STATS[stat_key]
     games = [(game_value(stat, r), r['won']) for r in rows if r.get('won') is not None]
@@ -358,17 +405,36 @@ _SESSION_LABELS = ('1st', '2nd', '3rd', '4th', '5th+')
 class Group(NamedTuple):
     label: str
     value: Optional[float]
-    games: int
+    games: int              # games carrying the stat's inputs (eligible games)
 
 
 def _session_positions(rows: Sequence[Dict[str, Any]]) -> List[int]:
-    """Zero-based position of each (time-ordered) row within its play session."""
+    """Zero-based position of each (time-ordered) row within its play session.
+
+    A new session starts when the gap between two game *starts* reaches
+    ``SESSION_GAP`` (game durations are not stored, so this is start-to-start,
+    not the break between games). Positions follow the rows handed in, so
+    callers that want sessions spanning modes pass every mode's rows; see
+    :func:`annotate_session_positions`.
+    """
     positions, previous, position = [], None, 0
     for row in rows:
-        position = 0 if previous is None or row['_dt'] - previous > SESSION_GAP else position + 1
+        position = 0 if previous is None or row['_dt'] - previous >= SESSION_GAP else position + 1
         positions.append(position)
         previous = row['_dt']
     return positions
+
+
+def annotate_session_positions(rows: Sequence[Dict[str, Any]]) -> None:
+    """Stamp each row with its ``_session_pos`` within its play session.
+
+    Sessions span modes and ranges: pass the player's full time-ordered
+    history in every mode, then trim. The stamped rows keep the position
+    their full history gives them, so the first game inside a range is not
+    relabelled the first game of a session that began before it.
+    """
+    for row, position in zip(rows, _session_positions(rows)):
+        row['_session_pos'] = position
 
 
 def breakdown(rows: Sequence[Dict[str, Any]], dimension: str, stat_key: str) -> List[Group]:
@@ -376,11 +442,19 @@ def breakdown(rows: Sequence[Dict[str, Any]], dimension: str, stat_key: str) -> 
 
     Maps and agents are ordered best first; the ordered dimensions keep their
     natural order. ``rows`` must be one mode's rows from ``trends.filter_rows``.
+    A group's ``games`` counts only games carrying the stat's inputs, so
+    thresholds and the displayed sample never credit unmeasured games. The
+    session dimension uses ``_session_pos`` stamps when every row carries
+    one (see :func:`annotate_session_positions`), and otherwise derives
+    positions from ``rows`` alone.
     """
     stat = STATS[stat_key]
     buckets: Dict[str, List[Dict[str, Any]]] = {}
     if dimension == 'session':
-        for row, position in zip(rows, _session_positions(rows)):
+        stamped = [row.get('_session_pos') for row in rows]
+        positions = stamped if all(p is not None for p in stamped) \
+            else _session_positions(rows)
+        for row, position in zip(rows, positions):
             label = _SESSION_LABELS[min(position, len(_SESSION_LABELS) - 1)]
             buckets.setdefault(label, []).append(row)
         order = [label for label in _SESSION_LABELS if label in buckets]
@@ -393,7 +467,8 @@ def breakdown(rows: Sequence[Dict[str, Any]], dimension: str, stat_key: str) -> 
             buckets.setdefault(row.get(dimension) or 'Unknown', []).append(row)
         order = None
 
-    groups = [Group(label, pooled(stat, members), len(members))
+    groups = [Group(label, pooled(stat, members),
+                    sum(1 for r in members if row_contributes(stat_key, r)))
               for label, members in buckets.items()]
     if order is not None:
         by_label = {g.label: g for g in groups}
