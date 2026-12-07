@@ -307,9 +307,11 @@ def render_factors(factors: Sequence[Factor], title: str,
                     color=_TEXT_SECONDARY)
 
         if mixed:
+            neutral = ('mixed / about the same'
+                       if any(f.mixed for f in shown) else 'about the same')
             _legend(fig, [(color, label) for color, label in (
                 (_BLUE, 'higher when you win'), (_RED, 'higher when you lose'),
-                (_NEUTRAL, 'about the same')) if color in colors],
+                (_NEUTRAL, neutral)) if color in colors],
                 bottom=0.62 + rows_height + 0.42)
 
     # One colour needs no key when it is the expected one: the title says it.
@@ -347,7 +349,7 @@ def render_levels(levels: Sequence[Level], stat_key: str, title: str,
             _tip_label(ax, level.win_rate, y, f"{level.win_rate:.0f}% won")
             _row_label(ax, y, f"{level.label} {stat.label}",
                        f"{format_value(stat, level.low)} to {format_value(stat, level.high)}"
-                       f"  ·  {level.games} games")
+                       f"  ·  {level.games} game{'s' if level.games != 1 else ''}")
         if thin:
             _legend(fig, [(_BLUE, f"{min_games} or more games"),
                           (_NEUTRAL, f"under {min_games} games: too few to trust")],

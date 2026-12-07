@@ -226,9 +226,11 @@ def render_impact(impacts: Sequence[MemberImpact], names: Dict[int, str],
                     color=_TEXT_SECONDARY)
 
         if mixed:
+            neutral = ('mixed / about the same'
+                       if any(mixed_of(i) for i in shown) else 'about the same')
             _legend(fig, [(color, label) for color, label in (
                 (_BLUE, 'higher in stack wins'), (_RED, 'higher in stack losses'),
-                (_NEUTRAL, 'about the same')) if color in colors],
+                (_NEUTRAL, neutral)) if color in colors],
                 bottom=0.62 + rows_height + 0.42)
 
     colors = {color_of(i) for i in shown}
