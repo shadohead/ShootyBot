@@ -91,12 +91,20 @@ def shape_of(fact):
 
 
 def site_split(fact):
-    """Where the five stood by callout region, in map order: "A 2 · Mid 1 · B 2"."""
+    """Where the five stood by callout region, in map order: "A 2 · Mid 1 · B 2".
+    A player between callouts is "unclear" rather than guessed."""
     counts = fact.get("region_counts") or {}
+    # Regions are coarse (A main and A lobby are both "A"), so a split shape can
+    # sit in one region: name that as an area, not a count that reads as a stack.
+    for site in SITES:
+        if counts.get(site, 0) == sum(counts.values()) == 5:
+            return "all around {}".format(site)
     parts = ["{} {}".format(site, counts[site]) for site in SITES if counts.get(site)]
     spawn = sum(counts.get(s, 0) for s in _SPAWNS)
     if spawn:
         parts.append("spawn {}".format(spawn))
+    if counts.get("?"):
+        parts.append("unclear {}".format(counts["?"]))
     return " · ".join(parts)
 
 

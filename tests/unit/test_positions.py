@@ -12,7 +12,7 @@ import pytest
 from database import DatabaseManager
 from position_geometry import GeometryCache, geometry_hash
 from position_insights import lurk_formations, setup_formations, shape_of, site_split
-from position_store import load, record, status
+from position_store import load, record, status, unanalysed
 from positions import RULES_VERSION, analyze_positions, shape
 from valorant_client import ValorantClient
 
@@ -150,11 +150,28 @@ def test_invalid_coordinates_are_missing(coordinate):
 def test_unknown_regions_and_same_site_separation_do_not_imply_lurk():
     m = full_match()
     kill_of(m)["player_locations_on_kill"][3]["location"] = dict(x=3500, y=0)
-    assert "ambiguous-region" in red(m)["excluded"]
+    # Between callouts keeps the round but never makes a region-based lurk.
+    f = red(m)
+    assert f["eligible"] and f["isolated_puuid"] is None
+    assert "unclear 1" in site_split(f)
     g = geometry()
     g["maps"][0]["callouts"][1]["superRegionName"] = "A"
     f = analyze_positions(full_match(), g)[1]
     assert f["isolated_puuid"] is None and f["setup_label"] == "4+1 spatial separation"
+
+
+def test_empty_plant_block_is_not_a_plant():
+    """Henrik fills every v2/v3 round's plant block with time 0 and no actor
+    when nobody planted; that must not make the first kill post-plant."""
+    m = full_match()
+    r = m["rounds"][0]
+    r["bomb_planted"] = False
+    r["plant_events"] = dict(plant_location=dict(x=0, y=0), planted_by=None,
+                             plant_site=None, plant_time_in_round=0,
+                             player_locations_on_plant=None)
+    r["defuse_events"] = dict(defuse_time_in_round=0, defused_by=None)
+    f = red(m)
+    assert f["phase"] == "preplant" and "phase-postplant" not in f["excluded"]
 
 
 def test_complete_link_prevents_chaining():
@@ -279,6 +296,17 @@ def test_persistence_idempotency_versions_empty_and_raw_eviction(tmp_path):
     assert not record(db, "empty", {"is_available": False}, g)
 
 
+def test_unanalysed_means_no_analysis_under_current_rules_and_geometry(tmp_path):
+    db = DatabaseManager(str(tmp_path / "db.sqlite"))
+    g = geometry()
+    record(db, "done", full_match(), g)
+    record(db, "old-rules", full_match(), g, rules_version="formations-0")
+    record(db, "empty", {"is_available": False}, g)
+    ids = ["done", "old-rules", "empty", "never"]
+    assert unanalysed(db, ids, g["hash"]) == {"old-rules", "never"}
+    assert unanalysed(db, ids, "other-geometry") == set(ids)
+
+
 def aggregate_fixture(games=5, rounds=12):
     rows = {1: [], 2: []}
     facts = []
@@ -375,6 +403,7 @@ def test_shapes_are_map_independent():
     assert shape_of(dict(defense, region_counts={"Mid": 4, "B": 1})) == "All 5 together"
     assert site_split({"region_counts": {"B": 2, "A": 2, "Attacker Side": 1}}) == (
         "A 2 · B 2 · spawn 1")
+    assert site_split({"region_counts": {"A": 5}}) == "all around A"
 
 
 def test_rounds_pool_across_maps_and_map_filter_narrows():

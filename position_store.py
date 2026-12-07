@@ -30,6 +30,30 @@ def status(db, match_id):
             conn.close()
 
 
+def unanalysed(db, match_ids, geometry_hash):
+    """The match ids with no analysis under the current rules and geometry."""
+    ids = sorted(set(match_ids))
+    current = set()
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            for start in range(0, len(ids), 300):
+                batch = ids[start : start + 300]
+                current.update(
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT match_id FROM match_position_analysis WHERE match_id IN "
+                        "({}) AND rules_version=? AND geometry_hash=?".format(
+                            ",".join("?" for _ in batch)
+                        ),
+                        (*batch, RULES_VERSION, geometry_hash),
+                    )
+                )
+        finally:
+            conn.close()
+    return set(ids) - current
+
+
 def record(
     db, match_id, match, geometry=None, rules_version=RULES_VERSION, side_resolver=None
 ):
