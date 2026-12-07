@@ -21,10 +21,11 @@ The charts are built to be read in a few seconds on a phone:
 
 import io
 import logging
+import math
 import textwrap
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from insights import Factor, Group, Level, Relationship, Warmup
+from insights import Factor, Group, Level, Relationship, Warmup, MIN_WARMUP_GAMES
 from trend_chart import _AXIS, _GRID, _SURFACE, _TEXT, _TEXT_SECONDARY
 from trends import STATS, Stat, format_value
 
@@ -182,6 +183,33 @@ def _tip_label(ax, value: float, y: float, text: str, bold: bool = True) -> None
                 bbox=dict(facecolor=_SURFACE, edgecolor='none', pad=1.5))
 
 
+
+# A change smaller than this share of the value it is compared against is
+# drawn gray with no arrow: within a few percent is noise, and an arrow in
+# red or green would read as a verdict.
+NOTABLE_CHANGE = 0.05
+
+
+def delta_cell(stat: Stat, delta: Optional[float],
+               reference: Optional[float]) -> Tuple[str, str]:
+    """Text and colour for a signed change against ``reference``.
+
+    Green or red, always with an arrow and a sign, only when the change is
+    notable (see ``NOTABLE_CHANGE``); a smaller change keeps its signed
+    number in gray, and one that rounds to nothing reads "same".
+    """
+    if delta is None:
+        return '-', _TEXT_SECONDARY
+    if round(delta, stat.decimals) == 0:
+        return 'same', _TEXT_SECONDARY
+    text = format_value(stat, delta, delta=True)
+    scale = abs(reference) if reference else 0.0
+    if scale and abs(delta) < scale * NOTABLE_CHANGE:
+        return text, _TEXT_SECONDARY
+    better = (delta > 0) == stat.higher_is_better
+    return f"{'▲' if delta > 0 else '▼'} {text}", _GOOD if better else _BAD
+
+
 def _column(ax, inches: float, y: Optional[float], text: str, header: bool = False,
             color: str = _TEXT) -> None:
     """Right-aligned text in a column ``inches`` to the right of the bars; a
@@ -230,13 +258,17 @@ def render_factors(factors: Sequence[Factor], title: str,
     rows_height = len(shown) * pitch
 
     def color_of(factor: Factor) -> str:
-        if abs(factor.effect) < _NO_EFFECT:
+        # A mixed factor's pooled columns point the other way, so it gets no
+        # directional colour: gray, with the row labelled "(mixed)".
+        if factor.mixed or abs(factor.effect) < _NO_EFFECT:
             return _NEUTRAL
         return _BLUE if factor.effect > 0 else _RED
 
     def draw(fig, plt):
         ax = _row_axes(fig, len(shown), pitch, left=2.25, bottom=0.62, width=2.75)
-        effects = [f.effect for f in shown]
+        # Complete separation has no finite effect, so it stays out of the
+        # scale maths and is labelled in words instead of drawn as a bar.
+        effects = [f.effect for f in shown if not math.isinf(f.effect)] or [0.0]
         # Always reach the "big gap" mark, so a bar can be read against it.
         hi = max(max(effects) * 1.06, _BIG_EFFECT * 1.25)
         lo = min(min(effects) * 1.06, 0)
@@ -258,16 +290,28 @@ def render_factors(factors: Sequence[Factor], title: str,
         for i, factor in enumerate(shown):
             y = len(shown) - 1 - i
             stat = STATS[factor.stat]
-            _bar(ax, 0, factor.effect, y, color_of(factor), thickness=34)
-            _row_label(ax, y, stat.label)
+            if factor.separated:
+                ax.annotate('completely separates', xy=(0, y),
+                            xytext=(7 if factor.effect > 0 else -7, 0),
+                            textcoords='offset points',
+                            color=_BLUE if factor.effect > 0 else _RED,
+                            fontsize=10.5, fontweight='bold',
+                            ha='left' if factor.effect > 0 else 'right',
+                            va='center', zorder=6)
+            else:
+                _bar(ax, 0, factor.effect, y, color_of(factor), thickness=34)
+            _row_label(ax, y, f"{stat.label} (mixed)" if factor.mixed
+                       else stat.label)
             _column(ax, 1.15, y, format_value(stat, factor.in_wins))
             _column(ax, 2.35, y, format_value(stat, factor.in_losses),
                     color=_TEXT_SECONDARY)
 
         if mixed:
+            neutral = ('mixed / about the same'
+                       if any(f.mixed for f in shown) else 'about the same')
             _legend(fig, [(color, label) for color, label in (
                 (_BLUE, 'higher when you win'), (_RED, 'higher when you lose'),
-                (_NEUTRAL, 'about the same')) if color in colors],
+                (_NEUTRAL, neutral)) if color in colors],
                 bottom=0.62 + rows_height + 0.42)
 
     # One colour needs no key when it is the expected one: the title says it.
@@ -282,13 +326,16 @@ def render_factors(factors: Sequence[Factor], title: str,
 # ---------------------------------------------------------------------------
 
 def render_levels(levels: Sequence[Level], stat_key: str, title: str,
-                  subtitle: str = '') -> Optional[io.BytesIO]:
+                  subtitle: str = '', min_games: int = 1) -> Optional[io.BytesIO]:
+    """``min_games``: levels with fewer games are drawn gray, as too few to trust."""
     if not levels:
         return None
     stat = STATS[stat_key]
     games = sum(level.games for level in levels)
     overall = sum(level.wins for level in levels) / games * 100
     pitch = 0.68
+    rows_height = len(levels) * pitch
+    thin = [level for level in levels if level.games < min_games]
 
     def draw(fig, plt):
         ax = _row_axes(fig, len(levels), pitch, left=3.0, bottom=0.3, width=4.0)
@@ -297,13 +344,19 @@ def render_levels(levels: Sequence[Level], stat_key: str, title: str,
         _reference_line(ax, overall, f"overall {overall:.0f}%")
         for i, level in enumerate(levels):
             y = len(levels) - 1 - i
-            _bar(ax, 0, level.win_rate, y, _BLUE, thickness=40)
+            _bar(ax, 0, level.win_rate, y,
+                 _NEUTRAL if level in thin else _BLUE, thickness=40)
             _tip_label(ax, level.win_rate, y, f"{level.win_rate:.0f}% won")
             _row_label(ax, y, f"{level.label} {stat.label}",
                        f"{format_value(stat, level.low)} to {format_value(stat, level.high)}"
-                       f"  ·  {level.games} games")
+                       f"  ·  {level.games} game{'s' if level.games != 1 else ''}")
+        if thin:
+            _legend(fig, [(_BLUE, f"{min_games} or more games"),
+                          (_NEUTRAL, f"under {min_games} games: too few to trust")],
+                    bottom=0.3 + rows_height + 0.42)
 
-    return _render(draw, title, subtitle, body_height=0.3 + len(levels) * pitch + 0.4)
+    return _render(draw, title, subtitle,
+                   body_height=0.3 + rows_height + (0.78 if thin else 0.4))
 
 
 # ---------------------------------------------------------------------------
@@ -365,19 +418,21 @@ def render_relationship(rel: Relationship, x_stat: str, y_stat: str, x_label: st
 # ---------------------------------------------------------------------------
 
 def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io.BytesIO]:
-    metrics = [m for m in warmup.metrics if m.warm is not None and m.cold is not None]
+    metrics = [m for m in warmup.metrics if m.warm is not None and m.cold is not None
+               and min(m.warm_games, m.cold_games) >= MIN_WARMUP_GAMES]
     if not metrics:
         return None
     pitch = 0.8
     rows_height = len(metrics) * pitch
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(metrics), pitch, left=1.75, bottom=0.2, width=4.1)
+        ax = _row_axes(fig, len(metrics), pitch, left=1.75, bottom=0.65, width=3.6)
         # Each stat has its own unit, so each row is scaled to its own larger
         # bar: lengths compare warm with cold, never one stat with another.
         ax.set_xlim(0, 1.2)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        _column(ax, 1.75, None, 'warm vs cold', header=True)
+        _column(ax, 0.95, None, 'eligible games', header=True)
+        _column(ax, 2.25, None, 'difference', header=True)
         for i, metric in enumerate(metrics):
             y = len(metrics) - 1 - i
             stat = STATS[metric.stat]
@@ -388,18 +443,17 @@ def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io
                 _tip_label(ax, max(value, 0) / scale, y + offset,
                            format_value(stat, value), bold=color == _BLUE)
             _row_label(ax, y, stat.label)
-            gap = metric.warm - metric.cold
-            if round(gap, stat.decimals) == 0:
-                _column(ax, 1.75, y, 'same', color=_TEXT_SECONDARY)
-            else:
-                better = (gap > 0) == stat.higher_is_better
-                _column(ax, 1.75, y,
-                        f"{'▲' if gap > 0 else '▼'} {format_value(stat, gap, delta=True)}",
-                        color=_GOOD if better else _BAD)
-        _legend(fig, [(_BLUE, 'after a warm-up'), (_NEUTRAL, 'cold')],
-                bottom=0.2 + rows_height + 0.4)
+            text, color = delta_cell(stat, metric.warm - metric.cold, metric.cold)
+            _column(ax, 0.95, y, f'{metric.warm_games} / {metric.cold_games}')
+            _column(ax, 2.25, y, text, color=color)
+        _legend(fig, [(_BLUE, 'warm-up'), (_NEUTRAL, 'no recorded warm-up')],
+                bottom=0.65 + rows_height + 0.4)
 
-    return _render(draw, title, subtitle, body_height=0.2 + rows_height + 0.75)
+        fig.text(0.04, 0.13 / fig.get_figheight(),
+                 'Start-to-start within 2 hours. Bars scaled per stat: compare within each row.\n'
+                 f'Eligible games shown as warm-up / no warm-up; minimum {MIN_WARMUP_GAMES} each.',
+                 color=_TEXT_SECONDARY, fontsize=9.5, ha='left', va='bottom')
+    return _render(draw, title, subtitle, body_height=0.65 + rows_height + 0.75)
 
 
 # ---------------------------------------------------------------------------

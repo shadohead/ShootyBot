@@ -2,10 +2,16 @@ import sqlite3
 import logging
 import os
 import json
+from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional, Any, Tuple
+from heapq import merge
+from operator import itemgetter
+from types import MappingProxyType
+from typing import Dict, List, Mapping, Optional, Any, Tuple
 from threading import RLock
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
+from trends import ANALYSIS_VERSION, TrendRows, parse_started_at
+
 
 class DatabaseManager:
     """
@@ -13,6 +19,8 @@ class DatabaseManager:
     Provides ACID compliance and better concurrency than JSON files.
     """
     
+    _MAX_TREND_PLAYERS = 16
+
     def __init__(self, db_path: str = None):
         if db_path is None:
             self.db_path = os.path.join(DATA_DIR, "shooty_bot.db")
@@ -20,6 +28,7 @@ class DatabaseManager:
             self.db_path = db_path
         
         self._lock = RLock()
+        self._trend_cache = OrderedDict()
         self._ensure_data_dir()
         self._init_database()
         
@@ -67,6 +76,9 @@ class DatabaseManager:
         with self._lock:
             conn = self._get_connection()
             try:
+                from position_store import init_schema as init_position_schema
+                init_position_schema(conn)
+
                 # Users table
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS users (
@@ -257,8 +269,21 @@ class DatabaseManager:
                         damage_received INTEGER DEFAULT 0,
                         rounds_played INTEGER,          -- NULL for modes without rounds
                         won INTEGER,                    -- NULL when there is no team result
+                        team TEXT,                      -- 'red'/'blue', NULL when unknown
                         stored_at TEXT NOT NULL,
                         PRIMARY KEY (puuid, match_id)
+                    )
+                """)
+
+                # Stacks analysed by /shootystack. The members of a stack do
+                # not fit in a component custom id (five snowflakes bust the
+                # 100 character limit), so the card carries this short id and
+                # the sorted member list lives here.
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS insight_stacks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        members TEXT NOT NULL UNIQUE,   -- sorted comma-joined Discord ids
+                        created_at TEXT NOT NULL
                     )
                 """)
 
@@ -306,6 +331,15 @@ class DatabaseManager:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_stats_match ON player_match_stats(match_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_player_match_light_puuid_started ON player_match_light(puuid, started_at)")
                 
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS practice_coverage (
+                        puuid TEXT NOT NULL,
+                        since TEXT NOT NULL,
+                        through TEXT NOT NULL,
+                        PRIMARY KEY (puuid, since)
+                    )
+                """)
+
                 # Run migrations for existing installations
                 self._run_migrations(conn)
                 
@@ -334,6 +368,15 @@ class DatabaseManager:
             if 'current_st_message_id' not in columns:
                 conn.execute("ALTER TABLE channel_settings ADD COLUMN current_st_message_id INTEGER")
                 logging.info("Added current_st_message_id column to channel_settings table")
+
+            # Migration 3: Add team to player_match_light if missing. Rows
+            # stored before this keep NULL and stack detection falls back to
+            # comparing their results (see stack_insights.same_team).
+            cursor = conn.execute("PRAGMA table_info(player_match_light)")
+            light_columns = [row[1] for row in cursor.fetchall()]
+            if light_columns and 'team' not in light_columns:
+                conn.execute("ALTER TABLE player_match_light ADD COLUMN team TEXT")
+                logging.info("Added team column to player_match_light table")
         
         except Exception as e:
             logging.error(f"Error running database migrations: {e}")
@@ -943,7 +986,7 @@ class DatabaseManager:
                 conn.close()
     
     def store_match(self, match_id: str, match_data: Dict[str, Any]) -> bool:
-        """Store match data permanently"""
+        """Store match data in the size-limited cache."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -1097,6 +1140,7 @@ class DatabaseManager:
                      for puuid, match_id, row in entries]
                 )
                 conn.commit()
+                self._invalidate_trend_rows({puuid for puuid, _, _ in entries})
                 return len(entries)
             except Exception as e:
                 logging.error(f"Error storing per-match stats batch ({len(entries)} rows): {e}")
@@ -1166,7 +1210,7 @@ class DatabaseManager:
     _PML_FIELDS = (
         'mode', 'map', 'agent', 'started_at', 'kills', 'deaths', 'assists',
         'score', 'headshots', 'bodyshots', 'legshots', 'damage_made',
-        'damage_received', 'rounds_played', 'won',
+        'damage_received', 'rounds_played', 'won', 'team',
     )
 
     def store_player_match_light_bulk(self, entries: List[Tuple[str, str, Dict[str, Any]]]) -> int:
@@ -1192,6 +1236,7 @@ class DatabaseManager:
             try:
                 conn.executemany(sql, values)
                 conn.commit()
+                self._invalidate_trend_rows({row[0] for row in values})
                 return len(values)
             except Exception as e:
                 logging.error(f"Error storing lightweight match rows ({len(values)}): {e}")
@@ -1255,78 +1300,207 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    def _invalidate_trend_rows(self, puuids) -> None:
+        # Called under the DB lock after a successful commit. An evicted or
+        # unseen account gets a fresh generation when its rows are next read.
+        for puuid in puuids:
+            if puuid in self._trend_cache:
+                self._trend_cache[puuid] = (object(), None)
+
+    def get_practice_coverage(self, puuid: str) -> Optional[Dict[str, Any]]:
+        """Latest successfully observed practice-history interval for an account."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                row = conn.execute(
+                    "SELECT since, through FROM practice_coverage WHERE puuid = ? "
+                    "ORDER BY through DESC LIMIT 1", (puuid,)).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def record_practice_coverage(self, puuid: str, through: datetime, bridge: bool,
+                                 since: Optional[datetime] = None) -> None:
+        """Extend continuous coverage, or start a new interval after a gap.
+
+        A new interval starts at ``since`` when the fetch proved history back
+        to then (the oldest practice game it returned), else at ``through``.
+        """
+        with self._lock:
+            previous = self.get_practice_coverage(puuid) if bridge else None
+            if previous:
+                since = previous['since']
+            else:
+                since = min(since or through, through).isoformat()
+            conn = self._get_connection()
+            try:
+                conn.execute("INSERT OR REPLACE INTO practice_coverage VALUES (?, ?, ?)",
+                             (puuid, since, through.isoformat()))
+                conn.commit()
+                self._invalidate_trend_rows([puuid])
+            finally:
+                conn.close()
+
     def get_trend_rows(self, puuids: List[str], since: str = None) -> List[Dict[str, Any]]:
         """Per-match rows for trend charts across one player's accounts.
 
         Every row carries the lightweight scoreboard line. Matches whose full
         details were processed also carry the round-analysis columns from
-        ``player_match_stats`` with ``has_rich`` = 1; those columns are 0 (and
+        ``player_match_stats`` with ``has_rich`` = 1; those columns are NULL (and
         ``has_rich`` 0) otherwise, so callers must gate on ``has_rich`` rather
         than read a 0 as a measurement. The attack/defense split is gated the
         same way by ``has_sides``. Oldest first. ``since`` is an ISO
-        timestamp lower bound.
+        timestamp lower bound, compared lexically as in SQLite. The list can
+        be changed by the caller and its shared rows are read-only.
         """
-        puuids = [p for p in puuids if p]
+        puuids = sorted({p for p in puuids if p})
         if not puuids:
             return []
         with self._lock:
-            conn = self._get_connection()
             try:
-                placeholders = ', '.join('?' for _ in puuids)
-                params: List[Any] = list(puuids)
-                where = f"l.puuid IN ({placeholders})"
+                missing = [p for p in puuids if self._trend_cache.get(p, (None, None))[1] is None]
+                fresh = self._read_trend_rows(missing) if missing else {}
+                histories, generations = [], []
+                for puuid in puuids:
+                    generation, history = self._trend_cache.get(puuid, (None, None))
+                    if history is None:
+                        generation = generation or object()
+                        rows = fresh[puuid]
+                        history = (rows, TrendRows.date_index(rows))
+                        self._trend_cache[puuid] = (generation, history)
+                    self._trend_cache.move_to_end(puuid)
+                    histories.append(history)
+                    generations.append(generation)
+                while len(self._trend_cache) > self._MAX_TREND_PLAYERS:
+                    self._trend_cache.popitem(last=False)
+                if len(histories) == 1 and not since:
+                    rows, dated = histories[0]
+                    return TrendRows(rows, tuple(generations), dated)
+                rows = merge(*(rows for rows, _ in histories), key=itemgetter('started_at'))
                 if since:
-                    where += " AND l.started_at >= ?"
-                    params.append(since)
-                rows = conn.execute(f"""
-                    SELECT l.puuid, l.match_id, l.mode, l.map, l.agent, l.started_at,
-                           l.kills, l.deaths, l.assists, l.score,
-                           l.headshots, l.bodyshots, l.legshots,
-                           l.damage_made, l.damage_received, l.won, l.rounds_played,
-                           CASE WHEN s.match_id IS NULL THEN 0 ELSE 1 END AS has_rich,
-                           COALESCE(s.kast_rounds, 0) AS kast_rounds,
-                           COALESCE(s.first_bloods, 0) AS first_bloods,
-                           COALESCE(s.first_deaths, 0) AS first_deaths,
-                           COALESCE(s.rounds_survived, 0) AS rounds_survived,
-                           COALESCE(s.multikills_3k, 0) AS multikills_3k,
-                           COALESCE(s.multikills_4k, 0) AS multikills_4k,
-                           COALESCE(s.multikills_5k, 0) AS multikills_5k,
-                           COALESCE(s.pistol_rounds_won, 0) AS pistol_rounds_won,
-                           COALESCE(s.pistol_rounds_played, 0) AS pistol_rounds_played,
-                           s.extra AS extra_json
-                    FROM player_match_light l
-                    LEFT JOIN player_match_stats s
-                           ON s.puuid = l.puuid AND s.match_id = l.match_id
-                    WHERE {where}
-                    ORDER BY l.started_at ASC
-                """, params).fetchall()
-                return [self._trend_row(r) for r in rows]
+                    rows = (row for row in rows if row['started_at'] >= since)
+                rows = list(rows)
+                return TrendRows(rows, tuple(generations), TrendRows.date_index(rows))
             except Exception as e:
                 logging.error(f"Error getting trend rows: {e}")
                 return []
-            finally:
-                conn.close()
+
+    def _read_trend_rows(self, puuids):
+        conn = self._get_connection()
+        try:
+            placeholders = ', '.join('?' for _ in puuids)
+            groups = {puuid: [] for puuid in puuids}
+            cursor = conn.execute(f"""
+                    SELECT l.puuid, l.match_id, l.mode, l.map, l.agent, l.started_at,
+                           l.kills, l.deaths, l.assists, l.score,
+                           l.headshots, l.bodyshots, l.legshots,
+                           l.damage_made, l.damage_received, l.won, l.rounds_played, l.team,
+                           CASE WHEN s.match_id IS NULL THEN 0 ELSE 1 END AS has_rich,
+                           s.kast_rounds AS kast_rounds,
+                           s.first_bloods AS first_bloods,
+                           s.first_deaths AS first_deaths,
+                           s.rounds_survived AS rounds_survived,
+                           s.multikills_3k AS multikills_3k,
+                           s.multikills_4k AS multikills_4k,
+                           s.multikills_5k AS multikills_5k,
+                           s.pistol_rounds_won AS pistol_rounds_won,
+                           s.pistol_rounds_played AS pistol_rounds_played,
+                           s.extra AS extra_json,
+                           EXISTS (SELECT 1 FROM practice_coverage c
+                                   WHERE c.puuid = l.puuid
+                                     AND julianday(l.started_at) >= julianday(c.since) + 2.0/24
+                                     AND julianday(l.started_at) <= julianday(c.through))
+                               AS practice_covered
+                    FROM player_match_light l
+                    LEFT JOIN player_match_stats s
+                           ON s.puuid = l.puuid AND s.match_id = l.match_id
+                    WHERE l.puuid IN ({placeholders})
+                    ORDER BY l.started_at ASC
+                """, puuids)
+            columns = [column[0] for column in cursor.description]
+            for row in cursor:
+                result = dict(zip(columns, row))
+                groups[result['puuid']].append(self._trend_row(result))
+            return groups
+        finally:
+            conn.close()
 
     # Attack/defense counters kept in player_match_stats.extra
     _SIDE_FIELDS = ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
                     'def_rounds', 'def_wins', 'def_kills', 'def_deaths')
 
-    def _trend_row(self, row) -> Dict[str, Any]:
+    def _trend_row(self, result: Dict[str, Any]) -> Mapping[str, Any]:
         """Flatten one trend query row, lifting the side split out of ``extra``.
 
-        ``has_sides`` is 1 only for rows analysed since side tracking existed:
-        older rows have no such keys and must not read as "0 attack rounds".
+        ``has_sides`` requires current, valid analysis and inferred side rounds.
+        Unknown sides and old or unavailable analysis never certify zeros.
         """
-        result = dict(row)
         extra = {}
-        try:
-            extra = json.loads(result.pop('extra_json', None) or '{}') or {}
-        except (TypeError, ValueError):
-            pass
-        result['has_sides'] = 1 if 'atk_rounds' in extra else 0
+        extra_json = result.pop('extra_json', None)
+        if extra_json:
+            try:
+                extra = json.loads(extra_json) or {}
+            except (TypeError, ValueError):
+                pass
+        result['analysis_version'] = extra.get('analysis_version', 0)
+        result['analysis_valid'] = bool(extra.get('analysis_valid'))
+        result['observed_rounds'] = extra.get('observed_rounds', 0)
+        result['has_rich'] = int(result['analysis_version'] == ANALYSIS_VERSION
+                                 and result['analysis_valid'])
+        result['has_sides'] = int(result['has_rich'] and extra.get('sides_analysed', False)
+                                  and bool(extra.get('atk_rounds') or extra.get('def_rounds')))
+        if not result['has_rich']:
+            for field in ('kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
+                          'multikills_3k', 'multikills_4k', 'multikills_5k',
+                          'pistol_rounds_won', 'pistol_rounds_played'):
+                result[field] = None
         for field in self._SIDE_FIELDS:
-            result[field] = extra.get(field) or 0
-        return result
+            result[field] = extra.get(field) if result['has_sides'] else None
+        result['_started_at_utc'] = parse_started_at(result['started_at'])
+        return MappingProxyType(result)
+
+    # --- Stacks (stat insights across several players) ----------------------
+
+    def get_or_create_stack_id(self, member_ids: List[int]) -> int:
+        """The short id of the stack made of ``member_ids``, creating it first
+        if this exact set of members has never been analysed.
+
+        Member order does not matter: the stored form is the sorted
+        comma-joined ids, so the same stack always gets the same id and old
+        cards keep pointing at the same members.
+        """
+        members = ','.join(str(m) for m in sorted({int(m) for m in member_ids}))
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO insight_stacks (members, created_at) "
+                    "VALUES (?, ?)", (members, now))
+                conn.commit()
+                row = conn.execute(
+                    "SELECT id FROM insight_stacks WHERE members = ?",
+                    (members,)).fetchone()
+                return int(row['id'])
+            finally:
+                conn.close()
+
+    def get_stack_members(self, stack_id: int) -> List[int]:
+        """Discord ids of a stack's members, sorted; [] for an unknown id."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                row = conn.execute(
+                    "SELECT members FROM insight_stacks WHERE id = ?",
+                    (int(stack_id),)).fetchone()
+                if not row or not row['members']:
+                    return []
+                return [int(m) for m in row['members'].split(',') if m]
+            except Exception as e:
+                logging.error(f"Error getting stack members for {stack_id}: {e}")
+                return []
+            finally:
+                conn.close()
 
     def get_linked_puuids(self) -> set:
         """All real (non-placeholder) PUUIDs linked to any Discord user.
@@ -1440,8 +1614,6 @@ class DatabaseManager:
             
             if total_size_mb > max_size_mb:
                 # Delete oldest accessed entries until we're under the limit
-                target_size = max_size_mb * 0.8 * 1024 * 1024  # 80% of limit
-                
                 deleted = conn.execute("""
                     DELETE FROM henrik_matches WHERE match_id IN (
                         SELECT match_id FROM henrik_matches

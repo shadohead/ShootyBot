@@ -2,14 +2,15 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 import discord
 from data_manager import data_manager
-from config import HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE
+from config import HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE, TRENDS_SYNC_INTERVAL_HOURS
 from utils import log_error, parse_henrik_timestamp
 from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
-from trends import ROUND_MODES, normalize_mode
+from trends import ANALYSIS_VERSION, ROUND_MODES, normalize_mode, parse_started_at
 
 # Henrik/Valorant competitive tier numbers -> human readable names.
 # Tiers 1 and 2 are unused by Riot. 0 == Unrated.
@@ -105,6 +106,7 @@ class ValorantClient(BaseAPIClient):
 
         # Stat-trend sync bookkeeping (see sync_light_matches)
         self._light_sync_at: Dict[str, float] = {}
+        self._light_reconcile_at: Dict[str, float] = {}
         self._light_sync_locks: Dict[str, asyncio.Lock] = {}
         self._rich_backfill_task: Optional[asyncio.Task] = None
         self._rich_backfill_failed: set = set()
@@ -469,10 +471,10 @@ class ValorantClient(BaseAPIClient):
             return None
 
     async def get_match_details(self, match_id: str) -> Optional[Dict[str, Any]]:
-        """Get full details for a single match, permanently cached in SQLite.
+        """Get full details for a single match, using the bounded SQLite cache.
 
-        Completed matches are immutable, so once stored they are never fetched
-        again. Skips the in-memory response cache — payloads are large and the
+        Cached matches need no API call; evicted matches are fetched again.
+        Skips the in-memory response cache - payloads are large and the
         database is the cache.
         """
         if not match_id:
@@ -668,6 +670,10 @@ class ValorantClient(BaseAPIClient):
             'clutches_won': {'1v1': 0, '1v2': 0, '1v3': 0, '1v4': 0, '1v5': 0},
             'weapon_kills': {},
             'extra': {
+                'analysis_version': ANALYSIS_VERSION,
+                'analysis_valid': False,
+                'observed_rounds': 0,
+                'sides_analysed': False,
                 'plants': 0,
                 'defuses': 0,
                 'ninja_defuses': 0,
@@ -691,7 +697,8 @@ class ValorantClient(BaseAPIClient):
         }
 
         self._compute_round_stats(match, player_data, player_puuid, row)
-        self._collect_weapon_kills(match, player_puuid, row)
+        if row['extra']['analysis_valid']:
+            self._collect_weapon_kills(match, player_puuid, row)
         return row
 
     def _compute_round_stats(self, match: Dict[str, Any], player_data: Dict[str, Any],
@@ -705,13 +712,28 @@ class ValorantClient(BaseAPIClient):
         all_players = match.get('players', {}).get('all_players', [])
         players = {p['puuid']: p for p in all_players if p.get('puuid')}
 
-        rounds_data = match.get('rounds', [])
-        if not rounds_data:
-            # No round data available - fall back to estimates over the
-            # match's reported round count
-            self._estimate_round_stats(player_data, row, row.get('rounds_played', 0) or 0,
-                                       bool(row.get('won')))
+        rounds_data = match.get('rounds') or []
+        # Require the complete reported round list. Partial or absent payloads
+        # cannot certify zeros or use the full scoreboard rounds as a denominator.
+        observed = len(rounds_data)
+        extra = row['extra']
+        extra['observed_rounds'] = observed
+        valid = (normalize_mode(row.get('mode')) in ROUND_MODES
+                 and observed > 0 and observed == row.get('rounds_played')
+                 and all(r.get('player_stats') for r in rounds_data))
+        extra['analysis_valid'] = valid
+        if not valid:
+            for field in self._ROUND_COUNTERS:
+                row[field] = None
+            for field in ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
+                          'def_rounds', 'def_wins', 'def_kills', 'def_deaths'):
+                extra[field] = None
             return
+        extra['sides_analysed'] = True
+        half = self._HALF_LENGTH.get(normalize_mode(row.get('mode')))
+        pistol_indexes = (0, half) if half else ()
+        if not pistol_indexes:
+            row['pistol_rounds_won'] = row['pistol_rounds_played'] = None
 
         player_team = (players.get(player_puuid, {}).get('team') or '').lower()
         extra = row['extra']
@@ -801,6 +823,9 @@ class ValorantClient(BaseAPIClient):
                 if first_kill_event['victim_puuid'] == player_puuid:
                     row['first_deaths'] += 1
 
+            if player_puuid in round_survivors:
+                row['rounds_survived'] += 1
+
             # KAST: Kill, Assist, Survived, or Traded
             kast_qualified = False
             if round_kills[player_puuid] > 0:
@@ -809,7 +834,6 @@ class ValorantClient(BaseAPIClient):
                 kast_qualified = True
             elif player_puuid in round_survivors:
                 kast_qualified = True
-                row['rounds_survived'] += 1
             elif round_deaths[player_puuid] > 0:
                 # Conservative trade detection: a teammate killed our killer
                 # within 3 seconds of our death
@@ -847,7 +871,7 @@ class ValorantClient(BaseAPIClient):
             self._track_spike_events(round_data, players, player_puuid, player_team, extra)
 
             # Pistol / eco round tracking (queryable extras for fun statlines)
-            if round_num in (0, 12):
+            if round_num in pistol_indexes:
                 row['pistol_rounds_played'] += 1
                 if team_won_round:
                     row['pistol_rounds_won'] += 1
@@ -986,55 +1010,12 @@ class ValorantClient(BaseAPIClient):
             if enemies_alive:
                 extra['ninja_defuses'] += 1
 
-    def _estimate_round_stats(self, player_data: Dict[str, Any], row: Dict[str, Any],
-                              rounds_played: int, match_won: bool) -> None:
-        """Fallback estimates when a match has no round-by-round data."""
-        player_stats = player_data.get('stats', {})
-        kills = player_stats.get('kills', 0)
-
-        if rounds_played > 0:
-            kpr = kills / rounds_played
-
-            # Basic multikill estimation
-            if kpr >= 2.5:
-                if kpr >= 4:
-                    row['multikills_5k'] += max(1, int(kills // 5))
-                elif kpr >= 3:
-                    row['multikills_4k'] += max(1, int(kills // 4))
-                else:
-                    row['multikills_3k'] += max(1, int(kills // 3))
-                row['multikills_2k'] += max(1, int(kills // 2))
-
-            # Basic first blood estimation
-            if kpr >= 1.5:
-                estimated_first_bloods = int(rounds_played * 0.15)
-            elif kpr >= 1.0:
-                estimated_first_bloods = int(rounds_played * 0.10)
-            elif kpr >= 0.7:
-                estimated_first_bloods = int(rounds_played * 0.06)
-            else:
-                estimated_first_bloods = int(rounds_played * 0.03)
-            row['first_bloods'] += max(0, estimated_first_bloods)
-
-            # Basic survival estimation
-            deaths = player_stats.get('deaths', 0)
-            death_rate = deaths / rounds_played
-            estimated_survival_rate = max(0.3, 1.0 - death_rate)
-            row['rounds_survived'] += int(rounds_played * estimated_survival_rate)
-
-        # Basic pistol round estimation
-        if rounds_played >= 2:
-            row['pistol_rounds_played'] += 2
-            if match_won:
-                row['pistol_rounds_won'] += 1
-
-        # Shot tracking (estimate shots fired from hit stats, ~70% accuracy)
-        total_shots_hit = (player_stats.get('headshots', 0) +
-                           player_stats.get('bodyshots', 0) +
-                           player_stats.get('legshots', 0))
-        row['shots_hit'] += total_shots_hit
-        if total_shots_hit > 0:
-            row['shots_fired'] += int(total_shots_hit * 1.4)
+    _ROUND_COUNTERS = (
+        'kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
+        'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k',
+        'pistol_rounds_won', 'pistol_rounds_played', 'eco_rounds_won',
+        'eco_rounds_played', 'shots_hit', 'shots_fired',
+    )
 
     @staticmethod
     def _extract_weapon_name(kill_event: Dict[str, Any]) -> Optional[str]:
@@ -1083,6 +1064,7 @@ class ValorantClient(BaseAPIClient):
 
         stats = {
             'total_matches': 0,
+            'analysed_matches': 0,
             'wins': 0,
             'losses': 0,
             'total_kills': 0,
@@ -1154,7 +1136,19 @@ class ValorantClient(BaseAPIClient):
             stats['total_damage_made'] += damage_made
             stats['total_damage_received'] += damage_received
             stats['total_rounds'] += rounds_played
-            stats['total_rounds_played'] += rounds_played
+            analysis = row.get('extra') or {}
+            measured = (analysis.get('analysis_version') == ANALYSIS_VERSION
+                        and analysis.get('analysis_valid'))
+            if measured:
+                stats['total_rounds_played'] += rounds_played
+                stats['analysed_matches'] += 1
+            else:
+                # Keep scoreboard totals while excluding legacy estimates.
+                row = dict(row)
+                for field in self._ROUND_COUNTERS:
+                    row[field] = None
+                row['clutches_attempted'] = row['clutches_won'] = {}
+                row['weapon_kills'] = {}
 
             won = row.get('won')
             match_won = won == 1
@@ -1271,12 +1265,9 @@ class ValorantClient(BaseAPIClient):
         else:
             stats['first_blood_rate'] = 0
 
-        # Survival rate: estimate based on deaths per round across all matches
-        if actual_match_rounds > 0:
-            death_rate = stats['total_deaths'] / actual_match_rounds
-            stats['survival_rate'] = max(0, (1.0 - death_rate) * 100)
-        else:
-            stats['survival_rate'] = 0
+        measured_rounds = stats['total_rounds_played']
+        stats['survival_rate'] = (100 * stats['rounds_survived'] / measured_rounds
+                                  if measured_rounds else 0)
 
         if stats['pistol_rounds_played'] > 0:
             stats['pistol_win_rate'] = (stats['pistol_rounds_won'] / stats['pistol_rounds_played']) * 100
@@ -1295,6 +1286,8 @@ class ValorantClient(BaseAPIClient):
             stats['accuracy'] = 0
 
         stats['performance_ratings'] = self._calculate_performance_ratings(stats)
+        if not measured_rounds:
+            stats['performance_ratings'].pop('survival', None)
 
         # DD (Damage Delta) - per-round difference between damage dealt and received
         if actual_match_rounds > 0:
@@ -1327,11 +1320,11 @@ class ValorantClient(BaseAPIClient):
         else:
             stats['headshot_percentage'] = 0
 
+        stats['kast_percentage'] = (100 * stats['kast_rounds'] / measured_rounds
+                                    if measured_rounds else 0)
         if actual_match_rounds > 0:
-            stats['kast_percentage'] = (stats['kast_rounds'] / actual_match_rounds) * 100
             stats['adr'] = stats['total_damage_made'] / actual_match_rounds
         else:
-            stats['kast_percentage'] = 0
             stats['adr'] = 0
 
     # ------------------------------------------------------------------
@@ -1346,8 +1339,8 @@ class ValorantClient(BaseAPIClient):
         Strategy:
         1. Discover recent match ids via lightweight endpoints (stored-matches
            and, for competitive, mmr-history) - tiny payloads.
-        2. Reuse per-match stat rows already in SQLite; matches are immutable
-           so rows never need recomputation.
+        2. Reuse per-match stat rows already in SQLite. Versioned round analysis
+           is refreshed by the bounded rich backfill when viewing rich stats.
         3. Fetch full details only for unseen matches: one bulk matchlist call
            when several are missing, otherwise per-match requests (bounded).
         4. Aggregate rows into the same stats dict calculate_player_stats
@@ -1375,10 +1368,12 @@ class ValorantClient(BaseAPIClient):
                 missing = [mid for mid in ordered_ids if mid not in known]
                 new_rows = []  # (puuid, match_id, row) persisted in one batch
 
-                # Fill from permanently stored match data (no API cost)
+                # Fill from cached match data (no API cost)
                 still_missing = []
                 for mid in missing:
                     stored = database_manager.get_stored_match(mid)
+                    if stored:
+                        self._record_positions(stored)
                     row = self.build_match_stats_row(stored, puuid) if stored else None
                     if row:
                         new_rows.append((puuid, mid, row))
@@ -1398,6 +1393,7 @@ class ValorantClient(BaseAPIClient):
                             continue
                         database_manager.store_match(mid, match)
                         if mid in still_missing:
+                            self._record_positions(match)
                             row = self.build_match_stats_row(match, puuid)
                             if row:
                                 new_rows.append((puuid, mid, row))
@@ -1407,6 +1403,8 @@ class ValorantClient(BaseAPIClient):
                 # Fetch the remainder individually (bounded per call)
                 for mid in still_missing[:self.MAX_DETAIL_FETCHES]:
                     match = await self.get_match_details(mid)
+                    if match:
+                        self._record_positions(match)
                     row = self.build_match_stats_row(match, puuid) if match else None
                     if row:
                         new_rows.append((puuid, mid, row))
@@ -1440,6 +1438,7 @@ class ValorantClient(BaseAPIClient):
                     database_manager.store_match(mid, match)
                 if mode_norm == 'competitive' and not self._is_competitive_match(match):
                     continue
+                self._record_positions(match)
                 row = self.build_match_stats_row(match, puuid)
                 if not row:
                     continue
@@ -1496,8 +1495,10 @@ class ValorantClient(BaseAPIClient):
     LIGHT_SYNC_PAGE_SIZE = 100
     # Upper bound on history pulled for one account (pages * page size matches).
     LIGHT_SYNC_MAX_PAGES = 10
-    # Modes whose games are explicitly pulled on a forced refresh, because
-    # they are what aim practice is tracked in and nothing else fetches them.
+    # Recent practice is fetched at the background cadence, or on refresh.
+    PRACTICE_SYNC_SECONDS = max(TRENDS_SYNC_INTERVAL_HOURS, 1) * 3600
+    LIGHT_RECONCILE_SECONDS = 24 * 3600
+    LIGHT_RECONCILE_PAGES = 3
     PRACTICE_MODES = ('deathmatch', 'teamdeathmatch')
     # Full matches analysed per backfill run for round-analysis trend stats.
     RICH_BACKFILL_BATCH = 5
@@ -1548,6 +1549,7 @@ class ValorantClient(BaseAPIClient):
             'damage_received': damage.get('received') or 0,
             'rounds_played': rounds,
             'won': won,
+            'team': team if team in ('red', 'blue') else None,
         }
 
     def light_row_from_match(self, match: Dict[str, Any], player_puuid: str) -> Optional[Dict[str, Any]]:
@@ -1591,6 +1593,7 @@ class ValorantClient(BaseAPIClient):
             'damage_received': player.get('damage_received') or 0,
             'rounds_played': rounds if (mode in ROUND_MODES and rounds > 0) else None,
             'won': won,
+            'team': team_key if team_key in ('red', 'blue') else None,
         }
 
     async def _fetch_stored_page(self, username: str, tag: str, puuid: str,
@@ -1607,14 +1610,24 @@ class ValorantClient(BaseAPIClient):
         entries = self._unwrap(response)
         return entries if isinstance(entries, list) else []
 
-    async def _ingest_practice_matches(self, username: str, tag: str, puuid: str) -> int:
+    async def _ingest_practice_matches(self, username: str, tag: str, puuid: str) -> Optional[int]:
         """Pull the latest deathmatch / team deathmatch games straight from Riot.
 
         The match-list endpoint is the authoritative source for recent games,
         so this catches practice games even if Henrik's stored history hasn't
-        picked them up. Payloads are full matches, hence refresh-only.
+        picked them up. Calls use the shared Henrik rate limiter.
         """
         stored = 0
+        failed = False
+        started = datetime.now(timezone.utc)
+        previous = database_manager.get_practice_coverage(puuid)
+        bridge = bool(previous and (started - parse_started_at(previous['through'])).total_seconds()
+                      <= 2 * self.PRACTICE_SYNC_SECONDS)
+        # The newest practice games of each mode, as returned, prove that no
+        # game of that mode is missing after the oldest one. A new coverage
+        # interval starts there instead of now, so recent history counts at
+        # once. A mode with no games at all does not narrow the interval.
+        proven_since = []
         for mode in self.PRACTICE_MODES:
             try:
                 response = await self.get(
@@ -1624,29 +1637,49 @@ class ValorantClient(BaseAPIClient):
                 if not response.success:
                     logging.debug(f"Trend sync: {mode} matchlist failed for "
                                   f"{username}#{tag}: {response.status_code}")
+                    failed = True
+                    continue
+                payload = self._unwrap(response)
+                if not isinstance(payload, list):
+                    failed = True
                     continue
                 entries = []
-                for match in self._unwrap(response) or []:
+                for match in payload:
                     if not isinstance(match, dict) or not match.get('is_available', True):
+                        failed = True
                         continue
                     match_id = self._match_id_of(match)
                     row = self.light_row_from_match(match, puuid)
                     if match_id and row:
                         entries.append((puuid, match_id, row))
-                stored += database_manager.store_player_match_light_bulk(entries)
+                    else:
+                        failed = True
+                if len(payload) >= self.MATCH_LIST_MAX_SIZE and previous:
+                    oldest = min((parse_started_at(r['started_at']) for _, _, r in entries),
+                                 default=started)
+                    if oldest > parse_started_at(previous['through']):
+                        bridge = False
+                if entries:
+                    proven_since.append(min(parse_started_at(r['started_at'])
+                                            for _, _, r in entries))
+                written = database_manager.store_player_match_light_bulk(entries)
+                failed = failed or written != len(entries)
+                stored += written
             except Exception as e:
+                failed = True
                 log_error(f"ingesting {mode} matches for {username}#{tag}", e)
+        if failed:
+            return None
+        database_manager.record_practice_coverage(
+            puuid, started, bridge, since=max(proven_since) if proven_since else None)
         return stored
 
     async def sync_light_matches(self, account: Dict[str, Any], force: bool = False) -> Optional[int]:
         """Bring one linked account's lightweight match history up to date.
 
-        Pages through Henrik's stored-matches (a few hundred bytes per match,
-        every game mode) newest first and stops at the first page that holds
-        nothing new, so a routine sync is a single small request while the
-        first one walks the whole stored history. ``force`` (the Refresh
-        button) bypasses the throttle and additionally pulls recent practice
-        mode games directly.
+        Practice is ingested at the background cadence and on forced refresh.
+        Routine stored history stops at known pages; daily/forced reconciliation
+        walks up to three pages past known history to repair delayed entries.
 
         Returns the number of new matches stored (0 when throttled or already
         current) or None when the API could not be reached.
@@ -1665,24 +1698,41 @@ class ValorantClient(BaseAPIClient):
 
             try:
                 new_total = 0
-                if force:
-                    new_total += await self._ingest_practice_matches(username, tag, puuid)
+                coverage = database_manager.get_practice_coverage(puuid)
+                practice_due = (force or not coverage or
+                                (datetime.now(timezone.utc) - parse_started_at(coverage['through']))
+                                .total_seconds() >= self.PRACTICE_SYNC_SECONDS)
+                if practice_due:
+                    practice_count = await self._ingest_practice_matches(username, tag, puuid)
+                    if practice_count is None:
+                        return None
+                    new_total += practice_count
+                reconcile = (force or puuid not in self._light_reconcile_at or
+                             time.monotonic() - self._light_reconcile_at[puuid]
+                             >= self.LIGHT_RECONCILE_SECONDS)
 
                 for page in range(1, self.LIGHT_SYNC_MAX_PAGES + 1):
                     entries = await self._fetch_stored_page(username, tag, puuid, page)
                     if entries is None:
                         # Keep whatever earlier pages stored, but report the
                         # failure and leave the throttle open for a retry.
-                        return None if page == 1 else new_total
+                        return None
                     parsed = [r for r in (self.light_row_from_stored_entry(e) for e in entries) if r]
                     known = database_manager.get_known_light_match_ids(
                         puuid, [match_id for match_id, _ in parsed])
                     fresh = [(puuid, match_id, row) for match_id, row in parsed
                              if match_id not in known]
-                    new_total += database_manager.store_player_match_light_bulk(fresh)
-                    if not fresh or len(entries) < self.LIGHT_SYNC_PAGE_SIZE:
+                    written = database_manager.store_player_match_light_bulk(
+                        [(puuid, mid, row) for mid, row in parsed])
+                    if written != len(parsed):
+                        return None
+                    new_total += len(fresh)
+                    if (len(entries) < self.LIGHT_SYNC_PAGE_SIZE
+                            or (not fresh and (not reconcile or page >= self.LIGHT_RECONCILE_PAGES))):
                         break
 
+                if reconcile:
+                    self._light_reconcile_at[puuid] = time.monotonic()
                 self._light_sync_at[puuid] = time.monotonic()
                 if new_total:
                     logging.info(f"Trend sync: stored {new_total} new matches for {username}#{tag}")
@@ -1696,7 +1746,7 @@ class ValorantClient(BaseAPIClient):
         need round data (KAST, first bloods, ...).
 
         ``rows`` are trend rows lacking round analysis. The newest
-        ``RICH_BACKFILL_BATCH`` are fetched (permanently cached) and their stat
+        ``RICH_BACKFILL_BATCH`` are fetched (using the bounded SQLite cache) and their stat
         rows recorded; one run at a time, so repeated views can't pile up
         heavy requests. Returns True when a run was started.
         """
@@ -1727,11 +1777,29 @@ class ValorantClient(BaseAPIClient):
                     # One fetched match fills in every linked player who was in it.
                     stored = self.record_match_stats_for_players(
                         match, list(linked | {row['puuid']}))
-                if not stored:
+                updated = (database_manager.get_player_match_stats_for_ids(
+                    row['puuid'], [match_id]) if stored else {})
+                analysis = (updated.get(match_id) or {}).get('extra') or {}
+                if (analysis.get('analysis_version') != ANALYSIS_VERSION
+                        or not analysis.get('analysis_valid')):
+                    # Missing rounds must not monopolize every bounded batch.
                     self._rich_backfill_failed.add(match_id)
             except Exception as e:
                 self._rich_backfill_failed.add(match_id)
                 log_error(f"backfilling match analysis for {match_id}", e)
+
+    def _record_positions(self, match_data):
+        """Reuse full payloads; geometry refresh is asynchronous and optional."""
+        from position_geometry import geometry_cache
+        from position_store import record
+        match_id = self._match_id_of(match_data)
+        if match_id:
+            try:
+                geometry_cache.schedule_refresh()
+                record(database_manager, match_id, match_data,
+                       side_resolver=self._attacking_team_by_round)
+            except Exception as e:
+                log_error(f"recording formations for {match_id}", e)
 
     def record_match_stats_for_players(self, match_data: Dict[str, Any],
                                        puuids: List[str]) -> int:
@@ -1744,6 +1812,7 @@ class ValorantClient(BaseAPIClient):
         if not match_id:
             return 0
 
+        self._record_positions(match_data)
         entries = []
         light_entries = []
         for puuid in {p for p in puuids if p}:

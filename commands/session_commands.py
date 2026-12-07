@@ -213,8 +213,6 @@ class SessionCommands(BaseCommandCog):
     )
     async def show_help(self, ctx: commands.Context, category: str = "all") -> None:
         """Show comprehensive help organized by command categories"""
-        import discord
-        
         category = category.lower()
         
         if category == "all" or category == "main":
@@ -259,6 +257,7 @@ class SessionCommands(BaseCommandCog):
                     "`/shootystatsdetailed [member]` - Detailed match statistics\n"
                     "`/shootytrends [member] [stat] [mode]` - Stat trend charts\n"
                     "`/shootyinsights [member] [view]` - What goes with winning\n"
+                    "`/shootystack [players] [view]` - How your stack does together\n"
                     "`/shootyrank [member]` - Current rank, RR & last game change\n"
                     "`/shootycompare <p1> [p2]` - Head-to-head stat comparison\n"
                     "`/shootyleaderboard [stat]` - Server leaderboards\n"
@@ -337,6 +336,7 @@ class SessionCommands(BaseCommandCog):
                     "`/shootycompare <player1> [player2]` - Head-to-head stat comparison\n"
                     "`/shootytrends [member] [stat] [mode]` - Interactive trend chart per game mode\n"
                     "`/shootyinsights [member] [view]` - Win factors, stat links, warm-up effect, map splits\n"
+                    "`/shootystack [players] [view]` - Stack sizes, pair synergy, who swings results, maps\n"
                     "`/shootyfun [member]` - Fun stats & achievements\n"
                     "`/shootyleaderboard <stat>` - Server rankings\n"
                     "**Available stats:** kda, kd, winrate, headshot, acs, clutch, multikill"

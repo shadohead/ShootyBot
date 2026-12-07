@@ -175,6 +175,21 @@ class TestBuildSeries:
         assert (point.x.weekday(), point.x.day, point.games) == (0, 30, 2)
         assert point.value == pytest.approx(11 / 102 * 100)
 
+    def test_week_spanning_daylight_saving_change_is_one_bucket(self):
+        # US/Pacific falls back on Sun Nov 1 2026: the Tuesday is PST (-8) and
+        # the Saturday before the change PDT (-7), both in the week of Oct 26.
+        import pytz
+        pacific = pytz.timezone('US/Pacific')
+        before = dict(row(match_id='a'), started_at='2026-10-31T20:00:00+00:00')
+        after = dict(row(match_id='b'), started_at='2026-10-27T20:00:00+00:00')
+        late = dict(row(match_id='c'), started_at='2026-11-01T20:00:00+00:00')
+        kept = trends.filter_rows([before, after, late], ('competitive',), 'all', NOW,
+                                  pacific)
+        (series,) = trends.build_series(kept, 'hs', ('competitive',), 'week')
+        (point,) = series.points
+        assert point.x == datetime(2026, 10, 26)
+        assert point.games == 3
+
     def test_recent_vs_previous_comparison(self):
         rows = self._rows(20, head=10, start=60) + self._rows(20, head=20, start=30)
         for i, r in enumerate(rows):
@@ -206,6 +221,52 @@ class TestBuildSeries:
         kept = trends.filter_rows(self._rows(2), ('competitive', 'deathmatch'), 'all', NOW)
         assert [s.mode for s in trends.build_series(
             kept, 'hs', ('competitive', 'deathmatch'), 'game')] == ['competitive']
+
+    def test_deathless_game_stays_in_pooled_ratios(self):
+        # 5/0 has no single-game K/D, but its kills still belong in every pool.
+        rows = [row(match_id='zero', days_ago=2, kills=5, deaths=0, assists=2),
+                row(match_id='normal', days_ago=1, kills=10, deaths=10, assists=3)]
+        kept = trends.filter_rows(rows, ('competitive',), 'all', NOW)
+        assert trends.STATS['kd'].compute(trends.accumulate([kept[0]])) is None
+        for key, expected in (('kd', 1.5), ('kda', 2.0)):
+            (series,) = trends.build_series(kept, key, ('competitive',), 'day')
+            assert series.overall == pytest.approx(expected)
+            assert series.games_with_data == 2
+            # Each game is its own day: the deathless day has no finite
+            # ratio, so it draws no point (the week pool below keeps it).
+            assert [(p.value, p.games) for p in series.points] == [
+                (pytest.approx(1.0 if key == 'kd' else 1.3), 1)]
+        (kd,) = trends.build_series(kept, 'kd', ('competitive',), 'week')
+        assert [(p.value, p.games) for p in kd.points] == [(pytest.approx(1.5), 2)]
+        (per_game,) = trends.build_series(kept, 'kd', ('competitive',), 'game')
+        # The deathless game gets no raw point of its own, but the next
+        # game's moving window includes its kills.
+        assert [p.x for p in per_game.points] == [2]
+        assert per_game.points[0].value == pytest.approx(1.5)
+        assert per_game.points[0].raw == pytest.approx(1.0)
+
+    def test_deathless_game_stays_in_comparison_windows_and_side_kd(self):
+        rows = [row(match_id=f'p{i}', days_ago=20 - i, kills=10, deaths=10)
+                for i in range(5)]
+        rows += [row(match_id=f'r{i}', days_ago=10 - i, kills=10, deaths=10)
+                 for i in range(4)]
+        rows.append(row(match_id='r4', days_ago=6, kills=50, deaths=0))
+        kept = trends.filter_rows(rows, ('competitive',), 'all', NOW)
+        (series,) = trends.build_series(kept, 'kd', ('competitive',), 'game')
+        assert series.window == 5
+        assert series.previous == pytest.approx(1.0)
+        assert series.recent == pytest.approx((40 + 50) / 40)
+
+        side = [row(match_id='a', days_ago=2, has_rich=1, has_sides=1,
+                    atk_rounds=10, atk_wins=5, atk_kills=5, atk_deaths=0,
+                    def_rounds=10, def_wins=5, def_kills=5, def_deaths=0),
+                row(match_id='b', days_ago=1, has_rich=1, has_sides=1,
+                    atk_rounds=10, atk_wins=5, atk_kills=10, atk_deaths=10,
+                    def_rounds=10, def_wins=5, def_kills=10, def_deaths=10)]
+        kept_side = trends.filter_rows(side, ('competitive',), 'all', NOW)
+        for key in ('atkkd', 'defkd'):
+            (found,) = trends.build_series(kept_side, key, ('competitive',), 'week')
+            assert found.overall == pytest.approx(1.5) and found.games_with_data == 2
 
     def test_lower_is_better_is_respected(self):
         stat = trends.STATS['hs']._replace(higher_is_better=False)
@@ -315,11 +376,12 @@ class TestLightStorage:
         assert temp_db.store_player_match_light_bulk([('p1', 'm1', light), ('p1', 'm2', other)]) == 2
         temp_db.store_player_match_stats('p1', 'm2', {
             'mode': 'competitive', 'started_at': other['started_at'], 'rounds_played': 20,
-            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1})
+            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1,
+            'extra': {'analysis_version': trends.ANALYSIS_VERSION, 'analysis_valid': True}})
 
         rows = temp_db.get_trend_rows(['p1'])
         assert [r['match_id'] for r in rows] == ['m1', 'm2']
-        assert (rows[0]['has_rich'], rows[0]['kast_rounds']) == (0, 0)
+        assert (rows[0]['has_rich'], rows[0]['kast_rounds']) == (0, None)
         assert (rows[1]['has_rich'], rows[1]['kast_rounds'], rows[1]['first_bloods']) == (1, 15, 3)
         assert temp_db.get_known_light_match_ids('p1', ['m1', 'zzz']) == {'m1'}
         assert temp_db.count_player_match_light('p1') == 2
@@ -352,6 +414,11 @@ class TestLightStorage:
 
 
 class TestSync:
+    @pytest.fixture(autouse=True)
+    def successful_practice(self, client, request):
+        if request.node.name != 'test_forced_sync_also_pulls_practice_modes':
+            client._ingest_practice_matches = AsyncMock(return_value=0)
+
     ACCOUNT = {'username': 'Ming', 'tag': 'NA1', 'puuid': 'p1'}
 
     def _page(self, entries):
@@ -376,6 +443,7 @@ class TestSync:
     async def test_routine_sync_stops_at_first_page_with_nothing_new(self, client, temp_db):
         client.LIGHT_SYNC_PAGE_SIZE = 2
         client.LIGHT_SYNC_MIN_INTERVAL = 0
+        client.LIGHT_RECONCILE_PAGES = 2
         page = [stored_entry('m2'), stored_entry('m1', days_ago=2)]
         client.get = AsyncMock(return_value=self._page(page))
         with patch('valorant_client.database_manager', temp_db):
