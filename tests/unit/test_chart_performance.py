@@ -154,10 +154,12 @@ def test_row_cache_keeps_only_the_most_recent_accounts(db):
 @pytest.mark.parametrize('write', ['light', 'single rich', 'bulk rich'])
 def test_committed_writes_refresh_only_affected_accounts(db, write):
     db.store_player_match_light_bulk([(p, MATCH, light()) for p in (PLAYER, 'other')])
-    db.store_player_match_stats(PLAYER, MATCH, {'kast_rounds': 5})
+    db.store_player_match_stats(PLAYER, MATCH, {'kast_rounds': 5, 'extra': {'analysis_version': trends.ANALYSIS_VERSION,
+                                              'analysis_valid': True}})
     before = db.get_trend_rows([PLAYER])
     other = db.get_trend_rows(['other'])
-    rich = {'kast_rounds': 15, 'extra': {'atk_rounds': 10}}
+    rich = {'kast_rounds': 15, 'extra': {'atk_rounds': 10, 'analysis_version': trends.ANALYSIS_VERSION,
+                                                 'analysis_valid': True, 'sides_analysed': True}}
     if write == 'light':
         assert db.store_player_match_light_bulk([(PLAYER, MATCH, light(kills=42))]) == 1
     elif write == 'single rich':
@@ -236,7 +238,8 @@ async def test_light_sync_refreshes_cached_history(db, monkeypatch, force):
 def test_unlink_and_henrik_cleanup_do_not_delete_cached_trend_history(db):
     assert db.link_valorant_account(1, 'Player', 'NA1', PLAYER)
     db.store_player_match_light_bulk([(PLAYER, MATCH, light())])
-    db.store_player_match_stats(PLAYER, MATCH, {'kast_rounds': 5})
+    db.store_player_match_stats(PLAYER, MATCH, {'kast_rounds': 5, 'extra': {'analysis_version': trends.ANALYSIS_VERSION,
+                                              'analysis_valid': True}})
     assert db.store_match(MATCH, build_full_match())
     before = db.get_trend_rows([PLAYER])
 
@@ -284,7 +287,8 @@ def test_warmup_bisect_matches_pairwise_scan_on_random_games():
     for _ in range(20):
         rows = [dict(light(kills=random.randrange(5, 35)),
                      _dt=(NOW - timedelta(days=14, minutes=30 * random.randrange(180))).astimezone(tz),
-                     mode=random.choice(trends.DEFAULT_MODES), won=random.choice([0, 1, None]))
+                     mode=random.choice(trends.DEFAULT_MODES), won=random.choice([0, 1, None]),
+                     practice_covered=True)
                 for _ in range(120)]
         practice = [r['_dt'] for r in rows if r['mode'] in insights.WARMUP_MODES]
         warm, cold = [], []
@@ -294,9 +298,11 @@ def test_warmup_bisect_matches_pairwise_scan_on_random_games():
                 warmed = any(start - insights.WARMUP_WINDOW <= p < start for p in practice)
                 (warm if warmed else cold).append(r)
         expected = [insights.WarmupMetric(key, insights.pooled(trends.STATS[key], warm),
-                                          insights.pooled(trends.STATS[key], cold))
+                                          insights.pooled(trends.STATS[key], cold),
+                                          sum(insights.game_value(trends.STATS[key], r) is not None for r in warm),
+                                          sum(insights.game_value(trends.STATS[key], r) is not None for r in cold))
                     for key in insights.WARMUP_STATS]
-        assert insights.warmup_effect(rows, 'competitive') == (len(warm), len(cold), expected)
+        assert insights.warmup_effect(rows, 'competitive') == insights.Warmup(len(warm), len(cold), expected, 0)
 
 
 def test_win_factors_and_same_game_link_compute_one_total_per_game():

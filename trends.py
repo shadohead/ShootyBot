@@ -207,11 +207,15 @@ RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
 SIDE_STATS = frozenset({'atk', 'def', 'atkkd', 'defkd'})
 
 
+ANALYSIS_VERSION = 2
+
+
 def needs_analysis(row: Dict[str, Any]) -> bool:
     """Whether a round-based match still lacks (some of) its round analysis."""
     if not row.get('rounds_played'):
         return False
-    return not row.get('has_rich') or not row.get('has_sides')
+    return (row.get('analysis_version', 0) != ANALYSIS_VERSION
+            or not row.get('analysis_valid'))
 
 
 def format_value(stat: Stat, value: Optional[float], delta: bool = False) -> str:
