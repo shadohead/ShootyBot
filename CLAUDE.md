@@ -568,7 +568,7 @@ With no players named it uses this channel's queued members plus the author.
 It has six views, switched with a select on the card:
 
 - `together` - win rate solo, as a duo, as a trio and in bigger stacks.
-- `duos` - each pair's win rate together against the mean of their own win rates.
+- `duos` - each pair's win rate together against the average pair's (all pairs' games pooled).
 - `compare` - one stat per member, with the stack against without it.
 - `impact` - whose chosen stat separates stack wins from stack losses.
 - `maps` - the stack's win rate on each map.
@@ -591,6 +591,9 @@ Rules that are easy to break:
 - **A stack game is one match counted once, however many members were in it.**
   Solo groups pool member-games instead, and the chart says so.
   A member's several linked accounts are merged before matching, so an alt still counts as the same member.
+- **Pairs are compared with the average pair, never with the members' own win rates.**
+  A 5-stack game counts for ten pairs and a duo game for one, so the baseline pools every pair's games the same way.
+  Own win rates would credit a pair with a strong third member, and a per-game baseline makes every pair look good whenever big stacks win more.
 - **Impact reuses the win-factors effect size.**
   Each member is ranked by Cohen's d of the chosen stat between their stack wins and stack losses, with levels pooled from counts.
 - **Five snowflakes do not fit in a custom id.**
