@@ -341,13 +341,14 @@ def _impact(scope: _Scope) -> _Finding:
         # one analysed win and loss each is insufficient data, not a
         # constant stat.
         samples = stack_insights.impact_samples(scope.data, state.mode, state.stat)
-        if any(w >= need and l >= need for w, l in samples.values()):
+        if any(wins_ >= need and losses_ >= need
+               for wins_, losses_ in samples.values()):
             return _Finding(
                 f"Each member's {stat.label} is the same in stack wins and "
                 f"losses in these {label} games, so there is nothing to "
                 f"separate.", pending=pending)
-        best_wins = max((w for w, _ in samples.values()), default=0)
-        best_losses = max((l for _, l in samples.values()), default=0)
+        best_wins = max((wins_ for wins_, _ in samples.values()), default=0)
+        best_losses = max((losses_ for _, losses_ in samples.values()), default=0)
         return _Finding(
             f"Not enough measured {label} stack games to compare: the most "
             f"any member has is {_plural(best_wins, 'measured stack win')} and "
@@ -410,14 +411,20 @@ def _maps(scope: _Scope) -> _Finding:
     lines = [f"Overall: **{overall:.0f}%** across {_plural(total, 'stack game')}"]
     if len(solid) >= 2:
         best, worst = solid[0], solid[-1]
-        lines.append(f"Best: **{best.label}** {best.value:.0f}% "
-                     f"({_plural(best.games, 'game')})  ·  "
-                     f"Worst: **{worst.label}** {worst.value:.0f}% "
-                     f"({_plural(worst.games, 'game')})")
-        if best.value != worst.value:
-            title = f"Your stack's best map is {best.label}, worst {worst.label}"
-        else:
+        bests = [g for g in solid if g.value == best.value]
+        worsts = [g for g in solid if g.value == worst.value]
+
+        def _named(tied):
+            return ', '.join(f"**{g.label}** {g.value:.0f}% "
+                             f"({_plural(g.games, 'game')})" for g in tied)
+
+        lines.append(f"Best: {_named(bests)}  ·  Worst: {_named(worsts)}")
+        if best.value == worst.value:
             title = "Your stack wins at the same rate on every map"
+        elif len(bests) > 1 or len(worsts) > 1:
+            title = "Your stack's best or worst maps are tied"
+        else:
+            title = f"Your stack's best map is {best.label}, worst {worst.label}"
         if len(solid) < len(groups):
             lines.append(f"-# Best and worst skip maps with under "
                          f"{stack_insights.MIN_MAP_GAMES} stack games.")

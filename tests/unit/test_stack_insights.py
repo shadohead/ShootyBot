@@ -793,6 +793,26 @@ class TestBuildStackMessage:
         assert "aren't analysed yet" in _texts(view)
 
     @pytest.mark.asyncio
+    async def test_maps_tied_at_the_top_are_called_tied(self):
+        rows = {1: [], 2: []}
+        for i in range(6):
+            for m in (1, 2):
+                rows[m].append(row(f'p{m}', f'a{i}', days_ago=30 - i, won=1,
+                                   map_name='Ascent'))
+                rows[m].append(row(f'p{m}', f'b{i}', days_ago=20 - i, won=1,
+                                   map_name='Bind'))
+                rows[m].append(row(f'p{m}', f'c{i}', days_ago=10 - i, won=0,
+                                   map_name='Split'))
+        with patch('stack_view.stack_chart.render_maps', return_value=None) as render:
+            view, _, _ = await build(stack_view.StackState(1, 'maps'),
+                                     member_ids=(1, 2),
+                                     datas=make_datas((1, 2), recent(rows)))
+        text = _texts(view)
+        title = render.call_args.args[2]
+        assert 'tied' in title and "best map is Ascent" not in title
+        assert '**Ascent**' in text and '**Bind**' in text
+
+    @pytest.mark.asyncio
     async def test_compare_with_one_game_each_side_is_insufficient_not_flat(self):
         rows = {1: [row('p1', 't1', kills=30), row('p1', 's1', days_ago=2, kills=1)],
                 2: [row('p2', 't1', kills=10), row('p2', 's2', days_ago=2, kills=10)]}
