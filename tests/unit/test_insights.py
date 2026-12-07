@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 import pytz
+from freezegun import freeze_time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
@@ -602,7 +603,13 @@ class TestBuildInsightMessage:
 
     @pytest.mark.asyncio
     async def test_link_across_modes(self):
-        view, files, _ = await build(insight_view.InsightState(1, 'link', stat='atk'))
+        rows = history()
+        # The paired days all have wins in this fixture, so vary attack stats
+        # within those wins to give the link two non-constant inputs.
+        for i, row in enumerate(r for r in rows if r['mode'] == 'competitive'):
+            row['atk_wins'] = 4 + i % 5
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC):
+            view, files, _ = await build(insight_view.InsightState(1, 'link', stat='atk'), rows)
         text = _texts(view)
         assert len(files) == 1 and 'across 20 days' in text
         assert 'each point is a day you played both modes' in text
