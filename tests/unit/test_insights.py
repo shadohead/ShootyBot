@@ -55,7 +55,12 @@ def history():
                         head=8 + 6 * won + i % 3, kills=12 + 8 * won + i % 4,
                         deaths=16 - 6 * won, map=('Ascent', 'Bind', 'Split')[i % 3],
                         agent=('Jett', 'Omen')[i % 2 if i % 5 else 0],
-                        has_rich=1, has_sides=1, atk_rounds=10, atk_wins=4 + 3 * won,
+                        # The (i // 2) term keeps attack win % varying among the
+                        # won games, the only days the cross-mode link pairs.
+                        # Without it that link is a constant whenever the card's
+                        # shifted timestamps stay on the same calendar day.
+                        has_rich=1, has_sides=1, atk_rounds=10,
+                        atk_wins=4 + 3 * won + (i // 2) % 3,
                         atk_kills=8, atk_deaths=7, def_rounds=10, def_wins=5,
                         def_kills=7, def_deaths=7))
         if won:

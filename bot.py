@@ -14,6 +14,7 @@ from match_tracker import get_match_tracker
 from match_stats_display import AdvancedStatsButton
 from economy_chart import warm_up as warm_up_economy_chart
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
+from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
 from utils import log_error
 from valorant_client import get_valorant_client
@@ -151,6 +152,8 @@ class ShootyBot(commands.Bot):
         self.add_dynamic_items(*TREND_DYNAMIC_ITEMS)
         # Same for the /shootyinsights card.
         self.add_dynamic_items(*INSIGHT_DYNAMIC_ITEMS)
+        # Same for the /shootystack card.
+        self.add_dynamic_items(*STACK_DYNAMIC_ITEMS)
         # Pre-warm the (Pi-slow) matplotlib import off the event loop so the
         # first Advanced Stats click after a restart renders instantly instead
         # of eating the one-time import cost. Fire-and-forget; failure is
