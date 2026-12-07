@@ -330,11 +330,12 @@ class TestLightStorage:
         assert temp_db.store_player_match_light_bulk([('p1', 'm1', light), ('p1', 'm2', other)]) == 2
         temp_db.store_player_match_stats('p1', 'm2', {
             'mode': 'competitive', 'started_at': other['started_at'], 'rounds_played': 20,
-            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1})
+            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1,
+            'extra': {'analysis_version': trends.ANALYSIS_VERSION, 'analysis_valid': True}})
 
         rows = temp_db.get_trend_rows(['p1'])
         assert [r['match_id'] for r in rows] == ['m1', 'm2']
-        assert (rows[0]['has_rich'], rows[0]['kast_rounds']) == (0, 0)
+        assert (rows[0]['has_rich'], rows[0]['kast_rounds']) == (0, None)
         assert (rows[1]['has_rich'], rows[1]['kast_rounds'], rows[1]['first_bloods']) == (1, 15, 3)
         assert temp_db.get_known_light_match_ids('p1', ['m1', 'zzz']) == {'m1'}
         assert temp_db.count_player_match_light('p1') == 2
@@ -367,6 +368,11 @@ class TestLightStorage:
 
 
 class TestSync:
+    @pytest.fixture(autouse=True)
+    def successful_practice(self, client, request):
+        if request.node.name != 'test_forced_sync_also_pulls_practice_modes':
+            client._ingest_practice_matches = AsyncMock(return_value=0)
+
     ACCOUNT = {'username': 'Ming', 'tag': 'NA1', 'puuid': 'p1'}
 
     def _page(self, entries):
@@ -391,6 +397,7 @@ class TestSync:
     async def test_routine_sync_stops_at_first_page_with_nothing_new(self, client, temp_db):
         client.LIGHT_SYNC_PAGE_SIZE = 2
         client.LIGHT_SYNC_MIN_INTERVAL = 0
+        client.LIGHT_RECONCILE_PAGES = 2
         page = [stored_entry('m2'), stored_entry('m1', days_ago=2)]
         client.get = AsyncMock(return_value=self._page(page))
         with patch('valorant_client.database_manager', temp_db):
