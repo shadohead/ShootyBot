@@ -507,3 +507,14 @@ def member_trends(data: StackData, mode: str, stat_key: str) -> List[MemberTrend
             found.games_with_data, found.overall, found.recent,
             found.previous, found.window))
     return member_trends_
+
+
+# Formation facts are match/team/round records, never duplicated player extras.
+def setup_formations(rows_by_member, facts, mode, geometry_hash=None, all_present=False):
+    from position_insights import setup_formations as aggregate
+    return aggregate(rows_by_member, facts, mode, geometry_hash, all_present)
+
+
+def lurk_formations(rows_by_member, facts, mode, geometry_hash=None, all_present=False):
+    from position_insights import lurk_formations as aggregate
+    return aggregate(rows_by_member, facts, mode, geometry_hash, all_present)

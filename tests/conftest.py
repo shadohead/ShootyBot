@@ -1,12 +1,9 @@
 import pytest
-from unittest.mock import Mock, MagicMock, AsyncMock
-import asyncio
+from unittest.mock import Mock, AsyncMock
 from datetime import datetime
 import tempfile
 import os
-import json
 import shutil
-import importlib
 import config
 import database
 import data_manager
@@ -264,3 +261,10 @@ def temp_manager(tmp_path, monkeypatch):
     manager = data_manager.DataManager()
     yield manager, test_db
 
+
+
+@pytest.fixture(autouse=True)
+def no_formation_geometry_network(monkeypatch):
+    """Full-match recorder tests must never schedule a real map download."""
+    from position_geometry import geometry_cache
+    monkeypatch.setattr(geometry_cache, 'schedule_refresh', lambda: None)

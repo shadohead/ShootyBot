@@ -56,6 +56,8 @@ VIEWS: Dict[str, Tuple[str, str]] = {
     'maps': ('Maps', 'Your stack win rate on each map'),
     'trend': ('Trend with the stack',
               'One stat over time for each member, in stack games only'),
+    'setups': ('First-contact formations', 'Your team formation and round results in shared games'),
+    'lurk': ('Possible lurk', 'Isolated attack observations and team round results'),
 }
 DEFAULT_VIEW = 'together'
 DEFAULT_RANGE = '90d'           # shared games are rarer than solo ones
@@ -83,10 +85,16 @@ class StackState(NamedTuple):
     range: str = DEFAULT_RANGE
     mode: str = DEFAULT_MODE
     stat: str = DEFAULT_STAT
+    side: str = 'all'
+    map_key: str = 'all'
+    presence: str = 'shared'
 
     def encode(self) -> str:
-        return (f"{self.stack_id}:{self.view}:{self.range}:"
+        base = (f"{self.stack_id}:{self.view}:{self.range}:"
                 f"{_MODE_ORDER.index(self.mode)}:{self.stat}")
+        if self.view in ('setups', 'lurk'):
+            base += f":{self.side}:{self.map_key}:{self.presence}"
+        return base
 
     @classmethod
     def decode(cls, match: 're.Match') -> 'StackState':
@@ -102,6 +110,9 @@ class StackState(NamedTuple):
             range=known('range', trends.RANGES, DEFAULT_RANGE),
             mode=_MODE_ORDER[index] if index < len(_MODE_ORDER) else DEFAULT_MODE,
             stat=known('stat', trends.STATS, DEFAULT_STAT),
+            side=match.groupdict().get('side') or 'all',
+            map_key=match.groupdict().get('map_key') or 'all',
+            presence=match.groupdict().get('presence') or 'shared',
         ).normalized()
 
     def normalized(self) -> 'StackState':
@@ -112,11 +123,15 @@ class StackState(NamedTuple):
             state = state._replace(mode=DEFAULT_MODE)
         if state.view == 'impact' and state.stat == 'win':
             state = state._replace(stat=DEFAULT_STAT)
+        if state.side not in ('all', 'attack', 'defense'):
+            state = state._replace(side='all')
+        if state.presence not in ('shared', 'all'):
+            state = state._replace(presence='shared')
         return state
 
 
 _STATE_RE = (r'(?P<stack>\d+):(?P<view>\w+):(?P<range>\w+):(?P<mode>\d+):'
-             r'(?P<stat>\w+)')
+             r'(?P<stat>\w+)(?::(?P<side>\w+):(?P<map_key>\w+):(?P<presence>\w+))?')
 
 
 def _shorten(name: str, limit: int = _NAME_LIMIT) -> str:
@@ -517,9 +532,80 @@ def _trend(scope: _Scope) -> _Finding:
         pending)
 
 
+def _formation_finding(scope, lurk=False):
+    from position_geometry import geometry_cache
+    from position_store import load, schedule_cached_backfill
+    ids = [r['match_id'] for rows in scope.data.rows_by_member.values() for r in rows
+           if r.get('mode') == scope.state.mode]
+    schedule_cached_backfill(database_manager, ids, valorant_client._attacking_team_by_round)
+    facts = load(database_manager, ids)
+    aggregate = stack_insights.lurk_formations if lurk else stack_insights.setup_formations
+    result = aggregate(scope.data.rows_by_member, facts, scope.state.mode,
+                       geometry_cache.snapshot()['hash'], scope.state.presence == 'all')
+    rows = [r for r in result['rows']
+            if (scope.state.map_key == 'all' or _map_key(r['map']) == scope.state.map_key)
+            and (lurk or scope.state.side == 'all' or r['side'] == scope.state.side)]
+    scope_text = "Your team's formation in shared games"
+    lines = [f"**{scope_text}** - all five teammates; "
+             f"selected members present: {', '.join(map(str, result['presence'])) or 'none'}.",
+             f"Classified {result['classified']}/{result['total']} team-rounds in this mode/range. "
+             "Pre-plant first contact within 30s; map callouts are heuristic."]
+    if not rows:
+        lines.append("Limited data: no eligible observations for these filters yet. "
+                     "Retained full matches are analysed in small batches; refresh in a minute. "
+                     "Evicted raw matches cannot be rebuilt here.")
+    for r in rows[:12]:
+        label = scope.names.get(r.get('member'), '?') if lurk else r['label']
+        rate = f"{r['rate']:.0f}%" if r['rate'] is not None else 'no decided rounds'
+        line = (f"**{label}** ({r['map']}, {'attack' if lurk else r['side']}, {r['band']}): "
+                f"{rate}, {r['wins']}/{r['rounds']} wins/rounds in {r['games']} games")
+        if lurk:
+            o = r['other']
+            line += (f"; isolated in {r['observed']}/{r['attack_rounds']} eligible attack rounds; "
+                     f"other attack: {o['wins']}/{o['rounds']} in {o['games']} games")
+            if r['sufficient']:
+                line += f" ({o['rate']:.0f}%)"
+        if r['median_seconds'] is not None:
+            line += f"; median {r['median_seconds']:.1f}s"
+        line += f"; map coverage {r['coverage']:.0%}"
+        if not r['sufficient']:
+            line += " - limited data"
+        lines.append(line + '.')
+    if len(rows) > 12:
+        lines.append(f"Showing 12 of {len(rows)} groups; select a map/side to narrow the list.")
+    if result['exclusions']:
+        lines.append("-# Exclusions (may overlap): " + ', '.join(
+            f"{k}: {v}" for k, v in sorted(result['exclusions'].items()) if v))
+    lines.append("-# Association only. Possible lurk means separation, not intent. "
+                 "Snapshots occur at kills/plant; needs validation against real full matches.")
+    title = ('Possible lurk observations' if lurk else 'First-contact formations observed')
+    if not any(r['sufficient'] for r in rows):
+        title += ' - limited data'
+    subtitle = f"{scope.names_label} | {scope.mode_label} | {scope.range_label} | pre-plant"
+    render = (lambda: stack_chart.render_lurk(rows, scope.chart_names, title, subtitle)) if lurk else (
+        lambda: stack_chart.render_setups(rows, title, subtitle))
+    import hashlib
+    import json
+    render.cache_token = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    return _Finding('\n'.join(lines), render if rows else None, scope_text)
+
+
+def _map_key(name):
+    return re.sub(r'[^a-z0-9]', '', name.lower())
+
+
+def _setups(scope):
+    return _formation_finding(scope)
+
+
+def _lurk(scope):
+    return _formation_finding(scope, lurk=True)
+
+
 _VIEW_BUILDERS: Dict[str, Callable[[_Scope], _Finding]] = {
     'together': _together, 'duos': _duos, 'compare': _compare,
     'impact': _impact, 'maps': _maps, 'trend': _trend,
+    'setups': _setups, 'lurk': _lurk,
 }
 
 
@@ -597,6 +683,9 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
         rows_by_member = {
             member_id: trends.filter_rows(data.rows, _MODE_ORDER, state.range, now, tz)
             for member_id, data in usable}
+        if state.view in ('setups', 'lurk'):
+            for member_id in member_ids:
+                rows_by_member.setdefault(member_id, [])
         names = {member_id: data.name for member_id, data in usable}
         scope = _Scope(
             state=state,
@@ -614,6 +703,12 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
                 chart_cache_key('stack', state, data, now, tz, rows_by_member[member_id])
                 for member_id, data in usable)
             key = None if None in member_keys else ('stack', state, member_keys)
+            if state.view in ('setups', 'lurk') and key is not None:
+                # Includes facts, exclusions and versions via the current finding.
+                from position_geometry import geometry_cache
+                from positions import RULES_VERSION
+                key += (RULES_VERSION, geometry_cache.snapshot()['hash'], finding.body,
+                        getattr(finding.render, 'cache_token', None))
             try:
                 chart = await chart_runtime.render_cached(key, finding.render)
             except Exception as e:
@@ -664,6 +759,11 @@ def _control_rows(state: StackState,
     rows = [_row(StackSelect(state, 'v')), _row(StackSelect(state, 'm'))]
     if state.view in ('compare', 'impact', 'trend'):
         rows.append(_row(StackSelect(state, 's')))
+    if state.view in ('setups', 'lurk'):
+        if state.view == 'setups':
+            rows.append(_row(StackSelect(state, 'a')))
+        rows.append(_row(StackSelect(state, 'p')))
+        rows.append(_row(StackSelect(state, 'g')))
     range_row = discord.ui.ActionRow()
     for key in trends.RANGES:
         range_row.add_item(StackButton(state, 'r', key))
@@ -695,6 +795,19 @@ def _select_options(state: StackState, kind: str) -> List[discord.SelectOption]:
         return [discord.SelectOption(label=f"Mode: {trends.MODES[mode]}", value=mode,
                                      default=(mode == state.mode))
                 for mode in _TEAM_MODES]
+    if kind == 'a':
+        return [discord.SelectOption(label=f'Side: {key}', value=key, default=state.side == key)
+                for key in ('all', 'attack', 'defense')]
+    if kind == 'g':
+        return [discord.SelectOption(label=label, value=key, default=state.presence == key)
+                for key, label in (('shared', 'Presence: at least two selected'),
+                                   ('all', 'Presence: all selected'))]
+    if kind == 'p':
+        from position_geometry import geometry_cache
+        maps = sorted({m['displayName'] for m in geometry_cache.snapshot()['maps']})
+        return [discord.SelectOption(label='Map: ' + name, value=key,
+                                     default=state.map_key == key)
+                for key, name in [('all', 'all')] + [(_map_key(m), m) for m in maps]][:25]
     keys = insights.FACTOR_STATS if state.view == 'impact' else tuple(trends.STATS)
     return [discord.SelectOption(label=f"Stat: {trends.STATS[key].label}", value=key,
                                  description=trends.STATS[key].description,
@@ -707,11 +820,14 @@ _SELECTS: Dict[str, Tuple[str, str]] = {
     'v': ('view', 'View'),
     'm': ('mode', 'Game mode'),
     's': ('stat', 'Stat'),
+    'a': ('side', 'Side'),
+    'p': ('map_key', 'Map'),
+    'g': ('presence', 'Selected members present'),
 }
 
 
 class StackSelect(discord.ui.DynamicItem[discord.ui.Select],
-                  template=r'shooty:stk:(?P<kind>v|m|s):' + _STATE_RE):
+                  template=r'shooty:stk:(?P<kind>v|m|s|a|p|g):' + _STATE_RE):
     def __init__(self, state: StackState, kind: str) -> None:
         self.state = state
         self.kind = kind
