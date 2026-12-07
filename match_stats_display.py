@@ -13,13 +13,13 @@ The button reloads the match from the permanent ``henrik_matches`` cache, so it
 keeps working across bot restarts.
 """
 
-import asyncio
 import logging
 import re
 from typing import Dict, List, Optional, Any
 
 import discord
 
+import chart_runtime
 from valorant_client import valorant_client
 from database import database_manager
 from economy_chart import render_economy_chart, pick_squad_team
@@ -86,7 +86,7 @@ _BEST_GAME = "[1;33m"   # bold yellow - best in the whole match
 _BEST_TEAM = "[0;36m"   # cyan - best on the team
 _HDR = "[1;37m"         # bold white header
 # Sides are coloured by their fixed Valorant identity: blue team always
-# blue, red team always red — used for both the team headers and the
+# blue, red team always red - used for both the team headers and the
 # round-flow strip, so no squad-side detection is needed.
 _BLUE = "[1;34m"        # blue team
 _RED = "[1;31m"         # red team
@@ -179,7 +179,7 @@ def build_advanced_scoreboard(match: Dict[str, Any]) -> str:
                      for _, key, _, hib in _COLS if hib}
 
         won = teams.get(tcol, {}).get('has_won', False)
-        label = f"{tcol.title() or 'Team'} — {team_rounds(tcol)}" + (" 🏆" if won else "")
+        label = f"{tcol.title() or 'Team'} \u2014 {team_rounds(tcol)}" + (" 🏆" if won else "")
         lines.append("")
         team_color = _BLUE if tcol == "blue" else _RED if tcol == "red" else _HDR
         lines.append(f"{team_color}{label}{_RESET}")
@@ -254,14 +254,11 @@ class AdvancedStatsButton(
     async def _build_economy_chart(match) -> Optional[discord.File]:
         """Render the round-economy chart off the event loop, or None on failure.
 
-        Rendering is CPU-bound (matplotlib), so it runs in the default executor
-        to avoid stalling the bot. Any failure degrades silently to text-only.
+        Rendering runs on the shared chart worker. Any failure degrades to text.
         """
         try:
             squad_team = pick_squad_team(match, database_manager.get_linked_puuids())
-            loop = asyncio.get_running_loop()
-            buf = await loop.run_in_executor(
-                None, render_economy_chart, match, squad_team)
+            buf = await chart_runtime.render(render_economy_chart, match, squad_team)
             if buf is None:
                 return None
             return discord.File(buf, filename="economy.png")
