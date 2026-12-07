@@ -1,4 +1,5 @@
-"""``/shootytrends``: how a player's stats are moving over time."""
+"""``/shootytrends`` and ``/shootyinsights``: how a player's stats move over
+time, and what goes with winning."""
 
 import asyncio
 from typing import List, Optional
@@ -11,6 +12,7 @@ import trends
 from base_commands import BaseCommandCog
 from config import TRENDS_SYNC_INTERVAL_HOURS
 from database import database_manager
+from insight_view import VIEWS, InsightState, build_insight_message
 from trend_view import TrendState, build_trend_message
 from valorant_client import valorant_client
 
@@ -75,6 +77,48 @@ class TrendCommands(BaseCommandCog):
         except Exception as e:
             self.logger.error(f"Error in shootytrends command: {e}")
             await self.send_error_embed(ctx, "Error Building Trends", str(e))
+
+    @commands.hybrid_command(
+        name="shootyinsights",
+        description="See what goes with winning: win factors, stat links, warm-up effect, map splits"
+    )
+    @app_commands.describe(
+        member="Whose insights to show (default: you)",
+        view="What to look at (default: what separates wins from losses)",
+    )
+    @app_commands.choices(
+        view=[app_commands.Choice(name=label, value=key)
+              for key, (label, _) in VIEWS.items()],
+    )
+    async def stat_insights(self, ctx: commands.Context,
+                            member: Optional[discord.Member] = None,
+                            view: str = "factors") -> None:
+        """Show the interactive insights card."""
+        try:
+            await self.defer_if_slash(ctx)
+            target = member or ctx.author
+            view_key = self._resolve_view(view)
+            if view_key is None:
+                await self.send_error_embed(
+                    ctx, "Unknown view",
+                    "Pick one of: " + ", ".join(f"`{key}`" for key in VIEWS))
+                return
+
+            state = InsightState(target_id=target.id, view=view_key)
+            layout, files = await build_insight_message(state, ctx.guild, self.bot)
+            await ctx.send(view=layout, **({'files': files} if files else {}))
+        except Exception as e:
+            self.logger.error(f"Error in shootyinsights command: {e}")
+            await self.send_error_embed(ctx, "Error Building Insights", str(e))
+
+    @staticmethod
+    def _resolve_view(value: str) -> Optional[str]:
+        """Accept a view key or its label (prefix commands type free text)."""
+        wanted = (value or '').strip().lower()
+        for key, (label, _) in VIEWS.items():
+            if wanted in (key, label.lower()):
+                return key
+        return None
 
     @staticmethod
     def _resolve_stat(value: str) -> Optional[str]:

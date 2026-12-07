@@ -506,7 +506,11 @@ Rules that are easy to break:
 - **Team Deathmatch "team scores" are kill totals, not rounds.**
   Only `trends.ROUND_MODES` get a `rounds_played`.
 - **Data source is the `player_match_light` table** (one small scoreboard row per player per match, every mode), filled by `ValorantClient.sync_light_matches()` from Henrik's `stored-matches` (a few hundred bytes per match) and by `record_match_stats_for_players()` for matches the tracker processed.
-  Round-analysis stats (`trends.RICH_STATS`: KAST, first blood diff, survival, multikills) are LEFT JOINed from `player_match_stats`; gate on `has_rich`, never read a 0 as a measurement.
+  Round-analysis stats (`trends.RICH_STATS`: KAST, first blood diff, survival, multikills, pistol rounds, attack/defense splits) are LEFT JOINed from `player_match_stats`; gate on `has_rich`, never read a 0 as a measurement.
+- **Attack/defense stats (`trends.SIDE_STATS`) are inferred, because Henrik's round data has no side field.**
+  `ValorantClient._attacking_team_by_round()` takes the team that planted in the first half as the first-half attackers and swaps at the half; an overtime round only gets a side when the spike was planted in it.
+  The results live in the `extra` JSON of `player_match_stats` (`atk_rounds`, `atk_wins`, `atk_kills`, `atk_deaths` and the `def_` equivalents).
+  Rows analysed before this existed lack those keys, so gate on `has_sides` (see `database._trend_row`) and use `trends.needs_analysis(row)` to decide what to backfill.
   Viewing a rich stat schedules `schedule_rich_backfill()`: a few full matches per run, newest first, one run at a time.
 - **Henrik's stored history only holds matches requested while they were still in the player's recent list.**
   The cog's background loop re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS` so practice games don't scroll out unrecorded.
@@ -516,6 +520,46 @@ Rules that are easy to break:
   Modes are packed as indexes into `trend_view._MODE_ORDER`: append to `trends.MODES`, never reorder it.
 - **Someone other than the command's author using a control gets a private copy** (`apply_state`), so exploring never changes the shared message.
 - Day and week buckets follow `TRENDS_TIMEZONE` (default `US/Pacific`).
+
+### Stat Insights (`/shootyinsights`)
+
+`/shootyinsights [member] [view]` answers how stats relate to each other and to the result, from the same rows as trends.
+It has five views, switched with a select on the card:
+
+- `factors` - stats ranked by how sharply they separate wins from losses.
+- `levels` - win rate in the low, middle and high third of games for one stat.
+- `link` - one stat against another as a scatter with a fitted line, within a mode or across modes (for example Team Deathmatch headshot % against Competitive attack win %).
+- `warmup` - games that followed a deathmatch or team deathmatch within 2 hours against games played cold.
+- `split` - one stat by map, agent, game of the session or weekday.
+
+The layering mirrors trends:
+
+- **`insights.py`** - pure maths, one function per view, no Discord or matplotlib.
+- **`insight_chart.py`** - one renderer per view, sharing the trend chart's palette.
+- **`insight_view.py`** - the card, its state (`InsightState`) and controls.
+  It reuses `trend_view.load_player_data()`, `missing_history_text()` and `show()`.
+
+Rules that are easy to break:
+
+- **Win factors rank by a standardised effect size (Cohen's d over per-game values), but display levels pooled from counts.**
+  The effect size is what makes a 3 point headshot gap comparable with a 0.3 K/D gap.
+- **Across modes a point is a calendar day on which both modes were played**, since no single game carries both stats.
+  Win rate is all-or-nothing in one game, so any link involving it is per day too.
+- **Every result carries its sample size and nothing is concluded below the `insights.MIN_*` thresholds.**
+  The card says what is missing instead of drawing a chart from a handful of games.
+- **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
+- **Games with the same stat value always share a level** (`insights._tie_safe_cut`).
+  Splitting a tie would sort equal games into "Low" and "High" arbitrarily and invent a pattern, so a stat that barely varies yields no levels at all.
+- **Chart titles state the finding, not the axes** ("You win more often after a warm-up").
+  `insight_view` writes the title from the same numbers as the body text; the subtitle carries player, mode, range and sample size.
+- **Every insights bar chart is the same list**: name on the left, thin bar rounded at the data end (`insight_chart._bar`), value at the tip, supporting numbers in aligned columns, no value axis to read.
+  Blue is the measured thing, gray is context (the cold comparison, or a group with too few games), and blue/red is only for higher in wins / higher in losses.
+  A colour key appears only when a chart uses more than one colour.
+  Green and red text mark a change as good or bad and always come with an arrow and a signed number.
+- The scatter's trend line is orange only when the link is at least weak (`|r| >= 0.2`); otherwise it is gray and labelled "no clear trend".
+- State lives in custom ids (`shooty:ins:<control>:<player>:<view>:<range>:<mode>:<stat>:<x mode>:<x stat>:<dimension>`), with the same append-only mode indexes as trends.
+  `stat`/`mode` are the subject of every view; `x_stat`/`x_mode` are only the horizontal axis of `link`.
+- A select that has a value shows that option's label and not its placeholder, so every option label names what it sets ("Mode: Competitive", "Horizontal: Headshot %").
 
 ### Configuration:
 - `HENRIK_API_KEY` (required by Henrik), `HENRIK_REQUESTS_PER_MINUTE` (Basic=30, Advanced=90),

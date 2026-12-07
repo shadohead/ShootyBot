@@ -87,6 +87,9 @@ _LIGHT_FIELDS = ('kills', 'deaths', 'assists', 'score', 'headshots', 'bodyshots'
 # Round-analysis columns, present only for matches with processed full details.
 _RICH_FIELDS = ('kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
                 'multikills_3k', 'multikills_4k', 'multikills_5k')
+# Attack/defense split, present only for matches analysed with side tracking.
+_SIDE_FIELDS = ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
+                'def_rounds', 'def_wins', 'def_kills', 'def_deaths')
 
 
 def accumulate(rows: Sequence[Dict[str, Any]]) -> Totals:
@@ -120,6 +123,11 @@ def accumulate(rows: Sequence[Dict[str, Any]]) -> Totals:
             t['rich_rounds'] += rounds
             for field in _RICH_FIELDS:
                 t[field] += row.get(field) or 0
+            t['pistol_rounds_won'] += row.get('pistol_rounds_won') or 0
+            t['pistol_rounds_played'] += row.get('pistol_rounds_played') or 0
+            if row.get('has_sides'):
+                for field in _SIDE_FIELDS:
+                    t[field] += row.get(field) or 0
     return t
 
 
@@ -169,6 +177,17 @@ STATS: Dict[str, Stat] = {s.key: s for s in (
          decimals=2, signed=True),
     Stat('surv', 'Survival %', 'Share of rounds you were alive at the end',
          lambda t: _ratio(t['rounds_survived'], t['rich_rounds'], 100), unit='%', decimals=0),
+    Stat('atk', 'Attack round win %', 'Share of attacking rounds your team won',
+         lambda t: _ratio(t['atk_wins'], t['atk_rounds'], 100), unit='%', decimals=0),
+    Stat('def', 'Defense round win %', 'Share of defending rounds your team won',
+         lambda t: _ratio(t['def_wins'], t['def_rounds'], 100), unit='%', decimals=0),
+    Stat('atkkd', 'Attack K/D', 'Kills per death on attacking rounds',
+         lambda t: _ratio(t['atk_kills'], t['atk_deaths']), decimals=2),
+    Stat('defkd', 'Defense K/D', 'Kills per death on defending rounds',
+         lambda t: _ratio(t['def_kills'], t['def_deaths']), decimals=2),
+    Stat('pistol', 'Pistol round win %', 'Share of pistol rounds your team won',
+         lambda t: _ratio(t['pistol_rounds_won'], t['pistol_rounds_played'], 100),
+         unit='%', decimals=0),
     Stat('mk', 'Multikills per game', 'Rounds with 3+ kills, per game',
          lambda t: _ratio(t['multikills_3k'] + t['multikills_4k'] + t['multikills_5k'],
                           t['rich_games']), decimals=2),
@@ -178,7 +197,17 @@ DEFAULT_STAT = 'hs'
 
 # Stats computed from round-by-round analysis of the full match payload. They
 # only exist for matches the bot has fetched and processed in full.
-RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk'})
+RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
+                        'defkd', 'pistol'})
+# ...of which these also need the attack/defense split.
+SIDE_STATS = frozenset({'atk', 'def', 'atkkd', 'defkd'})
+
+
+def needs_analysis(row: Dict[str, Any]) -> bool:
+    """Whether a round-based match still lacks (some of) its round analysis."""
+    if not row.get('rounds_played'):
+        return False
+    return not row.get('has_rich') or not row.get('has_sides')
 
 
 def format_value(stat: Stat, value: Optional[float], delta: bool = False) -> str:

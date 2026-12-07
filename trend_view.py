@@ -18,7 +18,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, List, NamedTuple, Optional, Tuple
+from typing import Any, Awaitable, Callable, List, NamedTuple, Optional, Tuple
 
 import discord
 import pytz
@@ -93,6 +93,52 @@ def _real_puuids(accounts: List[dict]) -> List[str]:
             if valorant_client._usable_puuid(a.get('puuid'))]
 
 
+class PlayerData(NamedTuple):
+    """A player's saved match rows, plus why there might be none."""
+    name: str
+    accounts: List[dict]
+    puuids: List[str]
+    rows: List[dict]
+    sync_failed: bool
+
+
+async def load_player_data(target_id: int, guild: Optional[discord.Guild],
+                           client: discord.Client, sync: bool = True,
+                           force_sync: bool = False) -> PlayerData:
+    """Load a player's match rows, first pulling their newest matches from
+    Henrik when ``sync`` (skipped if a sync ran recently unless ``force_sync``)."""
+    name = _display_name(guild, client, target_id)
+    accounts = valorant_client.get_all_linked_accounts(target_id)
+    puuids = _real_puuids(accounts)
+
+    sync_failed = False
+    if sync and puuids:
+        results = await asyncio.gather(
+            *(valorant_client.sync_light_matches(a, force=force_sync)
+              for a in accounts if valorant_client._usable_puuid(a.get('puuid'))),
+            return_exceptions=True)
+        sync_failed = any(r is None or isinstance(r, Exception) for r in results)
+
+    rows = database_manager.get_trend_rows(puuids) if puuids else []
+    return PlayerData(name, accounts, puuids, rows, sync_failed)
+
+
+def missing_history_text(data: PlayerData) -> Optional[str]:
+    """What to tell the reader when the player has no history at all."""
+    if not data.accounts:
+        return (f"**{data.name}** hasn't linked a Valorant account yet.\n"
+                f"-# Link one with `/shootylink` to start tracking stats.")
+    if not data.puuids:
+        return (f"**{data.name}**'s account was linked manually, so it has no match history.\n"
+                f"-# Re-link it with `/shootylink` to track stats.")
+    if not data.rows:
+        if data.sync_failed:
+            return ("Couldn't reach the Valorant API, and there's no saved history yet.\n"
+                    "-# Try 🔄 again in a minute.")
+        return "No match history is available for this player yet."
+    return None
+
+
 async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
                               client: discord.Client, sync: bool = True,
                               force_sync: bool = False
@@ -105,21 +151,12 @@ async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
     controls, so the reader can change player, modes or range.
     """
     stat = trends.STATS[state.stat]
-    name = _display_name(guild, client, state.target_id)
-    accounts = valorant_client.get_all_linked_accounts(state.target_id)
-    puuids = _real_puuids(accounts)
-
-    sync_failed = False
-    if sync and puuids:
-        results = await asyncio.gather(
-            *(valorant_client.sync_light_matches(a, force=force_sync)
-              for a in accounts if valorant_client._usable_puuid(a.get('puuid'))),
-            return_exceptions=True)
-        sync_failed = any(r is None or isinstance(r, Exception) for r in results)
+    data = await load_player_data(state.target_id, guild, client, sync, force_sync)
+    name, accounts, puuids = data.name, data.accounts, data.puuids
+    all_rows, sync_failed = data.rows, data.sync_failed
 
     tz = _timezone()
     now = datetime.now(timezone.utc)
-    all_rows = database_manager.get_trend_rows(puuids) if puuids else []
     rows = trends.filter_rows(all_rows, state.modes, state.range, now, tz)
     series = trends.build_series(rows, state.stat, state.modes, state.granularity)
 
@@ -141,17 +178,9 @@ async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
     if len(accounts) > 1 and puuids:
         header += f"  ·  {len(puuids)} accounts combined"
 
-    if not accounts:
-        body = (f"**{name}** hasn't linked a Valorant account yet.\n"
-                f"-# Link one with `/shootylink` to start tracking trends.")
-    elif not puuids:
-        body = (f"**{name}**'s account was linked manually, so it has no match history.\n"
-                f"-# Re-link it with `/shootylink` to track trends.")
-    elif not all_rows:
-        body = ("No match history is available for this player yet."
-                if not sync_failed else
-                "Couldn't reach the Valorant API, and there's no saved history yet.\n"
-                "-# Try 🔄 again in a minute.")
+    unavailable = missing_history_text(data)
+    if unavailable:
+        body = unavailable
     elif not series:
         wanted = ', '.join(trends.mode_label(m) for m in state.modes)
         body = (f"No {wanted} games in this range ({range_label.lower()}).\n"
@@ -210,7 +239,10 @@ def _rich_backfill_note(state: TrendState, rows: List[dict], puuids: List[str]) 
     """Kick off round-analysis backfill when the stat needs it; describe it."""
     if state.stat not in trends.RICH_STATS:
         return ''
-    pending = [r for r in rows if not r.get('has_rich') and r.get('rounds_played')]
+    if state.stat in trends.SIDE_STATS:
+        pending = [r for r in rows if trends.needs_analysis(r)]
+    else:
+        pending = [r for r in rows if not r.get('has_rich') and r.get('rounds_played')]
     if not pending:
         return ''
     valorant_client.schedule_rich_backfill(pending)
@@ -248,9 +280,10 @@ def _owner_id(interaction: discord.Interaction) -> Optional[int]:
     return user.id if user else None
 
 
-async def apply_state(interaction: discord.Interaction, state: TrendState,
-                      force_sync: bool = False) -> None:
-    """Show ``state`` in response to a control.
+async def show(interaction: discord.Interaction,
+               build: Callable[[], Awaitable[Tuple[discord.ui.LayoutView, List[discord.File]]]]
+               ) -> None:
+    """Answer a control with the message ``build`` produces.
 
     The command's author (or anyone, on a message with no recorded author)
     updates the message in place. Everyone else gets their own private copy so
@@ -265,23 +298,26 @@ async def apply_state(interaction: discord.Interaction, state: TrendState,
             await interaction.response.defer()
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
-        # A different player's history may not be saved yet, so a player change
-        # syncs; other controls only re-slice what is already stored.
-        view, files = await build_trend_message(
-            state, interaction.guild, interaction.client,
-            sync=True, force_sync=force_sync)
+        view, files = await build()
         if in_place:
             await interaction.edit_original_response(view=view, attachments=files)
         else:
             await interaction.followup.send(
                 view=view, ephemeral=True, **({'files': files} if files else {}))
     except Exception as e:
-        log_error("updating trends view", e)
+        log_error("updating stats view", e)
         try:
             await interaction.followup.send(
-                "Couldn't update the trend chart. Try again in a moment.", ephemeral=True)
+                "Couldn't update the chart. Try again in a moment.", ephemeral=True)
         except discord.HTTPException:
             pass
+
+
+async def apply_state(interaction: discord.Interaction, state: TrendState,
+                      force_sync: bool = False) -> None:
+    """Show ``state`` in response to a trends control."""
+    await show(interaction, lambda: build_trend_message(
+        state, interaction.guild, interaction.client, sync=True, force_sync=force_sync))
 
 
 class StatSelect(discord.ui.DynamicItem[discord.ui.Select],
