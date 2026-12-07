@@ -9,8 +9,8 @@ Keeps the heavier presentation logic out of ``match_tracker``:
 * the persistent button (a ``DynamicItem`` keyed on the match id) that reveals
   that scoreboard on demand without cluttering the recap.
 
-The button reloads the match from the permanent ``henrik_matches`` cache, so it
-keeps working across bot restarts.
+The button reloads the match from the bounded ``henrik_matches`` cache.
+It works across restarts while the raw payload remains cached.
 """
 
 import logging
@@ -51,9 +51,11 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
         score, damage = row['score'], row['damage_made']
         shots = row['headshots'] + row['bodyshots'] + row['legshots']
         hs = round(row['headshots'] / shots * 100) if shots else 0
-        kast = round(row['kast_rounds'] / rounds * 100) if rounds else 0
-        first_kills, first_deaths = row['first_bloods'], row['first_deaths']
-        multikills = row['multikills_3k'] + row['multikills_4k'] + row['multikills_5k']
+        kast = first_kills = first_deaths = multikills = None
+        if (row.get('extra') or {}).get('analysis_valid'):
+            kast = round(row['kast_rounds'] / rounds * 100)
+            first_kills, first_deaths = row['first_bloods'], row['first_deaths']
+            multikills = row['multikills_3k'] + row['multikills_4k'] + row['multikills_5k']
     else:
         stats = player_data.get('stats', {})
         kills = stats.get('kills', 0)
@@ -63,7 +65,7 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
         damage = player_data.get('damage_made', 0)
         shots = stats.get('headshots', 0) + stats.get('bodyshots', 0) + stats.get('legshots', 0)
         hs = round(stats.get('headshots', 0) / shots * 100) if shots else 0
-        kast = first_kills = first_deaths = multikills = 0
+        kast = first_kills = first_deaths = multikills = None
 
     agent = player_data.get('character', '') or ''
 
@@ -115,6 +117,8 @@ def _truncate(text: str, width: int) -> str:
 
 
 def _format_value(key: str, value: Any) -> str:
+    if value is None:
+        return '-'
     if key in ('kd', 'kda'):
         return f"{value:.1f}"
     if key in ('hs', 'kast'):
@@ -130,7 +134,7 @@ def _cell(key: str, value: Any, width: int, higher_is_better: bool,
     escape sequences have zero visible width).
     """
     text = _format_value(key, value).rjust(width)
-    if not higher_is_better or value in (0, 0.0):
+    if not higher_is_better or value in (None, 0, 0.0):
         return text
     if value == game_best.get(key):
         return f"{_BEST_GAME}{text}{_RESET}"
@@ -157,7 +161,7 @@ def build_advanced_scoreboard(match: Dict[str, Any]) -> str:
         stats['agent'] = player.get('character', '') or ''
         rows.append((stats, (player.get('team') or '').lower()))
 
-    game_best = {key: max((r[key] for r, _ in rows), default=0)
+    game_best = {key: max((r[key] for r, _ in rows if r[key] is not None), default=0)
                  for _, key, _, hib in _COLS if hib}
 
     header = "Player".ljust(_NAME_W) + "Agent".ljust(_AGENT_W) + "".join(
@@ -175,7 +179,7 @@ def build_advanced_scoreboard(match: Dict[str, Any]) -> str:
     # Winner first so the scoreboard reads like the result.
     for tcol in sorted(by_team, key=team_rounds, reverse=True):
         members = sorted(by_team[tcol], key=lambda r: r['acs'], reverse=True)
-        team_best = {key: max((r[key] for r in members), default=0)
+        team_best = {key: max((r[key] for r in members if r[key] is not None), default=0)
                      for _, key, _, hib in _COLS if hib}
 
         won = teams.get(tcol, {}).get('has_won', False)
@@ -208,7 +212,7 @@ class AdvancedStatsButton(
 
     Because it's a ``DynamicItem`` registered on the bot, it survives restarts:
     the match id is encoded in the custom id and the match is reloaded from the
-    permanent match cache when clicked.
+    bounded match cache when clicked.
     """
 
     def __init__(self, match_id: str) -> None:

@@ -24,7 +24,7 @@ import logging
 import textwrap
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from insights import Factor, Group, Level, Relationship, Warmup
+from insights import Factor, Group, Level, Relationship, Warmup, MIN_WARMUP_GAMES
 from trend_chart import _AXIS, _GRID, _SURFACE, _TEXT, _TEXT_SECONDARY
 from trends import STATS, Stat, format_value
 
@@ -392,19 +392,21 @@ def render_relationship(rel: Relationship, x_stat: str, y_stat: str, x_label: st
 # ---------------------------------------------------------------------------
 
 def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io.BytesIO]:
-    metrics = [m for m in warmup.metrics if m.warm is not None and m.cold is not None]
+    metrics = [m for m in warmup.metrics if m.warm is not None and m.cold is not None
+               and min(m.warm_games, m.cold_games) >= MIN_WARMUP_GAMES]
     if not metrics:
         return None
     pitch = 0.8
     rows_height = len(metrics) * pitch
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(metrics), pitch, left=1.75, bottom=0.2, width=4.1)
+        ax = _row_axes(fig, len(metrics), pitch, left=1.75, bottom=0.65, width=3.6)
         # Each stat has its own unit, so each row is scaled to its own larger
         # bar: lengths compare warm with cold, never one stat with another.
         ax.set_xlim(0, 1.2)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        _column(ax, 1.75, None, 'warm vs cold', header=True)
+        _column(ax, 0.95, None, 'eligible games', header=True)
+        _column(ax, 2.25, None, 'difference', header=True)
         for i, metric in enumerate(metrics):
             y = len(metrics) - 1 - i
             stat = STATS[metric.stat]
@@ -416,11 +418,16 @@ def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io
                            format_value(stat, value), bold=color == _BLUE)
             _row_label(ax, y, stat.label)
             text, color = delta_cell(stat, metric.warm - metric.cold, metric.cold)
-            _column(ax, 1.75, y, text, color=color)
-        _legend(fig, [(_BLUE, 'after a warm-up'), (_NEUTRAL, 'cold')],
-                bottom=0.2 + rows_height + 0.4)
+            _column(ax, 0.95, y, f'{metric.warm_games} / {metric.cold_games}')
+            _column(ax, 2.25, y, text, color=color)
+        _legend(fig, [(_BLUE, 'warm-up'), (_NEUTRAL, 'no recorded warm-up')],
+                bottom=0.65 + rows_height + 0.4)
 
-    return _render(draw, title, subtitle, body_height=0.2 + rows_height + 0.75)
+        fig.text(0.04, 0.13 / fig.get_figheight(),
+                 'Start-to-start within 2 hours. Bars scaled per stat: compare within each row.\n'
+                 f'Eligible games shown as warm-up / no warm-up; minimum {MIN_WARMUP_GAMES} each.',
+                 color=_TEXT_SECONDARY, fontsize=9.5, ha='left', va='bottom')
+    return _render(draw, title, subtitle, body_height=0.65 + rows_height + 0.75)
 
 
 # ---------------------------------------------------------------------------

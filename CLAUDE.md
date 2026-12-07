@@ -415,9 +415,8 @@ python3 test_database_fast.py
 ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 
 ### Endpoint Tiers (cheapest first):
-1. **SQLite (free)**: Completed matches are immutable - full match JSON is permanently
-   cached in `henrik_matches`, and per-player computed stats live in `player_match_stats`
-   (one row per puuid+match, computed exactly once).
+1. **SQLite (free)**: Full match JSON is cached in `henrik_matches` until `_check_and_cleanup_matches` evicts older payloads at the 50 MiB limit.
+   Per-player computed stats live separately in `player_match_stats` (one row per puuid+match), with versioned round analysis.
 2. **Lightweight endpoints (few KB, served from Henrik's DB/cache)**:
    - `v1/by-puuid/stored-matches/{region}/{puuid}` - match id discovery + basic scoreboard
    - `v1/by-puuid/mmr-history/{region}/{puuid}` - live competitive updates (new-match polling)
@@ -455,7 +454,8 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   headers are honored before sending requests.
 - **Adding new statlines**: extend the row dict in `build_match_stats_row()` (and the
   `player_match_stats` schema / `extra` JSON column), then fold it in `aggregate_match_rows()`.
-  Historical rows can be recomputed from permanently stored matches without API calls.
+  Historical rows are recomputed from cached match payloads without API calls when present.
+  If a payload has been evicted, re-analysis uses the normal bounded detail-fetch queue and shared Henrik rate limiter.
   The `extra` JSON column already carries: spike plants/defuses (incl. ninja defuses),
   money spent / loadout values / most expensive death, friendly fire & AFK rounds
   (from the `behavior` block), total ability casts (None = data missing), fastest kill
@@ -510,11 +510,32 @@ Rules that are easy to break:
 - **Attack/defense stats (`trends.SIDE_STATS`) are inferred, because Henrik's round data has no side field.**
   `ValorantClient._attacking_team_by_round()` takes the team that planted in the first half as the first-half attackers and swaps at the half; an overtime round only gets a side when the spike was planted in it.
   The results live in the `extra` JSON of `player_match_stats` (`atk_rounds`, `atk_wins`, `atk_kills`, `atk_deaths` and the `def_` equivalents).
-  Rows analysed before this existed lack those keys, so gate on `has_sides` (see `database._trend_row`) and use `trends.needs_analysis(row)` to decide what to backfill.
+  Gate on `has_sides` (see `database._trend_row`), which requires current valid analysis and at least one inferred side round.
+  `trends.needs_analysis(row)` checks `ANALYSIS_VERSION` and validity; a valid analysis with no inferable sides does not loop through backfill forever.
   Viewing a rich stat schedules `schedule_rich_backfill()`: a few full matches per run, newest first, one run at a time.
 - **Henrik's stored history only holds matches requested while they were still in the player's recent list.**
-  The cog's background loop re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS` so practice games don't scroll out unrecorded.
-  The 🔄 button additionally pulls the latest deathmatch / team deathmatch games through the full match-list endpoint.
+  The cog's background loop re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS`.
+  Recent deathmatch and team deathmatch lists are fetched at that cadence (at least one hour), on first sync, and on explicit refresh, through the shared `HENRIK_REQUESTS_PER_MINUTE` limiter.
+  Ordinary card loads inside that cadence only request lightweight history; explicit refresh still has its 60-second throttle.
+  Either practice endpoint failing, malformed or unavailable entries, write failures, or a failed stored page makes sync return `None` instead of claiming success.
+  First sync, process restart, daily sync and forced refresh reconcile through three stored pages even when the first page is known; all syncs remain capped at ten pages and known rows on visited pages are refreshed.
+  This repairs bounded recent holes without claiming a complete historical mirror.
+- **Practice coverage is persisted per account in `practice_coverage`.**
+  The first successful ingest of both practice modes starts an interval; later successful ingests extend it only when no more than two practice cadences have elapsed and a saturated recent list does not leave a gap.
+  Otherwise a new interval starts, preserving older covered periods.
+  A target game's start and its entire preceding two hours must lie inside a covered interval; historical games and sync gaps are unknown, not cold.
+  Coverage writes invalidate the account's trend snapshot and chart generation.
+- **Round analysis is versioned and must be measured.**
+  `player_match_stats.extra` stores `analysis_version`, `analysis_valid`, `observed_rounds` and `sides_analysed`.
+  Version 2 corrects survival and mode-specific pistols and removes the round-data-missing estimates.
+  Missing or incomplete round payloads have unavailable counters stored as NULL; old versions and invalid rows have `has_rich=0` and cannot contribute to trends, insights or stack metrics.
+  The bounded rich backfill processes stale rows from the raw cache when available, otherwise through the usual detail endpoint.
+  Unavailable payloads are skipped for the rest of the process lifetime so they cannot monopolize every batch.
+  Survival counts every observed surviving round independently of kill, assist or trade qualification for KAST.
+  Pistol indexes are 0 and 12 for standard half-length modes and 0 and 4 for Swiftplay; other modes have no pistol measurement.
+  `aggregate_match_rows` excludes stale or invalid rich counters and uses measured rounds for KAST, first-blood and survival rates, exposing `analysed_matches` alongside scoreboard totals.
+  Legacy aggregate numeric fields remain zero when no measured rounds exist, but no survival rating is assigned; trend and insight values remain unavailable.
+  Recap advanced highlights skip unavailable analysis, and `match_stats_display` renders unavailable KAST/FK/FD/MK as `-` without suppressing scoreboard stats.
 - **All view state lives in the components' custom ids** (`shooty:trend:<control>:<player>:<stat>:<modes>:<granularity>:<range>`) and every control is a `DynamicItem` registered in `bot.py`.
   There is no in-memory view state and no timeout, so old messages keep working after restarts.
   Modes are packed as indexes into `trend_view._MODE_ORDER`: append to `trends.MODES`, never reorder it.
@@ -529,7 +550,7 @@ It has five views, switched with a select on the card:
 - `factors` - stats ranked by how sharply they separate wins from losses.
 - `levels` - win rate in the low, middle and high third of games for one stat.
 - `link` - one stat against another as a scatter with a fitted line, within a mode or across modes (for example Team Deathmatch headshot % against Competitive attack win %).
-- `warmup` - games that followed a deathmatch or team deathmatch within 2 hours against games played cold.
+- `warmup` - covered games with a deathmatch or team deathmatch start in the preceding 2 hours against games with no recorded warm-up.
 - `split` - one stat by map, agent, game of the session or weekday.
 
 The layering mirrors trends:
@@ -545,12 +566,17 @@ Rules that are easy to break:
   The effect size is what makes a 3 point headshot gap comparable with a 0.3 K/D gap.
 - **Across modes a point is a calendar day on which both modes were played**, since no single game carries both stats.
   Win rate is all-or-nothing in one game, so any link involving it is per day too.
+- **Warm-up comparisons use start-to-start timing, not the time since practice ended.**
+  Keep practice context from the selected cutoff minus two hours, but count only target games inside the selected range.
+  Each metric carries its own eligible warm/no-warm-up counts, with the minimum applied to each group separately; win rate counts only decided games and rich metrics only analysed games.
+  The card reports excluded unknown-history games and their reason, and uses descriptive observed rates rather than causal or equivalence claims.
+  The chart shows eligible counts, omits below-threshold metrics, and states that bar lengths compare only within each stat.
 - **Every result carries its sample size and nothing is concluded below the `insights.MIN_*` thresholds.**
   The card says what is missing instead of drawing a chart from a handful of games.
 - **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
 - **Games with the same stat value always share a level** (`insights._tie_safe_cut`).
   Splitting a tie would sort equal games into "Low" and "High" arbitrarily and invent a pattern, so a stat that barely varies yields no levels at all.
-- **Chart titles state the finding, not the axes** ("You win more often after a warm-up").
+- **Chart titles state the finding, not the axes** ("Observed win rate: 60% after warm-up, 45% without").
   `insight_view` writes the title from the same numbers as the body text; the subtitle carries player, mode, range and sample size.
 - **Every insights bar chart is the same list**: name on the left, thin bar rounded at the data end (`insight_chart._bar`), value at the tip, supporting numbers in aligned columns, no value axis to read.
   Blue is the measured thing, gray is context (the cold comparison, or a group with too few games), and blue/red is only for higher in wins / higher in losses.
