@@ -73,7 +73,7 @@ async def test_warmup_card_excludes_unknown_history():
     with freeze_time(NOW):
         view, files, _ = await build(insight_view.InsightState(1, 'warmup'), rows)
     text = _texts(view)
-    assert '8 excluded' in text and 'practice history' in text
+    assert '8 games excluded' in text and 'practice history' in text
     assert '8 cold' not in text and files == []
 
 

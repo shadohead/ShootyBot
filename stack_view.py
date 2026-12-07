@@ -56,8 +56,8 @@ VIEWS: Dict[str, Tuple[str, str]] = {
     'maps': ('Maps', 'Your stack win rate on each map'),
     'trend': ('Trend with the stack',
               'One stat over time for each member, in stack games only'),
-    'setups': ('First-contact formations', 'Your team formation and round results in shared games'),
-    'lurk': ('Possible lurk', 'Isolated attack observations and team round results'),
+    'setups': ('Team shapes', "Round win rate by your team's shape at first contact"),
+    'lurk': ('Possible lurks', 'Attack rounds where one member stood apart from the four'),
 }
 DEFAULT_VIEW = 'together'
 DEFAULT_RANGE = '90d'           # shared games are rarer than solo ones
@@ -532,74 +532,172 @@ def _trend(scope: _Scope) -> _Finding:
         pending)
 
 
-def _formation_finding(scope, lurk=False):
+_SHAPE_PHRASES = {
+    'Stacked on one site': 'stacked on one site',
+    'All 5 together': 'with all 5 together',
+    '4 together + possible lurk': 'with a possible lurk',
+    '4 together + 1 apart': 'with 4 together and 1 apart',
+    'Split 3-2': 'split 3-2',
+    'Split 3-1-1': 'split 3-1-1',
+    'Split 2-2-1': 'split 2-2-1',
+    'Spread out': 'spread out',
+}
+
+
+def _formation_result(scope, lurk):
+    """Saved position facts for the stack's games, aggregated for this card."""
     from position_geometry import geometry_cache
+    from position_insights import lurk_formations, setup_formations
     from position_store import load, schedule_cached_backfill
     ids = [r['match_id'] for rows in scope.data.rows_by_member.values() for r in rows
            if r.get('mode') == scope.state.mode]
     schedule_cached_backfill(database_manager, ids, valorant_client._attacking_team_by_round)
-    facts = load(database_manager, ids)
-    aggregate = stack_insights.lurk_formations if lurk else stack_insights.setup_formations
-    result = aggregate(scope.data.rows_by_member, facts, scope.state.mode,
-                       geometry_cache.snapshot()['hash'], scope.state.presence == 'all')
-    rows = [r for r in result['rows']
-            if (scope.state.map_key == 'all' or _map_key(r['map']) == scope.state.map_key)
-            and (lurk or scope.state.side == 'all' or r['side'] == scope.state.side)]
-    scope_text = "Your team's formation in shared games"
-    lines = [f"**{scope_text}** - all five teammates; "
-             f"selected members present: {', '.join(map(str, result['presence'])) or 'none'}.",
-             f"Classified {result['classified']}/{result['total']} team-rounds in this mode/range. "
-             "Pre-plant first contact within 30s; map callouts are heuristic."]
-    if not rows:
-        lines.append("Limited data: no eligible observations for these filters yet. "
-                     "Retained full matches are analysed in small batches; refresh in a minute. "
-                     "Evicted raw matches cannot be rebuilt here.")
-    for r in rows[:12]:
-        label = scope.names.get(r.get('member'), '?') if lurk else r['label']
-        rate = f"{r['rate']:.0f}%" if r['rate'] is not None else 'no decided rounds'
-        line = (f"**{label}** ({r['map']}, {'attack' if lurk else r['side']}, {r['band']}): "
-                f"{rate}, {r['wins']}/{r['rounds']} wins/rounds in {r['games']} games")
-        if lurk:
-            o = r['other']
-            line += (f"; isolated in {r['observed']}/{r['attack_rounds']} eligible attack rounds; "
-                     f"other attack: {o['wins']}/{o['rounds']} in {o['games']} games")
-            if r['sufficient']:
-                line += f" ({o['rate']:.0f}%)"
-        if r['median_seconds'] is not None:
-            line += f"; median {r['median_seconds']:.1f}s"
-        line += f"; map coverage {r['coverage']:.0%}"
-        if not r['sufficient']:
-            line += " - limited data"
-        lines.append(line + '.')
-    if len(rows) > 12:
-        lines.append(f"Showing 12 of {len(rows)} groups; select a map/side to narrow the list.")
-    if result['exclusions']:
-        lines.append("-# Exclusions (may overlap): " + ', '.join(
-            f"{k}: {v}" for k, v in sorted(result['exclusions'].items()) if v))
-    lines.append("-# Association only. Possible lurk means separation, not intent. "
-                 "Snapshots occur at kills/plant; needs validation against real full matches.")
-    title = ('Possible lurk observations' if lurk else 'First-contact formations observed')
-    if not any(r['sufficient'] for r in rows):
-        title += ' - limited data'
-    subtitle = f"{scope.names_label} | {scope.mode_label} | {scope.range_label} | pre-plant"
-    render = (lambda: stack_chart.render_lurk(rows, scope.chart_names, title, subtitle)) if lurk else (
-        lambda: stack_chart.render_setups(rows, title, subtitle))
+    aggregate = lurk_formations if lurk else setup_formations
+    return aggregate(scope.data.rows_by_member, load(database_manager, ids),
+                     scope.state.mode, geometry_cache.snapshot()['hash'],
+                     scope.state.presence == 'all',
+                     None if scope.state.map_key == 'all' else scope.state.map_key)
+
+
+def _formation_scope_lines(scope, result) -> List[str]:
+    presence = ('all selected members' if scope.state.presence == 'all'
+                else 'at least two selected members')
+    lines = [f"All five teammates' positions, in games where {presence} "
+             "played on the same team."]
+    if result['total']:
+        timing = ''
+        if result['median_seconds'] is not None:
+            early = result['within_15s'] / result['classified']
+            timing = (f" Each snapshot is the round's first kill, before any plant: "
+                      f"median {result['median_seconds']:.0f}s in, {early:.0%} within 15s.")
+        lines.append(f"Classified {result['classified']}/{result['total']} team-rounds "
+                     f"({result['coverage_all']:.0%}).{timing}")
+    return lines
+
+
+def _formation_footer(result) -> List[str]:
+    lines = []
+    reasons = [f"{k}: {v}" for k, v in sorted(result['exclusions'].items()) if v]
+    if reasons:
+        lines.append("-# Not classified (a round can have several reasons): "
+                     + ', '.join(reasons))
+    lines.append("-# Association only. A possible lurk means one player stood well apart "
+                 "from the other four, not that they meant to lurk. Callout regions are "
+                 "approximate and the classifier is not yet validated against labelled matches.")
+    return lines
+
+
+def _no_formation_rows(lines: List[str]) -> None:
+    lines.append("Limited data: no classified rounds for these filters yet. "
+                 "Stored full matches are analysed a few at a time, so check again in a "
+                 "minute. Matches evicted from the cache cannot be rebuilt here.")
+
+
+def _gate_note(rows, text: str, lines: List[str]) -> None:
+    from position_insights import MIN_COVERAGE
+    if any(not r['sufficient'] for r in rows):
+        lines.append(f"-# Gray rows: {text}, or under {MIN_COVERAGE:.0%} of team-rounds "
+                     "classified. They show counts only, never a comparison.")
+
+
+def _formation_render(render, rows):
+    """Tag the renderer with its rows so the PNG key changes with the analysis."""
     import hashlib
     import json
-    render.cache_token = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
-    return _Finding('\n'.join(lines), render if rows else None, scope_text)
-
-
-def _map_key(name):
-    return re.sub(r'[^a-z0-9]', '', name.lower())
+    render.cache_token = hashlib.sha256(
+        json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+    return render
 
 
 def _setups(scope):
-    return _formation_finding(scope)
+    from position_insights import MIN_GAMES, MIN_SETUP_ROUNDS
+    result = _formation_result(scope, lurk=False)
+    side = scope.state.side
+    rows = [r for r in result['rows'] if side == 'all' or r['side'] == side]
+    lines = _formation_scope_lines(scope, result)
+    if not rows:
+        _no_formation_rows(lines)
+    for side_name in ('attack', 'defense'):
+        side_rows = [r for r in rows if r['side'] == side_name]
+        if side_rows:
+            lines.append(f"**{side_name.capitalize()}**")
+        for r in side_rows:
+            rate = f"{r['rate']:.0f}% won" if r['rate'] is not None else 'no decided rounds'
+            interval = (f", plausible range {r['interval'][0]:.0f}-{r['interval'][1]:.0f}%"
+                        if r['interval'] else '')
+            split = (f"; most often {r['common_split']} ({r['common_share']:.0%})"
+                     if r['common_split'] else '')
+            lines.append(f"- {r['label']}: {rate} ({r['wins']}/{r['rounds']} rounds, "
+                         f"{r['games']} games{interval}), {r['share']:.0%} of "
+                         f"{side_name} rounds{split}"
+                         + ('' if r['sufficient'] else ' - limited data'))
+    _gate_note(rows, f"under {MIN_SETUP_ROUNDS} decided rounds or {MIN_GAMES} games", lines)
+    lines += _formation_footer(result)
+    title = _setups_title(rows)
+    render = _formation_render(
+        lambda: stack_chart.render_setups(rows, title, scope.subtitle), rows)
+    return _Finding('\n'.join(lines), render if rows else None,
+                    f"Round win rate by team shape for {scope.names_label} "
+                    f"in {scope.mode_label}")
+
+
+def _setups_title(rows) -> str:
+    """The two highest attack win rates (else defense) that meet the evidence
+    gates, as numbers; without any, say there is not enough to compare."""
+    for side in ('attack', 'defense'):
+        ranked = sorted((r for r in rows if r['side'] == side and r['sufficient']),
+                        key=lambda r: -r['rate'])
+        if ranked:
+            parts = [f"{r['rate']:.0f}% {_SHAPE_PHRASES[r['label']]}" for r in ranked[:2]]
+            return f"{side.capitalize()} rounds won: " + ', '.join(parts)
+    return 'Team shape at first contact - not enough rounds to compare yet'
 
 
 def _lurk(scope):
-    return _formation_finding(scope, lurk=True)
+    from position_insights import MIN_GAMES, MIN_LURK_ROUNDS, MIN_OTHER_ROUNDS
+    result = _formation_result(scope, lurk=True)
+    rows = result['rows']
+    lines = _formation_scope_lines(scope, result)
+    if not rows:
+        _no_formation_rows(lines)
+    for r in rows:
+        other = r['other']
+        name = f"**{scope.names.get(r['member'], '?')}**"
+        if not r['observed']:
+            line = f"{name}: never the possible lurk in {r['attack_rounds']} attack rounds"
+        else:
+            line = (f"{name}: possible lurk in {r['observed']}/{r['attack_rounds']} "
+                    f"attack rounds ({r['share']:.0%})")
+        if r['rate'] is not None:
+            line += (f"; the team won {r['rate']:.0f}% of those "
+                     f"({r['wins']}/{r['rounds']}, {r['games']} games)")
+        if other['rate'] is not None:
+            if r['rate'] is None:
+                line += f"; the team won {other['rate']:.0f}% of them"
+            else:
+                line += f", against {other['rate']:.0f}% of their other attack rounds"
+            line += f" ({other['wins']}/{other['rounds']}, {other['games']} games)"
+        lines.append(line + ('' if r['sufficient'] else ' - limited data') + '.')
+    _gate_note(rows, f"under {MIN_LURK_ROUNDS} possible-lurk rounds, {MIN_OTHER_ROUNDS} "
+                     f"other attack rounds or {MIN_GAMES} games on either side", lines)
+    lines += _formation_footer(result)
+    title = _lurk_title(rows, scope.names)
+    render = _formation_render(
+        lambda: stack_chart.render_lurk(rows, scope.chart_names, title, scope.subtitle), rows)
+    return _Finding('\n'.join(lines), render if rows else None,
+                    f"Attack round win rate with each member as the possible lurk, "
+                    f"for {scope.names_label} in {scope.mode_label}")
+
+
+def _lurk_title(rows, names) -> str:
+    """The most frequent possible lurk that meets the gates, against that
+    member's own other attack rounds."""
+    enough = [r for r in rows if r['sufficient']]
+    if not enough:
+        return 'Possible lurks on attack - not enough rounds to compare yet'
+    r = enough[0]
+    return (f"Attack rounds won: {r['rate']:.0f}% when {names.get(r['member'], '?')} "
+            f"was the possible lurk, {r['other']['rate']:.0f}% otherwise")
 
 
 _VIEW_BUILDERS: Dict[str, Callable[[_Scope], _Finding]] = {
@@ -796,18 +894,20 @@ def _select_options(state: StackState, kind: str) -> List[discord.SelectOption]:
                                      default=(mode == state.mode))
                 for mode in _TEAM_MODES]
     if kind == 'a':
-        return [discord.SelectOption(label=f'Side: {key}', value=key, default=state.side == key)
-                for key in ('all', 'attack', 'defense')]
+        return [discord.SelectOption(label=label, value=key, default=state.side == key)
+                for key, label in (('all', 'Side: attack and defense'),
+                                   ('attack', 'Side: attack'), ('defense', 'Side: defense'))]
     if kind == 'g':
         return [discord.SelectOption(label=label, value=key, default=state.presence == key)
                 for key, label in (('shared', 'Presence: at least two selected'),
                                    ('all', 'Presence: all selected'))]
     if kind == 'p':
         from position_geometry import geometry_cache
+        from position_insights import map_key
         maps = sorted({m['displayName'] for m in geometry_cache.snapshot()['maps']})
         return [discord.SelectOption(label='Map: ' + name, value=key,
                                      default=state.map_key == key)
-                for key, name in [('all', 'all')] + [(_map_key(m), m) for m in maps]][:25]
+                for key, name in [('all', 'all maps')] + [(map_key(m), m) for m in maps]][:25]
     keys = insights.FACTOR_STATS if state.view == 'impact' else tuple(trends.STATS)
     return [discord.SelectOption(label=f"Stat: {trends.STATS[key].label}", value=key,
                                  description=trends.STATS[key].description,

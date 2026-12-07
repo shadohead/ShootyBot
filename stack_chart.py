@@ -342,65 +342,116 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
     return _render(draw, title, subtitle, body_height=body)
 
 # ---------------------------------------------------------------------------
-# First-contact formations: counts always visible, gray below evidence gates
+# Team shapes and possible lurks: the same list, gray below evidence gates
 # ---------------------------------------------------------------------------
 
-def _render_formations(rows, names, title, subtitle, lurk=False):
+_LIMITED = 'limited data: counts only'
+
+
+def _footnote(fig, text: str) -> None:
+    fig.text(0.32 / fig.get_size_inches()[0], 0.16 / fig.get_size_inches()[1], text,
+             color=_TEXT_SECONDARY, fontsize=9.5, ha='left', va='bottom')
+
+
+def render_setups(rows, title: str = 'Team shape at first contact',
+                  subtitle: str = '') -> Optional[io.BytesIO]:
+    """Round win rate per shape, attack above defense, one 0-100% scale.
+
+    A side's heading takes a row of its own so both sections share the bars'
+    alignment and columns.
+    """
     if not rows:
         return None
-    shown = rows[:12]
-    pitch = 0.74
-    bottom = 0.55
+    layout = []
+    for side in ('attack', 'defense'):
+        side_rows = [r for r in rows if r['side'] == side]
+        if side_rows:
+            layout.append(side.capitalize())
+            layout.extend(side_rows)
+    pitch = 0.62
+    bottom = 0.6
+    height = len(layout) * pitch
+    gray = any(not r['sufficient'] for r in rows)
+    keyed = gray and any(r['sufficient'] for r in rows)
+
+    def draw(fig, plt):
+        ax = _row_axes(fig, len(layout), pitch, left=2.9, bottom=bottom, width=2.4)
+        ax.set_xlim(0, 118)
+        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
+        _column(ax, 0.85, None, 'rounds won', header=True)
+        _column(ax, 1.55, None, 'games', header=True)
+        _column(ax, 2.35, None, 'share', header=True)
+        for i, item in enumerate(layout):
+            y = len(layout) - 1 - i
+            if isinstance(item, str):
+                ax.annotate(item, xy=(0, y), xycoords=('axes fraction', 'data'),
+                            xytext=(-2.75 * 72, -4), textcoords='offset points',
+                            color=_TEXT, fontsize=12, fontweight='bold',
+                            ha='left', va='center')
+                continue
+            color = _BLUE if item['sufficient'] else _NEUTRAL
+            if item['rate'] is not None:
+                _bar(ax, 0, item['rate'], y, color, thickness=26)
+                _tip_label(ax, item['rate'], y, f"{item['rate']:.0f}%",
+                           bold=item['sufficient'])
+            detail = f"most often {item['common_split']}" if item['common_split'] else ''
+            _row_label(ax, y, item['label'], detail)
+            muted = _TEXT if item['sufficient'] else _TEXT_SECONDARY
+            _column(ax, 0.85, y, f"{item['wins']}/{item['rounds']}", color=muted)
+            _column(ax, 1.55, y, str(item['games']), color=_TEXT_SECONDARY)
+            _column(ax, 2.35, y, f"{item['share']:.0%}", color=_TEXT_SECONDARY)
+        if keyed:
+            _legend(fig, [(_BLUE, 'enough rounds to compare'), (_NEUTRAL, _LIMITED)],
+                    bottom=bottom + height + 0.42)
+        _footnote(fig, 'Share: of that side\'s classified rounds. Association only, '
+                       'not a recommendation.')
+
+    return _render(draw, title, subtitle,
+                   body_height=bottom + height + (0.8 if keyed else 0.42))
+
+
+def render_lurk(rows, names: Dict[int, str], title: str = 'Possible lurks on attack',
+                subtitle: str = '') -> Optional[io.BytesIO]:
+    """Per member: the team's attack round win rate when they were the possible
+    lurk (blue) against their other attack rounds (gray), on one 0-100% scale."""
+    shown = [r for r in rows if r['rate'] is not None or r['other']['rate'] is not None]
+    if not shown:
+        return None
+    pitch = 0.86
+    bottom = 0.6
     height = len(shown) * pitch
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=2.75, bottom=bottom, width=2.0)
-        ax.set_xlim(0, 125)
-        ax.axvline(0, color=_AXIS, linewidth=1, zorder=4)
-        _column(ax, .80, None, 'wins/rounds', header=True)
-        _column(ax, 1.65, None, 'games', header=True)
-        _column(ax, 2.55, None, 'other' if lurk else 'coverage', header=True)
+        ax = _row_axes(fig, len(shown), pitch, left=2.35, bottom=bottom, width=2.9)
+        ax.set_xlim(0, 118)
+        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
+        _column(ax, 1.15, None, 'vs other rounds', header=True)
+        _column(ax, 2.3, None, 'as the lurk', header=True)
         for i, row in enumerate(shown):
             y = len(shown) - 1 - i
-            color = _BLUE if row['sufficient'] else _NEUTRAL
-            rate = row['rate']
-            if rate is not None:
-                _bar(ax, 0, rate, y, color, thickness=25)
-                _tip_label(ax, rate, y, f"{rate:.0f}%")
-            if row['interval']:
-                ax.plot(row['interval'], [y, y], color=_TEXT_SECONDARY, linewidth=1, zorder=5)
-            label = names.get(row.get('member'), '?') if lurk else row['label']
-            # Wrap long occupancy strings; never silently truncate site counts.
-            import textwrap
-            label = '\n'.join(textwrap.wrap(label, 27))
-            detail = f"{row['map']} | {'attack' if lurk else row['side']} | {row['band']}"
-            _row_label(ax, y + .12, label, detail)
-            _column(ax, .80, y, f"{row['wins']}/{row['rounds']}")
-            _column(ax, 1.65, y, str(row['games']), color=_TEXT_SECONDARY)
-            if lurk:
-                o = row['other']
-                comparison = f"{o['rate']:.0f}%" if row['sufficient'] else 'limited'
-                _column(ax, 2.55, y, comparison, color=_TEXT_SECONDARY)
-                _column(ax, 2.55, y - .25, f"{o['wins']}/{o['rounds']} · {o['games']}g",
-                        color=_TEXT_SECONDARY)
+            lurk_color = _BLUE if row['sufficient'] else _NEUTRAL
+            for value, offset, color in ((row['rate'], 0.2, lurk_color),
+                                         (row['other']['rate'], -0.2, _NEUTRAL)):
+                if value is not None:
+                    _bar(ax, 0, value, y + offset, color, thickness=24)
+                    _tip_label(ax, value, y + offset, f"{value:.0f}%",
+                               bold=color == _BLUE)
+            counts = f"{row['rounds']} + {row['other']['rounds']} rounds"
+            _row_label(ax, y, names.get(row['member'], '?'),
+                       counts if row['sufficient'] else 'limited: ' + counts)
+            if row['sufficient']:
+                _delta_column(ax, 1.15, y, 'win', row['delta'], row['other']['rate'])
             else:
-                _column(ax, 2.55, y, f"{row['coverage']:.0%}", color=_TEXT_SECONDARY)
-            detail_time = (f"median {row['median_seconds']:.1f}s"
-                           if row['median_seconds'] is not None else 'no candidates')
-            _column(ax, .85, y - .28,
-                    detail_time + ('' if row['sufficient'] else ' · limited data'),
+                _muted_delta_column(ax, 1.15, y, 'win', row['delta'])
+            _column(ax, 2.3, y, f"{row['share']:.0%} of {row['attack_rounds']}",
                     color=_TEXT_SECONDARY)
-        _legend(fig, [(_BLUE, 'meets evidence gates'), (_NEUTRAL, 'limited data / comparison')],
-                bottom=bottom + height + .35)
-        fig.text(.04, .025, 'Association only; possible lurk describes separation, not intent.',
-                 color=_TEXT_SECONDARY, fontsize=9)
+        if any(r['sufficient'] for r in shown):
+            _legend(fig, [(_BLUE, 'as the possible lurk'),
+                          (_NEUTRAL, 'their other attack rounds, or limited data')],
+                    bottom=bottom + height + 0.42)
+        _footnote(fig, 'Top bar: team rounds won with them as the possible lurk. '
+                       'Bottom bar: their other attack rounds.')
 
-    return _render(draw, title, subtitle, body_height=bottom + height + .75)
-
-
-def render_setups(rows, title='First-contact formations observed', subtitle=''):
-    return _render_formations(rows, {}, title, subtitle)
-
-
-def render_lurk(rows, names, title='Possible lurk observations', subtitle=''):
-    return _render_formations(rows, names, title, subtitle, lurk=True)
+    keyed = any(r['sufficient'] for r in shown)
+    return _render(draw, title, subtitle,
+                   body_height=bottom + height + (0.8 if keyed else 0.42))

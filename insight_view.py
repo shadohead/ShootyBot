@@ -356,8 +356,9 @@ def _warmup(scope: _Scope) -> _Finding:
                   "No recorded warm-up means neither is recorded in that window.")
     warmup = insights.warmup_effect(scope.rows, mode)
     need = insights.MIN_WARMUP_GAMES
-    coverage = (f"-# {warmup.unknown_games} excluded: practice history does not cover "
-                "the game and its full 2-hour lookback (before tracking began or in a sync gap).")
+    coverage = ([f"-# {_plural(warmup.unknown_games, 'game')} excluded: practice history "
+                 "does not cover the game and its full 2-hour lookback (before tracking began "
+                 "or in a sync gap)."] if warmup.unknown_games else [])
     lines = [f"{warmup.warm_games} after a warm-up and {warmup.cold_games} with no recorded warm-up."]
     solid = []
     for metric in warmup.metrics:
@@ -368,10 +369,13 @@ def _warmup(scope: _Scope) -> _Finding:
             lines.append(f"**{stat.label}**: {counts}; need {need} measured games in each group.")
             continue
         solid.append(metric)
+        # Counts only where this stat's eligible games differ from the headline.
+        same = (metric.warm_games, metric.cold_games) == (warmup.warm_games, warmup.cold_games)
         lines.append(f"**{stat.label}**: {trends.format_value(stat, metric.warm)} warm, "
                      f"{trends.format_value(stat, metric.cold)} no warm-up "
-                     f"({trends.format_value(stat, metric.warm - metric.cold, delta=True)}); {counts}")
-    lines += [coverage, definition,
+                     f"({trends.format_value(stat, metric.warm - metric.cold, delta=True)})"
+                     + ('' if same else f"; {counts}"))
+    lines += coverage + [definition,
               "-# Bars are scaled per stat; compare lengths only within the same stat."]
     title = "Observed stats with and without a recorded warm-up"
     win = next((m for m in solid if m.stat == 'win'), None)
@@ -380,8 +384,9 @@ def _warmup(scope: _Scope) -> _Finding:
                  f"{win.cold:.0f}% without")
     if not solid:
         lines.insert(0, f"Not enough measured {label} games to compare in this range.")
-    subtitle = (f"{scope.name}  ·  {label}  ·  {scope.range_label}  ·  "
-                f"{warmup.unknown_games} excluded for unknown practice history")
+    subtitle = f"{scope.name}  ·  {label}  ·  {scope.range_label}"
+    if warmup.unknown_games:
+        subtitle += f"  ·  {warmup.unknown_games} excluded for unknown practice history"
     return _Finding(
         '\n'.join(lines),
         (lambda: insight_chart.render_warmup(warmup, title, subtitle)) if solid else None,
