@@ -561,6 +561,47 @@ Rules that are easy to break:
   `stat`/`mode` are the subject of every view; `x_stat`/`x_mode` are only the horizontal axis of `link`.
 - A select that has a value shows that option's label and not its placeholder, so every option label names what it sets ("Mode: Competitive", "Horizontal: Headshot %").
 
+### Stack Insights (`/shootystack`)
+
+`/shootystack [player1..player5] [view]` analyses a stack of 2 to 5 Discord members who queue together.
+With no players named it uses this channel's queued members plus the author.
+It has six views, switched with a select on the card:
+
+- `together` - win rate solo, as a duo, as a trio and in bigger stacks.
+- `duos` - each pair's win rate together against the mean of their own win rates.
+- `compare` - one stat per member, with the stack against without it.
+- `impact` - whose chosen stat separates stack wins from stack losses.
+- `maps` - the stack's win rate on each map.
+- `trend` - one stat over time per member, in stack games only.
+
+The layering mirrors insights:
+
+- **`stack_insights.py`** - pure maths, one function per view, no Discord or matplotlib.
+- **`stack_chart.py`** - one renderer per view, built on `insight_chart`'s helpers and palette.
+- **`stack_view.py`** - the card, its state (`StackState`) and controls.
+  It loads every member with `trend_view.load_player_data()` and reuses `trend_view.show()`.
+
+Rules that are easy to break:
+
+- **Two members played together when both have a row for the same `match_id` on the same team.**
+  The `team` column of `player_match_light` decides it when both rows carry one.
+  Older rows have no team, so they fall back to equal non-null `won` values.
+  Rows that cannot be decided either way are not together.
+  Free-for-all deathmatch has no teams and is never together, so the card offers team modes only.
+- **A stack game is one match counted once, however many members were in it.**
+  Solo groups pool member-games instead, and the chart says so.
+  A member's several linked accounts are merged before matching, so an alt still counts as the same member.
+- **Impact reuses the win-factors effect size.**
+  Each member is ranked by Cohen's d of the chosen stat between their stack wins and stack losses, with levels pooled from counts.
+- **Five snowflakes do not fit in a custom id.**
+  The `insight_stacks` table maps the sorted member list to a short id, and custom ids (`shooty:stk:<control>:<stack id>:<view>:<range>:<mode>:<stat>`) carry that id.
+  Mode indexes stay append-only, as in trends and insights.
+- **Every result carries its sample size and nothing is concluded below the `stack_insights.MIN_*` thresholds.**
+  Groups under the minimum are drawn gray and are never named best or worst.
+- **The card describes association only**; keep the wording to "tends to" and keep the caveat line.
+  Chart titles state the finding, and the subtitle carries the stack's names, mode, range and games together.
+  Members without history are named in the footer and left out rather than read as zeros.
+
 ### Configuration:
 - `HENRIK_API_KEY` (required by Henrik), `HENRIK_REQUESTS_PER_MINUTE` (Basic=30, Advanced=90),
   `VALORANT_REGION` (default `na`).

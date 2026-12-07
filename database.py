@@ -257,8 +257,21 @@ class DatabaseManager:
                         damage_received INTEGER DEFAULT 0,
                         rounds_played INTEGER,          -- NULL for modes without rounds
                         won INTEGER,                    -- NULL when there is no team result
+                        team TEXT,                      -- 'red'/'blue', NULL when unknown
                         stored_at TEXT NOT NULL,
                         PRIMARY KEY (puuid, match_id)
+                    )
+                """)
+
+                # Stacks analysed by /shootystack. The members of a stack do
+                # not fit in a component custom id (five snowflakes bust the
+                # 100 character limit), so the card carries this short id and
+                # the sorted member list lives here.
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS insight_stacks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        members TEXT NOT NULL UNIQUE,   -- sorted comma-joined Discord ids
+                        created_at TEXT NOT NULL
                     )
                 """)
 
@@ -334,6 +347,15 @@ class DatabaseManager:
             if 'current_st_message_id' not in columns:
                 conn.execute("ALTER TABLE channel_settings ADD COLUMN current_st_message_id INTEGER")
                 logging.info("Added current_st_message_id column to channel_settings table")
+
+            # Migration 3: Add team to player_match_light if missing. Rows
+            # stored before this keep NULL and stack detection falls back to
+            # comparing their results (see stack_insights.same_team).
+            cursor = conn.execute("PRAGMA table_info(player_match_light)")
+            light_columns = [row[1] for row in cursor.fetchall()]
+            if light_columns and 'team' not in light_columns:
+                conn.execute("ALTER TABLE player_match_light ADD COLUMN team TEXT")
+                logging.info("Added team column to player_match_light table")
         
         except Exception as e:
             logging.error(f"Error running database migrations: {e}")
@@ -1166,7 +1188,7 @@ class DatabaseManager:
     _PML_FIELDS = (
         'mode', 'map', 'agent', 'started_at', 'kills', 'deaths', 'assists',
         'score', 'headshots', 'bodyshots', 'legshots', 'damage_made',
-        'damage_received', 'rounds_played', 'won',
+        'damage_received', 'rounds_played', 'won', 'team',
     )
 
     def store_player_match_light_bulk(self, entries: List[Tuple[str, str, Dict[str, Any]]]) -> int:
@@ -1282,7 +1304,7 @@ class DatabaseManager:
                     SELECT l.puuid, l.match_id, l.mode, l.map, l.agent, l.started_at,
                            l.kills, l.deaths, l.assists, l.score,
                            l.headshots, l.bodyshots, l.legshots,
-                           l.damage_made, l.damage_received, l.won, l.rounds_played,
+                           l.damage_made, l.damage_received, l.won, l.rounds_played, l.team,
                            CASE WHEN s.match_id IS NULL THEN 0 ELSE 1 END AS has_rich,
                            COALESCE(s.kast_rounds, 0) AS kast_rounds,
                            COALESCE(s.first_bloods, 0) AS first_bloods,
@@ -1327,6 +1349,49 @@ class DatabaseManager:
         for field in self._SIDE_FIELDS:
             result[field] = extra.get(field) or 0
         return result
+
+    # --- Stacks (stat insights across several players) ----------------------
+
+    def get_or_create_stack_id(self, member_ids: List[int]) -> int:
+        """The short id of the stack made of ``member_ids``, creating it first
+        if this exact set of members has never been analysed.
+
+        Member order does not matter: the stored form is the sorted
+        comma-joined ids, so the same stack always gets the same id and old
+        cards keep pointing at the same members.
+        """
+        members = ','.join(str(m) for m in sorted({int(m) for m in member_ids}))
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO insight_stacks (members, created_at) "
+                    "VALUES (?, ?)", (members, now))
+                conn.commit()
+                row = conn.execute(
+                    "SELECT id FROM insight_stacks WHERE members = ?",
+                    (members,)).fetchone()
+                return int(row['id'])
+            finally:
+                conn.close()
+
+    def get_stack_members(self, stack_id: int) -> List[int]:
+        """Discord ids of a stack's members, sorted; [] for an unknown id."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                row = conn.execute(
+                    "SELECT members FROM insight_stacks WHERE id = ?",
+                    (int(stack_id),)).fetchone()
+                if not row or not row['members']:
+                    return []
+                return [int(m) for m in row['members'].split(',') if m]
+            except Exception as e:
+                logging.error(f"Error getting stack members for {stack_id}: {e}")
+                return []
+            finally:
+                conn.close()
 
     def get_linked_puuids(self) -> set:
         """All real (non-placeholder) PUUIDs linked to any Discord user.

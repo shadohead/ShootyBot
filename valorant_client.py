@@ -1548,6 +1548,7 @@ class ValorantClient(BaseAPIClient):
             'damage_received': damage.get('received') or 0,
             'rounds_played': rounds,
             'won': won,
+            'team': team if team in ('red', 'blue') else None,
         }
 
     def light_row_from_match(self, match: Dict[str, Any], player_puuid: str) -> Optional[Dict[str, Any]]:
@@ -1591,6 +1592,7 @@ class ValorantClient(BaseAPIClient):
             'damage_received': player.get('damage_received') or 0,
             'rounds_played': rounds if (mode in ROUND_MODES and rounds > 0) else None,
             'won': won,
+            'team': team_key if team_key in ('red', 'blue') else None,
         }
 
     async def _fetch_stored_page(self, username: str, tag: str, puuid: str,
