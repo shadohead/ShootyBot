@@ -1,6 +1,7 @@
 """Stack insights: together detection, maths, charts, the card and command."""
 
 import os
+from itertools import combinations
 import re
 import sqlite3
 import sys
@@ -221,16 +222,50 @@ class TestWinRateBySize:
 
 
 class TestPairSynergy:
-    def test_pairs_ranked_with_expected_and_delta(self):
+    def test_pairs_ranked_against_the_stack_baseline(self):
         pairs = stack_insights.pair_synergy(data_of(stack_rows()), 'competitive')
         assert [(p.a, p.b) for p in pairs] == [(1, 2), (1, 3), (2, 3)]
         top = pairs[0]
         assert (top.games, top.wins) == (30, 18)
         assert top.win_rate == pytest.approx(60)
-        # Alice and Bob each won 22 of 38 decided competitive games.
-        assert top.expected == pytest.approx(22 / 38 * 100)
-        assert top.delta == pytest.approx(60 - 22 / 38 * 100)
-        assert pairs[1].delta < 0
+        # The baseline pools every pair's games: 38 wins in 70 pair-games.
+        assert all(p.baseline == pytest.approx(38 / 70 * 100) for p in pairs)
+        assert top.delta == pytest.approx(60 - 38 / 70 * 100)
+        assert pairs[1].delta == pytest.approx(50 - 38 / 70 * 100)
+
+    def test_baseline_does_not_credit_a_pair_for_a_third_member(self):
+        # Carol wins every game she is in, which are all trios. Against
+        # their own (solo-heavy) win rates Alice + Bob would look strong;
+        # against the average pair they are the weak link.
+        rows = {1: [], 2: [], 3: []}
+        for i in range(10):
+            for m in (1, 2, 3):
+                rows[m].append(row(f'p{m}', f'w{i}', won=1))
+        for i in range(10):
+            for m in (1, 2):
+                rows[m].append(row(f'p{m}', f'l{i}', won=0))
+            for m in (1, 2):
+                rows[m].append(row(f'p{m}', f's{m}{i}', won=0))
+        by_pair = {(p.a, p.b): p for p in
+                   stack_insights.pair_synergy(data_of(rows), 'competitive')}
+        # 30 wins in 40 pair-games: 75% average pair.
+        assert by_pair[(1, 2)].win_rate == pytest.approx(50)
+        assert by_pair[(1, 2)].delta == pytest.approx(-25)
+        assert by_pair[(1, 3)].delta == pytest.approx(25)
+
+    def test_big_stacks_winning_more_does_not_lift_every_pair(self):
+        # 5-stacks win 60%, duos 40%: every pair plays both. With a per-game
+        # baseline every pair would sit above it; pooled, they all match it.
+        rows = {m: [] for m in range(1, 6)}
+        for i in range(10):
+            for m in range(1, 6):
+                rows[m].append(row(f'p{m}', f'f{i}', won=1 if i < 6 else 0))
+        for a, b in combinations(range(1, 6), 2):
+            for i in range(10):
+                for m in (a, b):
+                    rows[m].append(row(f'p{m}', f'd{a}{b}{i}', won=1 if i < 4 else 0))
+        pairs = stack_insights.pair_synergy(data_of(rows), 'competitive')
+        assert all(p.delta == pytest.approx(0) for p in pairs)
 
     def test_pair_without_games_or_an_own_rate(self):
         rows = {1: [row('p1', 'm1')], 2: [row('p2', 'm1')], 3: [row('p3', 'x1', won=None)]}
@@ -238,7 +273,7 @@ class TestPairSynergy:
         by_pair = {(p.a, p.b): p for p in pairs}
         assert by_pair[(1, 2)].games == 1
         assert by_pair[(1, 3)].games == 0 and by_pair[(1, 3)].win_rate is None
-        assert by_pair[(1, 3)].expected is None and by_pair[(1, 3)].delta is None
+        assert by_pair[(1, 3)].delta is None
         assert pairs[-1].games == 0
 
 
@@ -425,7 +460,7 @@ class TestCharts:
         unplayed = [stack_insights.PairResult(1, 2, 0, 0, None)]
         assert stack_chart.render_duos(unplayed, NAMES, 'T') is None
 
-    def test_duos_all_gray_and_missing_expected(self):
+    def test_duos_all_gray_and_missing_baseline(self):
         pairs = [stack_insights.PairResult(1, 2, 2, 1, None),
                  stack_insights.PairResult(1, 3, 1, 0, 50.0),
                  stack_insights.PairResult(2, 3, 2, 2, 50.0)]
@@ -591,9 +626,11 @@ class TestBuildStackMessage:
         view, files, _ = await build(stack_view.StackState(1, 'duos'))
         text = _texts(view)
         assert len(files) == 1
-        assert '**Alice + Bob**: 60% together (expected 58%, ▲ +2 pts) over 30 games' \
+        assert '**Alice + Bob**: 60% together (▲ +6 pts vs the average pair) over 30 games' \
             in text
-        assert "average of each member's own Competitive win rate" in text
+        assert '**Alice + Carol**: 50% together (▼ -4 pts vs the average pair) over 20 games' \
+            in text
+        assert 'The average pair wins 54% of its Competitive games together' in text
 
     @pytest.mark.asyncio
     async def test_compare_card(self):
