@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 import discord
 from data_manager import data_manager
-from config import HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE, TRENDS_SYNC_INTERVAL_HOURS
+from config import (HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE,
+                    HENRIK_FOLLOW_SERVER_LIMIT, TRENDS_SYNC_INTERVAL_HOURS)
 from utils import log_error, parse_henrik_timestamp
 from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
@@ -86,8 +87,9 @@ class ValorantClient(BaseAPIClient):
     BULK_FETCH_THRESHOLD = 3
 
     def __init__(self):
-        # Henrik API rate limits per key tier: Basic = 30 req/min, Advanced = 90
-        # (configure HENRIK_REQUESTS_PER_MINUTE to match your key)
+        # Henrik API rate limits per key tier: Basic = 30 req/min, Advanced = 90.
+        # Unless HENRIK_REQUESTS_PER_MINUTE pins it, the cap follows the limit
+        # Henrik reports for this key after the first response.
         rate_limit = RateLimitInfo(
             requests_per_second=2.0,
             requests_per_minute=HENRIK_REQUESTS_PER_MINUTE,
@@ -103,6 +105,7 @@ class ValorantClient(BaseAPIClient):
         )
 
         self.region = VALORANT_REGION
+        self.follow_server_limit = HENRIK_FOLLOW_SERVER_LIMIT
 
         # Stat-trend sync bookkeeping (see sync_light_matches)
         self._light_sync_at: Dict[str, float] = {}
@@ -112,7 +115,9 @@ class ValorantClient(BaseAPIClient):
         self._rich_backfill_failed: set = set()
 
         if HENRIK_API_KEY:
-            logging.info(f"Using Henrik API with key ({HENRIK_REQUESTS_PER_MINUTE} req/min, region {self.region})")
+            pace = (f"{HENRIK_REQUESTS_PER_MINUTE} req/min until Henrik reports the key's limit"
+                    if self.follow_server_limit else f"{HENRIK_REQUESTS_PER_MINUTE} req/min")
+            logging.info(f"Using Henrik API with key ({pace}, region {self.region})")
         else:
             logging.info("Using Henrik API without key - most endpoints now require one")
     
@@ -614,9 +619,10 @@ class ValorantClient(BaseAPIClient):
         """Compute one player's full stat line for a single match.
 
         Returns a flat dict matching the player_match_stats table columns, or
-        None when the player isn't in the match. Uses the tournament-grade
-        round analysis (KAST/FK/FD/MK verified against tracker.gg) when round
-        data is present, falling back to estimates otherwise.
+        None when the player isn't in the match. Uses the round analysis
+        (KAST/FK/FD/MK checked against tracker.gg) when complete round data
+        is present; without it the round-derived fields are None, never
+        estimated.
         """
         all_players = match.get('players', {}).get('all_players', [])
         player_data = next((p for p in all_players if p.get('puuid') == player_puuid), None)
@@ -625,23 +631,22 @@ class ValorantClient(BaseAPIClient):
 
         metadata = match.get('metadata', {})
         pstats = player_data.get('stats', {})
-        teams = match.get('teams', {})
-        team_key = (player_data.get('team') or 'Red').lower()
-        won = teams[team_key].get('has_won', False) if team_key in teams else None
+        won = self._match_result(match.get('teams'), player_data.get('team'))
         started = parse_henrik_timestamp(metadata.get('game_start'))
 
-        behavior = player_data.get('behavior') or {}
-        friendly_fire = behavior.get('friendly_fire') or {}
+        # Unknown stays unknown: a missing or all-null ability block is not
+        # "cast nothing", and a partial one would undercount.
         ability = player_data.get('ability_casts') or {}
-        ability_total = sum((ability.get(k) or 0)
-                            for k in ('c_cast', 'q_cast', 'e_cast', 'x_cast'))
+        casts = [ability.get(k) for k in ('c_cast', 'q_cast', 'e_cast', 'x_cast')]
+        ability_total = (sum(casts) if all(
+            isinstance(c, (int, float)) and not isinstance(c, bool) for c in casts) else None)
 
         row = {
             'mode': (metadata.get('mode_id') or metadata.get('mode') or metadata.get('queue') or '').lower() or None,
             'map': metadata.get('map', 'Unknown'),
             'agent': player_data.get('character', 'Unknown'),
             'started_at': started.isoformat() if started else None,
-            'won': None if won is None else (1 if won else 0),
+            'won': won,
             'rounds_played': metadata.get('rounds_played', 0),
             'kills': pstats.get('kills', 0),
             'deaths': pstats.get('deaths', 0),
@@ -664,8 +669,10 @@ class ValorantClient(BaseAPIClient):
             'pistol_rounds_played': 0,
             'eco_rounds_won': 0,
             'eco_rounds_played': 0,
-            'shots_hit': 0,
-            'shots_fired': 0,
+            # Never measured: the payload carries hits (head/body/leg) but no
+            # shots fired, so shot accuracy cannot be computed.
+            'shots_hit': None,
+            'shots_fired': None,
             'clutches_attempted': {'1v1': 0, '1v2': 0, '1v3': 0, '1v4': 0, '1v5': 0},
             'clutches_won': {'1v1': 0, '1v2': 0, '1v3': 0, '1v4': 0, '1v5': 0},
             'weapon_kills': {},
@@ -683,12 +690,16 @@ class ValorantClient(BaseAPIClient):
                 'most_expensive_death': 0,
                 'fastest_kill_ms': 0,
                 'longest_kill_distance': 0,
-                'friendly_fire_damage': friendly_fire.get('outgoing', 0) or 0,
-                'friendly_fire_received': friendly_fire.get('incoming', 0) or 0,
-                'afk_rounds': behavior.get('afk_rounds', 0) or 0,
-                # None (not 0) when the API omitted ability data entirely, so
-                # consumers can tell "cast nothing" apart from "unknown"
-                'ability_casts': ability_total if ability else None,
+                # Counted from the rounds (damage between teammates, the
+                # per-round was_afk flag); None until they are measured. The
+                # match-level behavior block is a fractional summary in units
+                # the API does not document, so it is not used.
+                'friendly_fire_damage': None,
+                'friendly_fire_received': None,
+                'afk_rounds': None,
+                # None (not 0) when the API omitted ability data, so consumers
+                # can tell "cast nothing" apart from "unknown"
+                'ability_casts': ability_total,
                 # Attack / defense split (see _attacking_team_by_round). The
                 # key's presence marks a row as carrying side analysis.
                 'atk_rounds': 0, 'atk_wins': 0, 'atk_kills': 0, 'atk_deaths': 0,
@@ -697,36 +708,149 @@ class ValorantClient(BaseAPIClient):
         }
 
         self._compute_round_stats(match, player_data, player_puuid, row)
-        if row['extra']['analysis_valid']:
-            self._collect_weapon_kills(match, player_puuid, row)
         return row
+
+    @staticmethod
+    def _match_result(teams: Any, team: Any) -> Optional[int]:
+        """1 for a win, 0 for a loss, None when the game was not decided.
+
+        Neither side having ``has_won`` is a draw, which is not a loss; an
+        unknown team or a missing teams block is undecided too.
+        """
+        teams = teams if isinstance(teams, dict) else {}
+        team_key = str(team or '').lower()
+        own = teams.get(team_key) if team_key in ('red', 'blue') else None
+        if not isinstance(own, dict) or own.get('has_won') is None:
+            return None
+        other = teams.get('blue' if team_key == 'red' else 'red') or {}
+        if own.get('has_won') or other.get('has_won'):
+            return 1 if own.get('has_won') else 0
+        return None
+
+    # Extras that only the rounds can measure: None (never 0) when the round
+    # data could not be analysed.
+    _ROUND_EXTRAS = (
+        'plants', 'defuses', 'ninja_defuses', 'money_spent', 'loadout_value_total',
+        'rounds_with_economy', 'most_expensive_death', 'fastest_kill_ms',
+        'longest_kill_distance', 'friendly_fire_damage', 'friendly_fire_received',
+        'afk_rounds',
+        'atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
+        'def_rounds', 'def_wins', 'def_kills', 'def_deaths',
+    )
+    # A teammate must kill your killer within this long for the death to
+    # count as traded (KAST). A documented definition choice.
+    TRADE_WINDOW_MS = 3000
+
+    @staticmethod
+    def _normalize_kill_events(round_data: Dict[str, Any],
+                               players: Dict[str, Dict]) -> List[Dict[str, Any]]:
+        """Every death event of one round, normalized once, in time order.
+
+        ``enemy_kill`` marks the events that count as a kill: the killer is
+        someone other than the victim and, where both teams are known, plays
+        for the other team. Self-deaths (fall damage, own utility, the spike)
+        and team kills stay in the list because they are still deaths, but
+        every kill-based metric must read ``enemy_kill`` and never the
+        round's own ``kills`` field, which counts self-deaths as kills.
+
+        ``assistants`` holds the official assistant puuids. v2/v3 payloads
+        name the key ``assistant_puuid``; v4 and older fixtures use ``puuid``.
+        Events with equal timestamps keep their payload order.
+        """
+        def team_of(puuid: Any, fallback: Any) -> str:
+            return str((players.get(puuid) or {}).get('team') or fallback or '').lower()
+
+        events = []
+        for player_round in round_data.get('player_stats') or []:
+            owner = player_round.get('player_puuid')
+            for kill_event in player_round.get('kill_events') or []:
+                killer = kill_event.get('killer_puuid') or owner
+                victim = kill_event.get('victim_puuid')
+                killer_team = team_of(killer, kill_event.get('killer_team'))
+                victim_team = team_of(victim, kill_event.get('victim_team'))
+                same_team = bool(killer_team) and killer_team == victim_team
+                assistants = []
+                for assistant in kill_event.get('assistants') or []:
+                    if isinstance(assistant, dict):
+                        assistant = assistant.get('assistant_puuid') or assistant.get('puuid')
+                    if assistant:
+                        assistants.append(assistant)
+                events.append({
+                    'killer_puuid': killer,
+                    'victim_puuid': victim,
+                    'kill_time': kill_event.get('kill_time_in_round') or 0,
+                    'enemy_kill': bool(killer) and killer != victim and not same_team,
+                    'assistants': assistants,
+                    'event': kill_event,
+                })
+        events.sort(key=lambda e: e['kill_time'])
+        return events
+
+    @classmethod
+    def enemy_kills_by_round(cls, match: Dict[str, Any]) -> List[Dict[str, int]]:
+        """Per round, how many enemies each player killed ({puuid: kills}).
+
+        The one kill count every multikill figure uses, so the recap and the
+        stored rows cannot disagree.
+        """
+        all_players = (match.get('players') or {}).get('all_players') or []
+        players = {p['puuid']: p for p in all_players if p.get('puuid')}
+        result = []
+        for round_data in match.get('rounds') or []:
+            counts: Dict[str, int] = defaultdict(int)
+            for event in cls._normalize_kill_events(round_data, players):
+                if event['enemy_kill']:
+                    counts[event['killer_puuid']] += 1
+            result.append(dict(counts))
+        return result
+
+    @staticmethod
+    def _real_defuse_time(round_data: Dict[str, Any]) -> Optional[float]:
+        """Round time (ms) of a confirmed spike defuse, else None.
+
+        Henrik fills every round's ``defuse_events`` with time 0 and no actor
+        when nothing happened, so a defuse is real only when ``bomb_defused``
+        says so or, without the flag, an actor exists.
+        """
+        defuse = round_data.get('defuse_events') or {}
+        flag = round_data.get('bomb_defused')
+        real = flag if isinstance(flag, bool) else bool(defuse.get('defused_by'))
+        when = defuse.get('defuse_time_in_round')
+        if (not real or isinstance(when, bool) or not isinstance(when, (int, float))
+                or when <= 0):
+            return None
+        return when
 
     def _compute_round_stats(self, match: Dict[str, Any], player_data: Dict[str, Any],
                              player_puuid: str, row: Dict[str, Any]) -> None:
         """Round-by-round analysis for one match: KAST, FK/FD, multikills,
-        survival and pistol/eco rounds.
+        survival, clutches, side splits, pistol/eco rounds, kill records,
+        weapon kills, friendly fire and AFK rounds.
 
-        This is the proven algorithm that matches tracker.gg with 100% accuracy
-        for KAST, FK, FD and MK (validated by unit tests against real data).
+        Every kill-based metric reads the round's normalized enemy kills (see
+        _normalize_kill_events). Deaths and survival read every death event,
+        self-deaths included.
         """
         all_players = match.get('players', {}).get('all_players', [])
         players = {p['puuid']: p for p in all_players if p.get('puuid')}
 
         rounds_data = match.get('rounds') or []
-        # Require the complete reported round list. Partial or absent payloads
-        # cannot certify zeros or use the full scoreboard rounds as a denominator.
+        # Require the complete reported round list with the player in every
+        # round. Partial or absent payloads cannot certify zeros or use the
+        # full scoreboard rounds as a denominator.
         observed = len(rounds_data)
         extra = row['extra']
         extra['observed_rounds'] = observed
         valid = (normalize_mode(row.get('mode')) in ROUND_MODES
                  and observed > 0 and observed == row.get('rounds_played')
-                 and all(r.get('player_stats') for r in rounds_data))
+                 and all(any(pr.get('player_puuid') == player_puuid
+                             for pr in (r.get('player_stats') or []))
+                         for r in rounds_data))
         extra['analysis_valid'] = valid
         if not valid:
             for field in self._ROUND_COUNTERS:
                 row[field] = None
-            for field in ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
-                          'def_rounds', 'def_wins', 'def_kills', 'def_deaths'):
+            for field in self._ROUND_EXTRAS:
                 extra[field] = None
             return
         extra['sides_analysed'] = True
@@ -735,9 +859,14 @@ class ValorantClient(BaseAPIClient):
         if not pistol_indexes:
             row['pistol_rounds_won'] = row['pistol_rounds_played'] = None
 
-        player_team = (players.get(player_puuid, {}).get('team') or '').lower()
-        extra = row['extra']
+        def team_of(puuid: Any, fallback: Any = None) -> str:
+            return str((players.get(puuid) or {}).get('team') or fallback or '').lower()
+
+        player_team = team_of(player_puuid)
         attackers = self._attacking_team_by_round(rounds_data, players, row.get('mode'))
+        weapon_kills = row.setdefault('weapon_kills', {})
+        friendly_fire_dealt = friendly_fire_received = afk_rounds = 0
+        damage_measured = afk_measured = False
 
         for round_num, round_data in enumerate(rounds_data):
             round_events = round_data.get('player_stats', [])
@@ -750,60 +879,35 @@ class ValorantClient(BaseAPIClient):
                 if team_won_round:
                     extra[f'{side}_wins'] += 1
 
-            # Track kills/deaths/assists in this round for each player
+            # One normalized pass over the round's death events. Kills are
+            # enemy kills only; deaths and survival count every event.
+            kill_events = self._normalize_kill_events(round_data, players)
+            enemy_kills = [e for e in kill_events if e['enemy_kill']]
             round_kills = defaultdict(int)
             round_assists = defaultdict(int)
             round_deaths = defaultdict(int)
-            round_survivors = set(players)
-
-            # Get kills from player_stats and deaths from events
-            for player_round in round_events:
-                puuid = player_round.get('player_puuid')
-                if puuid in players:
-                    round_kills[puuid] = player_round.get('kills', 0)
-
-            # Collect all kill events and determine deaths/assists
-            all_kill_events = []
-            for player_round in round_events:
-                puuid = player_round.get('player_puuid')
-                for kill_event in player_round.get('kill_events', []):
-                    all_kill_events.append({
-                        'killer_puuid': puuid,
-                        'victim_puuid': kill_event.get('victim_puuid'),
-                        'kill_time': kill_event.get('kill_time_in_round', 0),
-                    })
-
-                    if puuid == player_puuid:
-                        self._track_kill_records(kill_event, player_puuid, extra)
-
-                    victim_puuid = kill_event.get('victim_puuid')
-                    if victim_puuid in players:
-                        round_deaths[victim_puuid] += 1
-                        round_survivors.discard(victim_puuid)
-
-                    for assistant in kill_event.get('assistants', []):
-                        assist_puuid = assistant.get('puuid')
-                        if assist_puuid in players:
-                            round_assists[assist_puuid] += 1
-
-            # Additional assists from damage events (50+ damage to a player who died)
-            for player_round in round_events:
-                puuid = player_round.get('player_puuid')
-                if puuid in players and round_assists[puuid] == 0:
-                    for damage_event in player_round.get('damage_events', []):
-                        receiver_puuid = damage_event.get('receiver_puuid')
-                        damage = damage_event.get('damage', 0)
-                        if (receiver_puuid in round_deaths and
-                                round_deaths[receiver_puuid] > 0 and
-                                damage >= 50):
-                            round_assists[puuid] += 1
-                            break
+            for event in kill_events:
+                if event['victim_puuid'] in players:
+                    round_deaths[event['victim_puuid']] += 1
+                # Official assists count wherever they are recorded, including
+                # on a self-death event (they reconcile with the scoreboard).
+                for assist_puuid in event['assistants']:
+                    if assist_puuid in players:
+                        round_assists[assist_puuid] += 1
+            for event in enemy_kills:
+                round_kills[event['killer_puuid']] += 1
+                if event['killer_puuid'] == player_puuid:
+                    self._track_kill_records(event['event'], player_puuid, extra)
+                    weapon_name = self._extract_weapon_name(event['event'])
+                    if weapon_name:
+                        weapon_kills[weapon_name] = weapon_kills.get(weapon_name, 0) + 1
+            survived = round_deaths[player_puuid] == 0
 
             if side:
                 extra[f'{side}_kills'] += round_kills[player_puuid]
                 extra[f'{side}_deaths'] += round_deaths[player_puuid]
 
-            # Multi-kills - exact kill counts from round data
+            # Multi-kills: enemies killed this round
             kills_in_round = round_kills[player_puuid]
             if kills_in_round >= 5:
                 row['multikills_5k'] += 1
@@ -814,46 +918,29 @@ class ValorantClient(BaseAPIClient):
             elif kills_in_round == 2:
                 row['multikills_2k'] += 1
 
-            # First kill and first death (chronological)
-            if all_kill_events:
-                all_kill_events.sort(key=lambda x: x['kill_time'])
-                first_kill_event = all_kill_events[0]
-                if first_kill_event['killer_puuid'] == player_puuid:
+            # First kill and first death: the round's first enemy kill
+            if enemy_kills:
+                if enemy_kills[0]['killer_puuid'] == player_puuid:
                     row['first_bloods'] += 1
-                if first_kill_event['victim_puuid'] == player_puuid:
+                if enemy_kills[0]['victim_puuid'] == player_puuid:
                     row['first_deaths'] += 1
 
-            if player_puuid in round_survivors:
+            if survived:
                 row['rounds_survived'] += 1
 
             # KAST: Kill, Assist, Survived, or Traded
-            kast_qualified = False
-            if round_kills[player_puuid] > 0:
-                kast_qualified = True
-            elif round_assists[player_puuid] > 0:
-                kast_qualified = True
-            elif player_puuid in round_survivors:
-                kast_qualified = True
-            elif round_deaths[player_puuid] > 0:
-                # Conservative trade detection: a teammate killed our killer
-                # within 3 seconds of our death
-                death_times = [e['kill_time'] for e in all_kill_events
-                               if e['victim_puuid'] == player_puuid]
-                for death_time in death_times:
-                    our_killer = next(
-                        (e['killer_puuid'] for e in all_kill_events
-                         if e['victim_puuid'] == player_puuid and e['kill_time'] == death_time),
-                        None
-                    )
-                    for event in all_kill_events:
-                        killer_team = (players.get(event['killer_puuid'], {}).get('team') or '').lower()
-                        time_diff = event['kill_time'] - death_time
-                        if (killer_team == player_team and
-                                0 < time_diff <= 3000 and
-                                event['victim_puuid'] == our_killer):
-                            kast_qualified = True
-                            break
-                    if kast_qualified:
+            kast_qualified = (kills_in_round > 0 or round_assists[player_puuid] > 0
+                              or survived)
+            if not kast_qualified and player_team:
+                # Trade: a teammate killed our killer shortly after our death
+                for death in kill_events:
+                    if death['victim_puuid'] != player_puuid:
+                        continue
+                    if any(event['victim_puuid'] == death['killer_puuid']
+                           and team_of(event['killer_puuid']) == player_team
+                           and 0 < event['kill_time'] - death['kill_time'] <= self.TRADE_WINDOW_MS
+                           for event in enemy_kills):
+                        kast_qualified = True
                         break
 
             if kast_qualified:
@@ -862,10 +949,12 @@ class ValorantClient(BaseAPIClient):
             # Clutch detection: did we end up the last one standing on our
             # team with enemies still alive? Counted at the moment the
             # situation starts (teammate deaths only come from kill events,
-            # so spike-detonation deaths are approximated).
-            if player_team and all_kill_events:
-                self._detect_clutch(all_kill_events, players, player_puuid,
-                                    player_team, team_won_round, row)
+            # so spike-detonation deaths are approximated), and never after
+            # a defuse has already decided the round.
+            if player_team and kill_events:
+                self._detect_clutch(kill_events, players, player_puuid,
+                                    player_team, team_won_round, row,
+                                    self._real_defuse_time(round_data))
 
             # Spike plants / defuses (including "ninja" defuses with enemies alive)
             self._track_spike_events(round_data, players, player_puuid, player_team, extra)
@@ -877,7 +966,9 @@ class ValorantClient(BaseAPIClient):
                     row['pistol_rounds_won'] += 1
 
             for player_round in round_events:
-                if player_round.get('player_puuid') == player_puuid:
+                owner = player_round.get('player_puuid')
+                is_self = owner == player_puuid
+                if is_self:
                     economy = player_round.get('economy') or {}
                     loadout_value = economy.get('loadout_value', 0) or 0
                     extra['money_spent'] += economy.get('spent', 0) or 0
@@ -889,7 +980,30 @@ class ValorantClient(BaseAPIClient):
                         row['eco_rounds_played'] += 1
                         if team_won_round:
                             row['eco_rounds_won'] += 1
-                    break
+                    if isinstance(player_round.get('was_afk'), bool):
+                        afk_measured = True
+                        afk_rounds += 1 if player_round['was_afk'] else 0
+
+                # Friendly fire: damage between teammates, never self-damage
+                damage_events = player_round.get('damage_events')
+                if not player_team or not isinstance(damage_events, list):
+                    continue
+                damage_measured = True
+                if not is_self and team_of(owner, player_round.get('player_team')) != player_team:
+                    continue
+                for damage_event in damage_events:
+                    receiver = damage_event.get('receiver_puuid')
+                    damage = damage_event.get('damage') or 0
+                    if is_self:
+                        if (receiver != player_puuid and
+                                team_of(receiver, damage_event.get('receiver_team')) == player_team):
+                            friendly_fire_dealt += damage
+                    elif receiver == player_puuid:
+                        friendly_fire_received += damage
+
+        extra['friendly_fire_damage'] = friendly_fire_dealt if damage_measured else None
+        extra['friendly_fire_received'] = friendly_fire_received if damage_measured else None
+        extra['afk_rounds'] = afk_rounds if afk_measured else None
 
     # Rounds per half in modes that swap sides. Other modes get no side stats.
     _HALF_LENGTH = {'competitive': 12, 'unrated': 12, 'premier': 12, 'custom': 12,
@@ -941,7 +1055,7 @@ class ValorantClient(BaseAPIClient):
     def _track_kill_records(kill_event: Dict[str, Any], player_puuid: str,
                             extra: Dict[str, Any]) -> None:
         """Update fastest-kill and longest-distance-kill records from one of
-        the player's own kill events."""
+        the player's own enemy kills (never a self-death)."""
         kill_time = kill_event.get('kill_time_in_round', 0) or 0
         if kill_time > 0 and (extra['fastest_kill_ms'] == 0 or kill_time < extra['fastest_kill_ms']):
             extra['fastest_kill_ms'] = kill_time
@@ -964,12 +1078,19 @@ class ValorantClient(BaseAPIClient):
     @staticmethod
     def _detect_clutch(all_kill_events: List[Dict[str, Any]], players: Dict[str, Dict],
                        player_puuid: str, player_team: str, team_won_round: bool,
-                       row: Dict[str, Any]) -> None:
+                       row: Dict[str, Any], defuse_time: Optional[float] = None) -> None:
         """Record a 1vN clutch attempt (and win) if the player became the last
-        alive on their team during this round."""
+        alive on their team during this round.
+
+        Every death counts toward who is alive, self-deaths included. A
+        defuse decides the round, so deaths after ``defuse_time`` cannot open
+        a clutch (those kills still count in the ordinary kill totals).
+        """
         alive = set(players)
         clutch_size = 0
         for event in sorted(all_kill_events, key=lambda e: e['kill_time']):
+            if defuse_time is not None and event['kill_time'] > defuse_time:
+                break
             alive.discard(event['victim_puuid'])
             if player_puuid not in alive:
                 break
@@ -1036,37 +1157,23 @@ class ValorantClient(BaseAPIClient):
         name = str(name).strip()
         return name or None
 
-    def _collect_weapon_kills(self, match: Dict[str, Any], player_puuid: str, row: Dict[str, Any]) -> None:
-        """Tally the player's kills per weapon across all rounds of a match.
-
-        Note: the Henrik API only tags weapons on kill events, not on damage
-        events, so only per-weapon kill counts can be derived (not per-weapon
-        headshot/bodyshot/legshot accuracy).
-        """
-        weapon_kills = row.setdefault('weapon_kills', {})
-
-        for round_data in match.get('rounds', []):
-            for player_round in round_data.get('player_stats', []):
-                if player_round.get('player_puuid') != player_puuid:
-                    continue
-
-                for kill_event in player_round.get('kill_events', []):
-                    weapon_name = self._extract_weapon_name(kill_event)
-                    if not weapon_name:
-                        continue
-                    weapon_kills[weapon_name] = weapon_kills.get(weapon_name, 0) + 1
-
     def aggregate_match_rows(self, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Fold per-match stat rows (newest first) into the aggregate stats dict
-        consumed by the stats/leaderboard/comparison commands."""
+        consumed by the stats/leaderboard/comparison commands.
+
+        Every rate comes from summed counts, and a rate with no measured
+        denominator is None (rendered as "-"), never 0.
+        """
         if not rows:
             return {}
 
+        clutch_keys = ('1v1', '1v2', '1v3', '1v4', '1v5')
         stats = {
             'total_matches': 0,
             'analysed_matches': 0,
             'wins': 0,
             'losses': 0,
+            'undecided_matches': 0,
             'total_kills': 0,
             'total_deaths': 0,
             'total_assists': 0,
@@ -1077,13 +1184,19 @@ class ValorantClient(BaseAPIClient):
             'total_rounds': 0,
             'total_damage_made': 0,
             'total_damage_received': 0,
+            # Per-round stats only pool matches that have a round count (and,
+            # for ACS, a recorded score) to divide by.
+            'round_score': 0,
+            'scored_rounds': 0,
+            'round_damage_made': 0,
+            'round_damage_received': 0,
             'kast_rounds': 0,
             'maps_played': {},
             'agents_played': {},
             'recent_matches': [],
             'multikills': {'2k': 0, '3k': 0, '4k': 0, '5k': 0},
-            'clutches_attempted': {'1v2': 0, '1v3': 0, '1v4': 0, '1v5': 0},
-            'clutches_won': {'1v2': 0, '1v3': 0, '1v4': 0, '1v5': 0},
+            'clutches_attempted': {key: 0 for key in clutch_keys},
+            'clutches_won': {key: 0 for key in clutch_keys},
             'first_bloods': 0,
             'first_deaths': 0,
             'total_rounds_played': 0,
@@ -1103,13 +1216,14 @@ class ValorantClient(BaseAPIClient):
             'total_shots_fired': 0,
             'total_shots_hit': 0,
             'weapon_kills': {},
-            'plants': 0,
-            'defuses': 0,
-            'ninja_defuses': 0,
-            'money_spent': 0,
-            'friendly_fire_damage': 0,
-            'afk_rounds': 0,
-            'ability_casts': 0,
+            # Summed over the matches that measured them; None when none did.
+            'plants': None,
+            'defuses': None,
+            'ninja_defuses': None,
+            'money_spent': None,
+            'friendly_fire_damage': None,
+            'afk_rounds': None,
+            'ability_casts': None,
             'fastest_kill_ms': 0,
             'longest_kill_distance': 0,
             'most_expensive_death': 0,
@@ -1121,7 +1235,7 @@ class ValorantClient(BaseAPIClient):
             kills = row.get('kills', 0) or 0
             deaths = row.get('deaths', 0) or 0
             assists = row.get('assists', 0) or 0
-            score = row.get('score', 0) or 0
+            score = row.get('score')
             damage_made = row.get('damage_made', 0) or 0
             damage_received = row.get('damage_received', 0) or 0
             rounds_played = row.get('rounds_played', 0) or 0
@@ -1132,13 +1246,21 @@ class ValorantClient(BaseAPIClient):
             stats['total_headshots'] += row.get('headshots', 0) or 0
             stats['total_bodyshots'] += row.get('bodyshots', 0) or 0
             stats['total_legshots'] += row.get('legshots', 0) or 0
-            stats['total_score'] += score
+            stats['total_score'] += score or 0
             stats['total_damage_made'] += damage_made
             stats['total_damage_received'] += damage_received
             stats['total_rounds'] += rounds_played
+            if rounds_played > 0:
+                stats['round_damage_made'] += damage_made
+                stats['round_damage_received'] += damage_received
+                # A legacy row without a score has no ACS; it is left out
+                # rather than estimated from kills and damage.
+                if score is not None:
+                    stats['round_score'] += score
+                    stats['scored_rounds'] += rounds_played
             analysis = row.get('extra') or {}
-            measured = (analysis.get('analysis_version') == ANALYSIS_VERSION
-                        and analysis.get('analysis_valid'))
+            current = analysis.get('analysis_version') == ANALYSIS_VERSION
+            measured = bool(current and analysis.get('analysis_valid'))
             if measured:
                 stats['total_rounds_played'] += rounds_played
                 stats['analysed_matches'] += 1
@@ -1150,12 +1272,16 @@ class ValorantClient(BaseAPIClient):
                 row['clutches_attempted'] = row['clutches_won'] = {}
                 row['weapon_kills'] = {}
 
+            # 1 = win, 0 = loss, anything else (a draw, an unknown team) is
+            # undecided and counts for neither.
             won = row.get('won')
-            match_won = won == 1
-            if won == 1:
+            result = True if won == 1 else False if won == 0 else None
+            if result is True:
                 stats['wins'] += 1
-            elif won == 0:
+            elif result is False:
                 stats['losses'] += 1
+            else:
+                stats['undecided_matches'] += 1
 
             map_name = row.get('map') or 'Unknown'
             agent_name = row.get('agent') or 'Unknown'
@@ -1176,18 +1302,25 @@ class ValorantClient(BaseAPIClient):
             for mk_key in ('2k', '3k', '4k', '5k'):
                 stats['multikills'][mk_key] += row.get(f'multikills_{mk_key}', 0) or 0
 
-            for clutch_key in ('1v2', '1v3', '1v4', '1v5'):
-                stats['clutches_attempted'][clutch_key] += (row.get('clutches_attempted') or {}).get(clutch_key, 0)
-                stats['clutches_won'][clutch_key] += (row.get('clutches_won') or {}).get(clutch_key, 0)
+            for clutch_key in clutch_keys:
+                stats['clutches_attempted'][clutch_key] += (
+                    (row.get('clutches_attempted') or {}).get(clutch_key, 0) or 0)
+                stats['clutches_won'][clutch_key] += (
+                    (row.get('clutches_won') or {}).get(clutch_key, 0) or 0)
 
             for weapon, count in (row.get('weapon_kills') or {}).items():
                 stats['weapon_kills'][weapon] = stats['weapon_kills'].get(weapon, 0) + count
 
-            # Fold the extra statlines (older rows may not have them)
-            extra = row.get('extra') or {}
+            # Fold the extra statlines. The round-derived ones only come from
+            # measured rows; ability casts are a match-level field, so any row
+            # of the current analysis version that knows them counts.
+            extra = analysis if measured else {}
             for extra_key in ('plants', 'defuses', 'ninja_defuses', 'money_spent',
-                              'friendly_fire_damage', 'afk_rounds', 'ability_casts'):
-                stats[extra_key] += extra.get(extra_key) or 0
+                              'friendly_fire_damage', 'afk_rounds'):
+                if extra.get(extra_key) is not None:
+                    stats[extra_key] = (stats[extra_key] or 0) + extra[extra_key]
+            if current and analysis.get('ability_casts') is not None:
+                stats['ability_casts'] = (stats['ability_casts'] or 0) + analysis['ability_casts']
             fastest = extra.get('fastest_kill_ms') or 0
             if fastest and (stats['fastest_kill_ms'] == 0 or fastest < stats['fastest_kill_ms']):
                 stats['fastest_kill_ms'] = fastest
@@ -1196,30 +1329,39 @@ class ValorantClient(BaseAPIClient):
             stats['most_expensive_death'] = max(
                 stats['most_expensive_death'], extra.get('most_expensive_death') or 0)
 
-            # Agent performance tracking
+            # Agent performance tracking ('decided' is the win-rate denominator)
             agent_stats = stats['agent_performance'].setdefault(agent_name, {
-                'matches': 0, 'wins': 0, 'kills': 0, 'deaths': 0, 'assists': 0,
-                'damage': 0, 'score': 0
+                'matches': 0, 'decided': 0, 'wins': 0, 'kills': 0, 'deaths': 0,
+                'assists': 0, 'damage': 0, 'score': 0
             })
             agent_stats['matches'] += 1
-            if match_won:
+            if result is not None:
+                agent_stats['decided'] += 1
+            if result:
                 agent_stats['wins'] += 1
             agent_stats['kills'] += kills
             agent_stats['deaths'] += deaths
             agent_stats['assists'] += assists
             agent_stats['damage'] += damage_made
-            agent_stats['score'] += score
+            agent_stats['score'] += score or 0
 
-            # Map performance tracking
+            # Map performance tracking. 'round_damage' / 'rounds' is the map's
+            # ADR: damage only from the matches that have a round count.
             map_stats = stats['map_performance'].setdefault(map_name, {
-                'matches': 0, 'wins': 0, 'kills': 0, 'deaths': 0, 'damage': 0
+                'matches': 0, 'decided': 0, 'wins': 0, 'kills': 0, 'deaths': 0,
+                'damage': 0, 'rounds': 0, 'round_damage': 0
             })
             map_stats['matches'] += 1
-            if match_won:
+            if result is not None:
+                map_stats['decided'] += 1
+            if result:
                 map_stats['wins'] += 1
             map_stats['kills'] += kills
             map_stats['deaths'] += deaths
             map_stats['damage'] += damage_made
+            if rounds_played > 0:
+                map_stats['rounds'] += rounds_played
+                map_stats['round_damage'] += damage_made
 
             stats['recent_matches'].append({
                 'map': map_name,
@@ -1227,11 +1369,12 @@ class ValorantClient(BaseAPIClient):
                 'kills': kills,
                 'deaths': deaths,
                 'assists': assists,
-                'score': score,
+                'score': score or 0,
                 'damage_made': damage_made,
                 'damage_received': damage_received,
                 'rounds_played': rounds_played,
-                'won': match_won
+                # True = win, False = loss, None = undecided (a draw)
+                'won': result
             })
 
         # Calculate win/loss streaks
@@ -1242,14 +1385,26 @@ class ValorantClient(BaseAPIClient):
 
         return stats
 
+    @staticmethod
+    def _percentage(part: float, whole: float) -> Optional[float]:
+        """``part / whole`` as a percentage, None when nothing was measured."""
+        return (part / whole) * 100 if whole else None
+
     def _finalize_aggregate_stats(self, stats: Dict[str, Any]) -> None:
-        """Compute all derived/percentage stats from accumulated totals."""
+        """Compute all derived/percentage stats from accumulated totals.
+
+        A stat whose denominator was never measured is None, never 0.
+        """
         if stats['total_matches'] <= 0:
             return
 
-        actual_match_rounds = stats['total_rounds']
+        pct = self._percentage
+        round_total = stats['total_rounds']
+        measured_rounds = stats['total_rounds_played']
 
-        stats['win_rate'] = (stats['wins'] / stats['total_matches']) * 100
+        # Win rate over decided games: a draw is neither a win nor a loss.
+        stats['decided_matches'] = stats['wins'] + stats['losses']
+        stats['win_rate'] = pct(stats['wins'], stats['decided_matches'])
         stats['avg_kills'] = stats['total_kills'] / stats['total_matches']
         stats['avg_deaths'] = stats['total_deaths'] / stats['total_matches']
         stats['avg_assists'] = stats['total_assists'] / stats['total_matches']
@@ -1259,50 +1414,30 @@ class ValorantClient(BaseAPIClient):
 
         stats['clutch_success_rate'] = self._calculate_clutch_success_rate(stats)
 
-        # First blood rate: percentage of rounds where player got first blood
-        if stats['total_rounds_played'] > 0:
-            stats['first_blood_rate'] = (stats['first_bloods'] / stats['total_rounds_played']) * 100
-        else:
-            stats['first_blood_rate'] = 0
+        # Round-analysis rates, over the rounds that were analysed
+        stats['first_blood_rate'] = pct(stats['first_bloods'], measured_rounds)
+        stats['survival_rate'] = pct(stats['rounds_survived'], measured_rounds)
+        stats['kast_percentage'] = pct(stats['kast_rounds'], measured_rounds)
+        stats['pistol_win_rate'] = pct(stats['pistol_rounds_won'], stats['pistol_rounds_played'])
+        stats['eco_win_rate'] = pct(stats['eco_rounds_won'], stats['eco_rounds_played'])
+        # Opening duels won: first kills against first kills plus first deaths
+        stats['entry_success_rate'] = pct(stats['first_bloods'],
+                                          stats['first_bloods'] + stats['first_deaths'])
 
-        measured_rounds = stats['total_rounds_played']
-        stats['survival_rate'] = (100 * stats['rounds_survived'] / measured_rounds
-                                  if measured_rounds else 0)
-
-        if stats['pistol_rounds_played'] > 0:
-            stats['pistol_win_rate'] = (stats['pistol_rounds_won'] / stats['pistol_rounds_played']) * 100
-        else:
-            stats['pistol_win_rate'] = 0
-
-        if stats['eco_rounds_played'] > 0:
-            stats['eco_win_rate'] = (stats['eco_rounds_won'] / stats['eco_rounds_played']) * 100
-        else:
-            stats['eco_win_rate'] = 0
-
-        # Accuracy (shots hit / shots fired)
-        if stats['total_shots_fired'] > 0:
-            stats['accuracy'] = (stats['total_shots_hit'] / stats['total_shots_fired']) * 100
-        else:
-            stats['accuracy'] = 0
-
-        stats['performance_ratings'] = self._calculate_performance_ratings(stats)
-        if not measured_rounds:
-            stats['performance_ratings'].pop('survival', None)
+        # Accuracy (shots hit / shots fired). The payload has no shots fired,
+        # so this stays None until a data source measures it.
+        stats['accuracy'] = pct(stats['total_shots_hit'], stats['total_shots_fired'])
 
         # DD (Damage Delta) - per-round difference between damage dealt and received
-        if actual_match_rounds > 0:
-            stats['damage_delta_per_round'] = (stats['total_damage_made'] - stats['total_damage_received']) / actual_match_rounds
-        else:
-            stats['damage_delta_per_round'] = 0
+        stats['damage_delta_per_round'] = (
+            (stats['round_damage_made'] - stats['round_damage_received']) / round_total
+            if round_total else None)
+        stats['adr'] = stats['round_damage_made'] / round_total if round_total else None
 
-        # ACS (Average Combat Score) - simplified Valorant formula
-        if actual_match_rounds > 0:
-            adr = stats['total_damage_made'] / actual_match_rounds
-            kill_contribution = (stats['total_kills'] / actual_match_rounds) * 70
-            assist_contribution = (stats['total_assists'] / actual_match_rounds) * 25
-            stats['acs'] = adr + kill_contribution + assist_contribution
-        else:
-            stats['acs'] = 0
+        # ACS (Average Combat Score): combat score per round, the same
+        # definition as trends.py and the recap
+        stats['acs'] = (stats['round_score'] / stats['scored_rounds']
+                        if stats['scored_rounds'] else None)
 
         if stats['total_deaths'] > 0:
             stats['kd_ratio'] = stats['total_kills'] / stats['total_deaths']
@@ -1315,17 +1450,10 @@ class ValorantClient(BaseAPIClient):
         stats['plus_minus'] = stats['total_kills'] - stats['total_deaths']
 
         total_shots = stats['total_headshots'] + stats['total_bodyshots'] + stats['total_legshots']
-        if total_shots > 0:
-            stats['headshot_percentage'] = (stats['total_headshots'] / total_shots) * 100
-        else:
-            stats['headshot_percentage'] = 0
+        stats['headshot_percentage'] = pct(stats['total_headshots'], total_shots)
 
-        stats['kast_percentage'] = (100 * stats['kast_rounds'] / measured_rounds
-                                    if measured_rounds else 0)
-        if actual_match_rounds > 0:
-            stats['adr'] = stats['total_damage_made'] / actual_match_rounds
-        else:
-            stats['adr'] = 0
+        # Ratings read the derived stats above, so they come last.
+        stats['performance_ratings'] = self._calculate_performance_ratings(stats)
 
     # ------------------------------------------------------------------
     # High-level stats orchestration (incremental fetch + SQLite rows)
@@ -1566,15 +1694,8 @@ class ValorantClient(BaseAPIClient):
             return None
 
         pstats = player.get('stats') or {}
-        teams = match.get('teams') or {}
         team_key = str(player.get('team') or '').lower()
-        team = teams.get(team_key) if team_key in ('red', 'blue') else None
-        won = None
-        if isinstance(team, dict) and team.get('has_won') is not None:
-            other = teams.get('blue' if team_key == 'red' else 'red') or {}
-            # Both sides "not won" is a draw, which is not a loss.
-            if team.get('has_won') or other.get('has_won'):
-                won = 1 if team.get('has_won') else 0
+        won = self._match_result(match.get('teams'), team_key)
 
         rounds = metadata.get('rounds_played') or 0
         return {
@@ -1831,64 +1952,58 @@ class ValorantClient(BaseAPIClient):
         return database_manager.store_player_match_stats_bulk(entries)
 
     def _calculate_streaks(self, stats: Dict[str, Any]):
-        """Calculate win/loss streaks from recent matches"""
+        """Calculate win/loss streaks from recent matches.
+
+        ``recent_matches`` is newest first and stays that way (it is displayed
+        in that order); streaks walk a reversed copy, oldest to newest. An
+        undecided game (a draw) ends a streak without starting one.
+        """
         recent_matches = stats.get('recent_matches', [])
         if not recent_matches:
             return
-        
-        # Sort by most recent first (reverse order since we append chronologically)
-        recent_matches.reverse()
-        
+
         current_streak = 0
-        current_streak_type = None  # 'win' or 'loss'
+        current_streak_type = None  # 'win', 'loss' or None after a draw
         max_win_streak = 0
         max_loss_streak = 0
-        temp_win_streak = 0
-        temp_loss_streak = 0
-        
-        for match in recent_matches:
-            if match['won']:
-                if current_streak_type == 'win':
-                    current_streak += 1
-                else:
-                    current_streak = 1
-                    current_streak_type = 'win'
-                temp_win_streak += 1
-                temp_loss_streak = 0
-                max_win_streak = max(max_win_streak, temp_win_streak)
+
+        for match in reversed(recent_matches):
+            won = match.get('won')
+            if won is None:
+                current_streak = 0
+                current_streak_type = None
+                continue
+            streak_type = 'win' if won else 'loss'
+            if current_streak_type == streak_type:
+                current_streak += 1
             else:
-                if current_streak_type == 'loss':
-                    current_streak += 1
-                else:
-                    current_streak = 1
-                    current_streak_type = 'loss'
-                temp_loss_streak += 1
-                temp_win_streak = 0
-                max_loss_streak = max(max_loss_streak, temp_loss_streak)
-        
-        if current_streak_type == 'win':
-            stats['current_win_streak'] = current_streak
-            stats['current_loss_streak'] = 0
-        else:
-            stats['current_loss_streak'] = current_streak
-            stats['current_win_streak'] = 0
-        
+                current_streak = 1
+                current_streak_type = streak_type
+            if won:
+                max_win_streak = max(max_win_streak, current_streak)
+            else:
+                max_loss_streak = max(max_loss_streak, current_streak)
+
+        stats['current_win_streak'] = current_streak if current_streak_type == 'win' else 0
+        stats['current_loss_streak'] = current_streak if current_streak_type == 'loss' else 0
         stats['max_win_streak'] = max_win_streak
         stats['max_loss_streak'] = max_loss_streak
-    
-    def _calculate_clutch_success_rate(self, stats: Dict[str, Any]) -> float:
-        """Calculate overall clutch success rate"""
+
+    def _calculate_clutch_success_rate(self, stats: Dict[str, Any]) -> Optional[float]:
+        """Overall clutch success rate (1v1 through 1v5); None with no attempts."""
         total_attempted = sum(stats['clutches_attempted'].values())
         total_won = sum(stats['clutches_won'].values())
-        
-        if total_attempted > 0:
-            return (total_won / total_attempted) * 100
-        return 0
-    
+        return self._percentage(total_won, total_attempted)
+
     def _calculate_performance_ratings(self, stats: Dict[str, Any]) -> Dict[str, str]:
-        """Calculate fun performance ratings/badges"""
+        """Calculate fun performance ratings/badges.
+
+        A badge is only awarded from measured inputs: no survival or clutch
+        badge without analysed rounds, and no accuracy verdict without shot
+        data.
+        """
         ratings = {}
-        
+
         # Fragger rating
         avg_kills = stats.get('avg_kills', 0)
         if avg_kills >= 20:
@@ -1899,7 +2014,7 @@ class ValorantClient(BaseAPIClient):
             ratings['fragger'] = '⚡ Solid Fragger'
         else:
             ratings['fragger'] = '🎯 Entry Fragger'
-        
+
         # Support rating
         avg_assists = stats.get('avg_assists', 0)
         if avg_assists >= 8:
@@ -1910,10 +2025,12 @@ class ValorantClient(BaseAPIClient):
             ratings['support'] = '✨ Helper'
         else:
             ratings['support'] = '🔫 Solo Player'
-        
+
         # Survival rating
-        survival_rate = stats.get('survival_rate', 0)
-        if survival_rate >= 80:
+        survival_rate = stats.get('survival_rate')
+        if survival_rate is None:
+            pass
+        elif survival_rate >= 80:
             ratings['survival'] = '🛡️ Untouchable'
         elif survival_rate >= 70:
             ratings['survival'] = '🏃 Escape Artist'
@@ -1921,33 +2038,34 @@ class ValorantClient(BaseAPIClient):
             ratings['survival'] = '💪 Survivor'
         else:
             ratings['survival'] = '💥 Risk Taker'
-        
-        # Accuracy rating
-        accuracy = stats.get('accuracy', 0)
-        headshot_percentage = stats.get('headshot_percentage', 0)
-        if headshot_percentage >= 35:
+
+        # Accuracy rating. Headshot share is measured (head / all hits); the
+        # shot-accuracy tiers need shots fired, which the data does not have,
+        # so without it nobody is called precise or a spray master.
+        accuracy = stats.get('accuracy')
+        headshot_percentage = stats.get('headshot_percentage')
+        if headshot_percentage is not None and headshot_percentage >= 35:
             ratings['accuracy'] = '🎯 Headshot Machine'
-        elif headshot_percentage >= 25:
+        elif headshot_percentage is not None and headshot_percentage >= 25:
             ratings['accuracy'] = '🔥 Sharp Shooter'
-        elif accuracy >= 70:
-            ratings['accuracy'] = '💯 Precise'
-        else:
-            ratings['accuracy'] = '🌀 Spray Master'
-        
+        elif accuracy is not None and headshot_percentage is not None:
+            ratings['accuracy'] = '💯 Precise' if accuracy >= 70 else '🌀 Spray Master'
+
         # Clutch rating
-        clutch_rate = stats.get('clutch_success_rate', 0)
-        total_clutches = sum(stats.get('clutches_won', {}).values())
-        if total_clutches >= 5 and clutch_rate >= 60:
-            ratings['clutch'] = '🏆 Clutch God'
-        elif total_clutches >= 3 and clutch_rate >= 50:
-            ratings['clutch'] = '⭐ Clutch King'
-        elif total_clutches >= 1:
-            ratings['clutch'] = '💎 Clutch Player'
-        else:
-            ratings['clutch'] = '🎲 Learning Clutches'
-        
+        if stats.get('analysed_matches', 0) > 0:
+            clutch_rate = stats.get('clutch_success_rate') or 0
+            total_clutches = sum(stats.get('clutches_won', {}).values())
+            if total_clutches >= 5 and clutch_rate >= 60:
+                ratings['clutch'] = '🏆 Clutch God'
+            elif total_clutches >= 3 and clutch_rate >= 50:
+                ratings['clutch'] = '⭐ Clutch King'
+            elif total_clutches >= 1:
+                ratings['clutch'] = '💎 Clutch Player'
+            else:
+                ratings['clutch'] = '🎲 Learning Clutches'
+
         return ratings
-    
+
     def get_storage_stats(self) -> Dict[str, Any]:
         """Get storage usage statistics"""
         try:

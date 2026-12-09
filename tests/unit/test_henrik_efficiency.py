@@ -530,3 +530,77 @@ class TestClientErrorHandling:
         assert not response.success
         # exactly one attempt - no retries with backoff
         assert session.request.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Pacing against the limit Henrik reports
+# ---------------------------------------------------------------------------
+
+class TestServerReportedLimit:
+    HEADERS = {'x-ratelimit-limit': '90', 'x-ratelimit-remaining': '80',
+               'x-ratelimit-reset': '30'}
+
+    def test_the_cap_follows_the_keys_real_limit_when_asked_to(self, client):
+        client.follow_server_limit = True
+        client.rate_limit.requests_per_minute = 30
+        client._parse_rate_limit_headers(self.HEADERS)
+        assert client.rate_limit.requests_per_minute == 90
+
+    def test_a_configured_cap_is_left_alone(self, client):
+        client.follow_server_limit = False
+        client.rate_limit.requests_per_minute = 30
+        client._parse_rate_limit_headers(self.HEADERS)
+        assert client.rate_limit.requests_per_minute == 30
+
+    @pytest.mark.parametrize('limit', ['soon', '', '0', '-5', 'nan', 'inf'])
+    def test_a_nonsense_limit_is_ignored(self, client, limit):
+        client.follow_server_limit = True
+        client.rate_limit.requests_per_minute = 30
+        client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-limit': limit}))
+        assert client.rate_limit.requests_per_minute == 30
+        assert client._server_requests_remaining == 80
+
+    def test_an_explicit_setting_turns_following_off(self, tmp_path):
+        """HENRIK_REQUESTS_PER_MINUTE in the environment is a decision, not a guess."""
+        import subprocess
+        import sys
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        code = 'import config; print(config.HENRIK_FOLLOW_SERVER_LIMIT, config.HENRIK_REQUESTS_PER_MINUTE)'
+
+        def run(value):
+            # An empty value counts as unset, and stops a local .env from supplying one.
+            env = dict(os.environ, PYTHONPATH=repo, DATA_DIR=str(tmp_path),
+                       HENRIK_REQUESTS_PER_MINUTE=value)
+            return subprocess.run([sys.executable, '-c', code], cwd=tmp_path, env=env,
+                                  capture_output=True, text=True, check=True).stdout.split()
+        assert run('') == ['True', '30']
+        assert run('45') == ['False', '45']
+
+    @pytest.mark.asyncio
+    async def test_a_reserve_is_left_for_whoever_shares_the_key(self, client):
+        client.rate_reserve = 25
+        client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '25'}))
+        with patch('api_clients.asyncio.sleep', AsyncMock()) as sleep:
+            await client._check_rate_limit()
+        sleep.assert_awaited_once()
+        assert 28 < sleep.await_args.args[0] <= 30
+        assert client._server_requests_remaining is None    # the window was waited out
+
+    @pytest.mark.asyncio
+    async def test_no_wait_while_above_the_reserve(self, client):
+        client.rate_reserve = 25
+        client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '26'}))
+        with patch('api_clients.asyncio.sleep', AsyncMock()) as sleep:
+            await client._check_rate_limit()
+        sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_reserve_only_an_empty_window_waits(self, client):
+        assert client.rate_reserve == 0
+        client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '1'}))
+        with patch('api_clients.asyncio.sleep', AsyncMock()) as sleep:
+            await client._check_rate_limit()
+            sleep.assert_not_awaited()
+            client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '0'}))
+            await client._check_rate_limit()
+            sleep.assert_awaited_once()
