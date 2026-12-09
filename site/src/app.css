@@ -1,0 +1,137 @@
+@import '@fontsource-variable/archivo/wdth.css';
+
+/* Tokens. Dark is the default (the squad lives in Discord); light follows the
+   OS or the toggle. Chart colours are the validated dataviz palette, stepped
+   per surface: see src/lib/charts/palette.ts for the series order. */
+:root {
+  color-scheme: dark;
+  --page: #0f1318;
+  --surface: #171c24;
+  --surface-2: #1e2530;
+  --ink: #eef0f3;
+  --ink-2: #a3abb8;
+  --ink-3: #7a8494;
+  --rule: #2a3340;
+  --rule-strong: #445063;
+  --focus: #8ab8f5;
+
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --measure: #338ced;
+  --measure-wash: rgba(51, 140, 237, 0.14);
+  --context: #5b6676;
+  --neg: #eb6263;
+  --trend: #e76624;
+  --good-ink: #53c556;
+  --bad-ink: #f08a8a;
+
+  --font: 'Archivo Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --step--1: 0.8125rem;
+  --step-0: 0.9375rem;
+  --step-1: 1.125rem;
+  --step-2: 1.5rem;
+  --step-3: 2.125rem;
+  --step-4: 3rem;
+  --radius: 6px;
+  --gap: 1rem;
+  --measure-width: 72rem;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:where(:not([data-theme='dark'])) {
+    color-scheme: light;
+    --page: #f1f3f6;
+    --surface: #ffffff;
+    --surface-2: #f4f6f9;
+    --ink: #151a21;
+    --ink-2: #566070;
+    --ink-3: #6f7989;
+    --rule: #e1e5eb;
+    --rule-strong: #b9c1cd;
+    --focus: #1b64be;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+    --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+    --measure: #257de0;
+    --measure-wash: rgba(37, 125, 224, 0.1);
+    --context: #a9b2bf;
+    --neg: #ec4647;
+    --trend: #f47230;
+    --good-ink: #006c10;
+    --bad-ink: #b3261e;
+  }
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --page: #f1f3f6;
+  --surface: #ffffff;
+  --surface-2: #f4f6f9;
+  --ink: #151a21;
+  --ink-2: #566070;
+  --ink-3: #6f7989;
+  --rule: #e1e5eb;
+  --rule-strong: #b9c1cd;
+  --focus: #1b64be;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --measure: #257de0;
+  --measure-wash: rgba(37, 125, 224, 0.1);
+  --context: #a9b2bf;
+  --neg: #ec4647;
+  --trend: #f47230;
+  --good-ink: #006c10;
+  --bad-ink: #b3261e;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--step-0);
+  line-height: 1.5;
+  font-variation-settings: 'wdth' 100;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, p { margin: 0; }
+
+/* Headings use the narrow end of the family, like a scoreboard header. */
+h1, h2, .display {
+  font-variation-settings: 'wdth' 78;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.005em;
+}
+h1 { font-size: var(--step-3); }
+h2 { font-size: var(--step-2); }
+h3 { font-size: var(--step-1); font-weight: 650; line-height: 1.25; }
+
+a { color: inherit; text-decoration-color: var(--rule-strong); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: currentColor; }
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+
+.muted { color: var(--ink-2); }
+.small { font-size: var(--step--1); }
+.num { font-variant-numeric: tabular-nums; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
+.stack > * + * { margin-top: var(--gap); }
+
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

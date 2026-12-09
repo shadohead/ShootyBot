@@ -20,6 +20,7 @@ The bot follows a clean, modular architecture:
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
+- **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
 
@@ -458,9 +459,14 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   If a payload has been evicted, re-analysis uses the normal bounded detail-fetch queue and shared Henrik rate limiter.
   The `extra` JSON column already carries: spike plants/defuses (incl. ninja defuses),
   money spent / loadout values / most expensive death, friendly fire & AFK rounds
-  (from the `behavior` block), total ability casts (None = data missing), fastest kill
+  (summed from teammate `damage_events` and per-round `was_afk`; the match-level `behavior`
+  block is fractional and is not used), total ability casts (None = data missing), fastest kill
   (ms) and longest kill distance (game units, ~100/meter). Clutch attempts/wins
-  (`1v1`-`1v5`) are detected per round and fill the `clutches_*` columns.
+  (`1v1`-`1v5`) are detected per round, closing at a real defuse, and fill the `clutches_*` columns.
+- **Kills come from `ValorantClient._normalize_kill_events`, never a round's own `kills` field.**
+  Henrik counts self-deaths (fall damage, own utility, the spike) as kills there.
+  Every kill-based metric (first bloods, multikills, aces, fastest kill, side kills, the recap) reads `enemy_kill` events.
+- **A draw is `won = None`, not a loss** (`ValorantClient._match_result`); win rates count decided games only.
 - **Rank-up detection** (`_check_rank_ups` in `match_tracker.py`): only trust the
   mmr-history row whose `match_id` is this match, and compare its `tier` with the
   previous row's. Never fall back to `v2 mmr` `current_data` or the latest row -
@@ -531,13 +537,16 @@ Rules that are easy to break:
 - **Round analysis is versioned and must be measured.**
   `player_match_stats.extra` stores `analysis_version`, `analysis_valid`, `observed_rounds` and `sides_analysed`.
   Version 2 corrects survival and mode-specific pistols and removes the round-data-missing estimates.
+  Version 3 stops counting self-deaths as kills, reads official assists from `assistant_puuid`, drops the 50+ damage assist fallback, closes clutches at a defuse, measures friendly fire and AFK from rounds, stores draws as undecided, and marks a row invalid unless the player appears in every round.
+  Bumping it re-analyses every stored row, so the site's TypeScript constant and parity fixtures move with it (see "Stats Site").
   Missing or incomplete round payloads have unavailable counters stored as NULL; old versions and invalid rows have `has_rich=0` and cannot contribute to trends, insights or stack metrics.
   The bounded rich backfill processes stale rows from the raw cache when available, otherwise through the usual detail endpoint.
   Unavailable payloads are skipped for the rest of the process lifetime so they cannot monopolize every batch.
   Survival counts every observed surviving round independently of kill, assist or trade qualification for KAST.
   Pistol indexes are 0 and 12 for standard half-length modes and 0 and 4 for Swiftplay; other modes have no pistol measurement.
   `aggregate_match_rows` excludes stale or invalid rich counters and uses measured rounds for KAST, first-blood and survival rates, exposing `analysed_matches` alongside scoreboard totals.
-  Legacy aggregate numeric fields remain zero when no measured rounds exist, but no survival rating is assigned; trend and insight values remain unavailable.
+  Aggregate fields that need measured rounds are None when none exist, and the commands render them as `-`; trend and insight values remain unavailable.
+  Aggregate ACS is summed score over summed rounds, never an average of per-game ACS.
   Recap advanced highlights skip unavailable analysis, and `match_stats_display` renders unavailable KAST/FK/FD/MK as `-` without suppressing scoreboard stats.
 - **All view state lives in the components' custom ids** (`shooty:trend:<control>:<player>:<stat>:<modes>:<granularity>:<range>`) and every control is a `DynamicItem` registered in `bot.py`.
   There is no in-memory view state and no timeout, so old messages keep working after restarts.
@@ -702,9 +711,48 @@ Rules that are easy to break:
 - Use association wording and "possible lurk", never tactical intent, continuous paths or a recommendation to lurk more.
 - Real full-match/manual-label validation and actual Pi latency/peak-memory measurement remain necessary before claiming classifier accuracy.
 
+### Stats Site (`site/`, `site_export.py`)
+
+A static Svelte site on GitHub Pages that carries every stat the bot shows, for a fixed roster of Riot accounts.
+It exists because the cards are a cramped interface, not because the bot was short of Henrik requests.
+
+**Pipeline**
+
+- `.github/workflows/site.yml` runs on a schedule (every 3 hours), on demand, and on pushes to main that touch the site, the exporter or the maths.
+  It never runs on the Pi.
+- Each run restores the saved database, runs `site_export.py`, saves the database again, builds the site and deploys it.
+- `site_export.py` syncs every roster account into the same SQLite tables the bot uses (`sync_light_matches`, `get_mmr`), then analyses full matches newest first until its time budget (`--minutes`) runs out.
+  Progress is saved per match, so the next run carries on; `meta.json` reports how many are still pending.
+- It writes `meta.json`, `players/<member>.json` (columnar, oldest first) and `formations.json` under `site/static/data/`, which is gitignored and must never be committed.
+- The roster is `site/roster.json` if committed, otherwise the `SHOOTY_ROSTER` repository variable.
+  It is a JSON list of `"name#tag"` strings or `{"name": ..., "accounts": [...]}` objects, at most 40 members.
+- State between runs is one gzip SQLite file, the `state.db.gz` asset of the `site-data` release.
+  Raw Henrik payloads are dropped from it; everything else, including practice coverage, is kept.
+  A damaged state file fails the run on purpose instead of rebuilding a site with most of its history missing; delete the release asset to start over from Henrik's stored history.
+- A match that cannot be fetched is retried after `RETRY_DAYS` and abandoned after `MAX_ATTEMPTS` (`site_fetch_failures` table).
+
+**Rules that are easy to break**
+
+- **PUUIDs never leave the database.**
+  Exported rows carry account keys (`<member id>.<index>`), and a possible lurk by someone off the roster becomes `"other"`.
+  The saved state file does hold PUUIDs and is a public release asset on a public repository.
+- **The exporter shares the bot's Henrik key.**
+  It follows the server-reported limit and stops `RATE_RESERVE` requests short of it, so the bot always has room.
+- **The maths runs in the browser and is a port, not a rewrite.**
+  `site/src/lib/stats/` mirrors `trends.py`, `insights.py`, `stack_insights.py` and `position_insights.py` function for function.
+  After changing any of those, run `python3 site/parity/generate.py`, then fix the TypeScript until `pnpm exec vitest run` passes in `site/`.
+  `tests/unit/test_site_parity.py` fails when the Python changed without the golden files, and `parity.test.ts` fails when the TypeScript disagrees with them.
+- **"Now" on the site is `meta.generated_at`, never the visitor's clock**, and day and week buckets use `meta.timezone`, so everyone sees the same numbers.
+- **Wording follows the cards**: association only ("tends to", "possible lurk"), sample sizes always shown, nothing concluded below the `MIN_*` thresholds, a dash where a stat was not measured.
+  The site speaks in the third person with the player's name.
+- **View state lives in the URL query string**, so every chart is linkable.
+- SvelteKit 3 specifics: there is no `svelte.config.js` (configuration is in `vite.config.ts`), `#lib/...` imports need their file extension (`'#lib/data.js'`), and `resolve()` takes route ids without a trailing slash.
+- `BarList.svelte` is a real table laid out as a CSS grid with explicit ARIA roles; keep both, since long labels must wrap and the table must stay a table to assistive technology.
+
 ### Configuration:
-- `HENRIK_API_KEY` (required by Henrik), `HENRIK_REQUESTS_PER_MINUTE` (Basic=30, Advanced=90),
-  `VALORANT_REGION` (default `na`).
+- `HENRIK_API_KEY` (required by Henrik), `VALORANT_REGION` (default `na`).
+- `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
+- `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync).
 
 ## Advanced Valorant Statistics & API Analysis
@@ -725,7 +773,7 @@ Rules that are easy to break:
 ```python
 # KAST requires sophisticated detection beyond basic K/A/S
 # - Kill: Any kill in round
-# - Assist: Official assists + damage-based assists (50+ damage to killed enemies)
+# - Assist: Official assists only (kill_events[].assistants[].assistant_puuid)
 # - Survive: Player alive at round end
 # - Trade: Conservative detection (teammate kills your killer within 3 seconds)
 ```
