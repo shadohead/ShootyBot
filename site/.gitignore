@@ -1,0 +1,5 @@
+node_modules/
+.svelte-kit/
+build/
+# Exported by site_export.py at deploy time, never committed.
+static/data/

@@ -69,6 +69,12 @@ class BaseAPIClient(ABC):
         # Server-reported rate limit state (from response headers)
         self._server_requests_remaining: Optional[int] = None
         self._server_limit_resets_at: Optional[datetime] = None
+        # When set, the per-minute cap follows the limit the server reports
+        # for this key instead of staying at the configured guess.
+        self.follow_server_limit = False
+        # Requests left untouched in the server's window, so another client
+        # sharing the key (the bot, while the site export runs) always has room.
+        self.rate_reserve = 0
         
     async def __aenter__(self):
         """Async context manager entry."""
@@ -166,11 +172,13 @@ class BaseAPIClient(ABC):
         # Honor the server-reported window first: if the API told us we have no
         # requests left, wait until its reset time instead of guessing locally.
         if (self._server_requests_remaining is not None
-                and self._server_requests_remaining <= 0
+                and self._server_requests_remaining <= self.rate_reserve
                 and self._server_limit_resets_at is not None):
             wait_time = (self._server_limit_resets_at - now).total_seconds()
             if 0 < wait_time <= 120:
-                self.logger.warning(f"Server rate limit exhausted, waiting {wait_time:.1f}s for reset")
+                self.logger.warning(
+                    f"Server rate limit window down to {self._server_requests_remaining} "
+                    f"requests, waiting {wait_time:.1f}s for reset")
                 await asyncio.sleep(wait_time)
                 now = datetime.utcnow()
             self._server_requests_remaining = None
@@ -319,6 +327,14 @@ class BaseAPIClient(ABC):
         """Parse standard x-ratelimit-* headers and track the server-side window."""
         remaining = self._header_lookup(headers, 'x-ratelimit-remaining')
         reset = self._header_lookup(headers, 'x-ratelimit-reset')
+        limit = self._header_lookup(headers, 'x-ratelimit-limit')
+        if self.follow_server_limit and limit is not None:
+            try:
+                reported = int(float(limit))
+            except (TypeError, ValueError, OverflowError):
+                reported = 0
+            if reported > 0:    # anything else is not a limit to pace against
+                self.rate_limit.requests_per_minute = reported
         if remaining is None:
             return None
         try:
