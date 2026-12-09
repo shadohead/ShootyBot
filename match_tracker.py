@@ -3,7 +3,7 @@ import logging
 import discord
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Any
-from valorant_client import valorant_client, get_player_rank, rank_emoji
+from valorant_client import valorant_client, ValorantClient, get_player_rank, rank_emoji
 import random
 from utils import log_error, format_time_ago, parse_henrik_timestamp
 from context_manager import context_manager
@@ -1183,12 +1183,13 @@ class MatchTracker:
                 'agent': player_data.get('character', 'Unknown')
             })
 
+        # Multikills count enemies killed in a round, from the same normalized
+        # kill list the stored rows use: a self-death (fall, own utility, the
+        # spike) is a kill event in the payload but not a kill.
         mk_counts = {puuid: {'2k': 0, '3k': 0, '4k': 0, '5k': 0} for puuid in puuid_to_member}
-        for round_data in match_data.get('rounds', []):
-            for ps in round_data.get('player_stats', []):
-                puuid = ps.get('player_puuid')
+        for round_kills in ValorantClient.enemy_kills_by_round(match_data):
+            for puuid, kills_in_round in round_kills.items():
                 if puuid in mk_counts:
-                    kills_in_round = len(ps.get('kill_events', []))
                     if kills_in_round >= 5:
                         mk_counts[puuid]['5k'] += 1
                     elif kills_in_round >= 4:

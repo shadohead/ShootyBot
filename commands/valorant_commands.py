@@ -1,5 +1,4 @@
 import asyncio
-import logging
 from typing import List, Optional
 import discord
 from discord import app_commands
@@ -7,10 +6,69 @@ from discord.ext import commands
 from base_commands import BaseCommandCog
 from valorant_client import valorant_client
 from data_manager import data_manager
-from datetime import datetime, timezone
+from datetime import datetime
 from match_tracker import get_match_tracker
 from match_stats_display import recap_view_from_embed
 from config import VALORANT_WEAPON_LIST
+
+
+# Shown wherever a stat was never measured. A missing value is not a zero.
+UNAVAILABLE = "-"
+
+
+def format_stat(value: Optional[float], spec: str = ".1f", suffix: str = "") -> str:
+    """Format an aggregate stat, or "-" when it is unavailable (None)."""
+    if value is None:
+        return UNAVAILABLE
+    return f"{value:{spec}}{suffix}"
+
+
+def has_round_analysis(stats: dict) -> bool:
+    """Whether the aggregate holds any round-analysed match. Without one the
+    round-derived counts (first kills, multikills, clutches) are unmeasured,
+    not zero."""
+    return stats.get('analysed_matches', 1) > 0
+
+
+def multikill_rounds(stats: dict, minimum_kills: int = 3) -> Optional[int]:
+    """Rounds with at least ``minimum_kills`` kills (2 to 5); None when no
+    match was round-analysed."""
+    if not has_round_analysis(stats):
+        return None
+    multikills = stats.get('multikills') or {}
+    return sum(multikills.get(f'{kills}k', 0) or 0 for kills in range(minimum_kills, 6))
+
+
+def result_marker(won: Optional[bool]) -> str:
+    """W / L for a decided game, D for an undecided one (a draw)."""
+    if won is None:
+        return 'D'
+    return 'W' if won else 'L'
+
+
+def win_rate_label(win_rate: Optional[float]) -> str:
+    """"60%WR", or "no decided games" when every game was a draw."""
+    return "no decided games" if win_rate is None else f"{win_rate:.0f}%WR"
+
+
+def badge_lines(ratings: dict, keys: tuple) -> List[str]:
+    """The awarded badges among ``keys``; an unmeasured badge is left out."""
+    return [ratings[key] for key in keys if ratings.get(key)]
+
+
+# Leaderboard stat types: key -> (title, value getter, formatter). A getter
+# returns None when the member has no measured value, which keeps them off
+# that board instead of ranking them at zero.
+LEADERBOARD_STATS = {
+    'kda': ("KDA Ratio", lambda s: s.get('kda_ratio'), lambda x: f"{x:.2f}"),
+    'kd': ("K/D Ratio", lambda s: s.get('kd_ratio'), lambda x: f"{x:.2f}"),
+    'winrate': ("Win Rate", lambda s: s.get('win_rate'), lambda x: f"{x:.1f}%"),
+    'headshot': ("Headshot %", lambda s: s.get('headshot_percentage'), lambda x: f"{x:.1f}%"),
+    'acs': ("Average Combat Score", lambda s: s.get('acs'), lambda x: f"{x:.0f}"),
+    'clutch': ("Clutch Success Rate", lambda s: s.get('clutch_success_rate'), lambda x: f"{x:.1f}%"),
+    'multikill': ("Multi-Kill Rounds (2+ kills)", lambda s: multikill_rounds(s, 2),
+                  lambda x: f"{x:.1f}".rstrip('0').rstrip('.')),
+}
 
 
 async def weapon_autocomplete(
@@ -460,7 +518,8 @@ class ValorantCommands(BaseCommandCog):
             
             # Get performance ratings first
             performance_ratings = stats.get('performance_ratings', {})
-            
+            analysed = has_round_analysis(stats)
+
             # Create tracker.gg URL for this account
             tracker_url = f"https://tracker.gg/valorant/profile/riot/{selected_account['username']}%23{selected_account['tag']}/overview"
             
@@ -473,35 +532,35 @@ class ValorantCommands(BaseCommandCog):
                 fields=[
                     {
                         "name": "📊 Core Performance",
-                        "value": f"**ACS:** {stats.get('acs', 0):.0f} *(combat score)*\n"
-                                f"**KD Ratio:** {stats.get('kd_ratio', 0):.2f}\n"
-                                f"**KDA Ratio:** {stats.get('kda_ratio', 0):.2f}\n"
-                                f"**KAST:** {stats.get('kast_percentage', 0):.1f}% *(impact %)*",
+                        "value": f"**ACS:** {format_stat(stats.get('acs'), '.0f')} *(combat score)*\n"
+                                f"**KD Ratio:** {format_stat(stats.get('kd_ratio'), '.2f')}\n"
+                                f"**KDA Ratio:** {format_stat(stats.get('kda_ratio'), '.2f')}\n"
+                                f"**KAST:** {format_stat(stats.get('kast_percentage'), '.1f', '%')} *(impact %)*",
                         "inline": True
                     },
                     {
                         "name": "🏆 Performance Badges",
-                        "value": "\n".join([
-                            performance_ratings.get('fragger', ''),
-                            performance_ratings.get('support', ''),
-                            performance_ratings.get('accuracy', '')
-                        ]) + "\n\n*Badges based on your combat stats*" if performance_ratings else "No badges yet",
+                        "value": "\n".join(
+                            badge_lines(performance_ratings, ('fragger', 'support', 'accuracy'))
+                        ) + "\n\n*Badges based on your combat stats*" if performance_ratings else "No badges yet",
                         "inline": True
                     } if performance_ratings else None,
                     {
                         "name": "💥 Damage",
-                        "value": f"**ADR:** {stats.get('adr', 0):.0f} *(per round)*\n"
-                                f"**DD (Δ):** {stats.get('damage_delta_per_round', 0):+.0f} *(dealt-taken)*\n"
-                                f"**Damage/Game:** {stats.get('avg_damage_made', 0):.0f}\n"
-                                f"**Headshot %:** {stats.get('headshot_percentage', 0):.1f}%",
+                        "value": f"**ADR:** {format_stat(stats.get('adr'), '.0f')} *(per round)*\n"
+                                f"**DD (Δ):** {format_stat(stats.get('damage_delta_per_round'), '+.0f')} *(dealt-taken per round)*\n"
+                                f"**Damage/Game:** {format_stat(stats.get('avg_damage_made'), '.0f')}\n"
+                                f"**Headshot %:** {format_stat(stats.get('headshot_percentage'), '.1f', '%')}",
                         "inline": True
                     },
                     {
                         "name": "🏆 Match Results",
-                        "value": f"**Win Rate:** {stats.get('win_rate', 0):.1f}%\n"
+                        "value": f"**Win Rate:** {format_stat(stats.get('win_rate'), '.1f', '%')}\n"
                                 f"**Wins:** {stats.get('wins', 0)}\n"
                                 f"**Losses:** {stats.get('losses', 0)}\n"
-                                f"**Total Matches:** {stats.get('total_matches', 0)}",
+                                + (f"**Draws:** {stats['undecided_matches']}\n"
+                                   if stats.get('undecided_matches') else "")
+                                + f"**Total Matches:** {stats.get('total_matches', 0)}",
                         "inline": True
                     },
                     {
@@ -524,10 +583,10 @@ class ValorantCommands(BaseCommandCog):
                     },
                     {
                         "name": "🔥 Advanced Stats",
-                        "value": f"**First Kills:** {stats.get('first_bloods', 0)}\n"
-                                f"**First Deaths:** {stats.get('first_deaths', 0)}\n" 
-                                f"**Multi-Kills:** {sum(stats.get('multikills', {}).values())} *(3+ kill rounds)*\n"
-                                f"**FB Rate:** {stats.get('first_blood_rate', 0):.1f}%",
+                        "value": f"**First Kills:** {stats.get('first_bloods', 0) if analysed else UNAVAILABLE}\n"
+                                f"**First Deaths:** {stats.get('first_deaths', 0) if analysed else UNAVAILABLE}\n"
+                                f"**Multi-Kills:** {format_stat(multikill_rounds(stats), 'd')} *(3+ kill rounds)*\n"
+                                f"**FB Rate:** {format_stat(stats.get('first_blood_rate'), '.1f', '%')}",
                         "inline": True
                     },
                     {
@@ -535,19 +594,20 @@ class ValorantCommands(BaseCommandCog):
                         "value": "\n".join([
                             f"🔥 **Win Streak:** {stats.get('current_win_streak', 0)}" if stats.get('current_win_streak', 0) > 0 else f"💔 **Loss Streak:** {stats.get('current_loss_streak', 0)}" if stats.get('current_loss_streak', 0) > 0 else "⚖️ **Balanced**",
                             f"**Best Streak:** {stats.get('max_win_streak', 0)}W",
-                            f"**First Blood Rate:** {stats.get('first_blood_rate', 0):.1f}%",
-                            f"**Clutch Success:** {stats.get('clutch_success_rate', 0):.1f}%"
+                            f"**First Blood Rate:** {format_stat(stats.get('first_blood_rate'), '.1f', '%')}",
+                            f"**Clutch Success:** {format_stat(stats.get('clutch_success_rate'), '.1f', '%')}"
                         ]),
                         "inline": True
                     },
                     {
                         "name": "📋 Recent Matches",
-                        "value": "\n".join([f"{'W' if match['won'] else 'L'} {match['kills']}/{match['deaths']}/{match['assists']} | {match['damage_made'] / max(match['rounds_played'], 1):.0f} ADR ({match['agent']})" for match in stats.get('recent_matches', [])[:5]]) or "No recent match data",
+                        "value": "\n".join([f"{result_marker(match['won'])} {match['kills']}/{match['deaths']}/{match['assists']} | {format_stat(match['damage_made'] / match['rounds_played'] if match['rounds_played'] else None, '.0f')} ADR ({match['agent']})" for match in stats.get('recent_matches', [])[:5]]) or "No recent match data",
                         "inline": False
                     } if stats.get('recent_matches') else None,
                     {
                         "name": "🎭 Player Style",
-                        "value": f"{performance_ratings.get('survival', '')}\n{performance_ratings.get('clutch', '')}\n\n*Your playstyle based on survival & clutch stats*",
+                        "value": "\n".join(badge_lines(performance_ratings, ('survival', 'clutch')))
+                                + "\n\n*Your playstyle based on survival & clutch stats*",
                         "inline": False
                     } if performance_ratings and (performance_ratings.get('survival') or performance_ratings.get('clutch')) else None
                 ],
@@ -688,17 +748,18 @@ class ValorantCommands(BaseCommandCog):
 
             a, b = results[0], results[1]
 
-            # Comparison rows: (label, value getter, formatter)  — higher is better for all
+            # Comparison rows: (label, value getter, formatter), higher is better
+            # for all. A getter returns None for a stat that was never measured.
             rows = [
-                ("ACS", lambda s: s.get('acs', 0), lambda v: f"{v:.0f}"),
-                ("K/D", lambda s: s.get('kd_ratio', 0), lambda v: f"{v:.2f}"),
-                ("KDA", lambda s: s.get('kda_ratio', 0), lambda v: f"{v:.2f}"),
-                ("KAST", lambda s: s.get('kast_percentage', 0), lambda v: f"{v:.0f}%"),
-                ("ADR", lambda s: s.get('adr', 0), lambda v: f"{v:.0f}"),
-                ("HS%", lambda s: s.get('headshot_percentage', 0), lambda v: f"{v:.1f}%"),
-                ("Win%", lambda s: s.get('win_rate', 0), lambda v: f"{v:.0f}%"),
-                ("FB%", lambda s: s.get('first_blood_rate', 0), lambda v: f"{v:.1f}%"),
-                ("Clutch%", lambda s: s.get('clutch_success_rate', 0), lambda v: f"{v:.0f}%"),
+                ("ACS", lambda s: s.get('acs'), lambda v: f"{v:.0f}"),
+                ("K/D", lambda s: s.get('kd_ratio'), lambda v: f"{v:.2f}"),
+                ("KDA", lambda s: s.get('kda_ratio'), lambda v: f"{v:.2f}"),
+                ("KAST", lambda s: s.get('kast_percentage'), lambda v: f"{v:.0f}%"),
+                ("ADR", lambda s: s.get('adr'), lambda v: f"{v:.0f}"),
+                ("HS%", lambda s: s.get('headshot_percentage'), lambda v: f"{v:.1f}%"),
+                ("Win%", lambda s: s.get('win_rate'), lambda v: f"{v:.0f}%"),
+                ("FB%", lambda s: s.get('first_blood_rate'), lambda v: f"{v:.1f}%"),
+                ("Clutch%", lambda s: s.get('clutch_success_rate'), lambda v: f"{v:.0f}%"),
             ]
 
             name_a = a['member'].display_name[:9]
@@ -710,8 +771,12 @@ class ValorantCommands(BaseCommandCog):
             for label, getter, fmt in rows:
                 va = getter(a['stats'])
                 vb = getter(b['stats'])
-                sa, sb = fmt(va), fmt(vb)
-                if va > vb:
+                sa = UNAVAILABLE if va is None else fmt(va)
+                sb = UNAVAILABLE if vb is None else fmt(vb)
+                # A category is only awarded when both sides were measured
+                if va is None or vb is None:
+                    pass
+                elif va > vb:
                     sa += " ★"
                     a_wins += 1
                 elif vb > va:
@@ -807,7 +872,7 @@ class ValorantCommands(BaseCommandCog):
         """Show server leaderboard for various Valorant stats"""
         await self.defer_if_slash(ctx)
         
-        valid_stats = ["kda", "kd", "winrate", "headshot", "acs", "clutch", "multikill"]
+        valid_stats = list(LEADERBOARD_STATS)
         if stat_type.lower() not in valid_stats:
             await self.send_error_embed(
                 ctx,
@@ -833,70 +898,39 @@ class ValorantCommands(BaseCommandCog):
                 )
                 return
             
-            # Sort by requested stat
+            # Rank by the requested stat. Members without a measured value for
+            # it are left off the board rather than ranked at zero.
             stat_key = stat_type.lower()
-            if stat_key == "kda":
-                sorted_stats = sorted(member_stats, key=lambda x: x['stats'].get('kda_ratio', 0), reverse=True)
-                title_stat = "KDA Ratio"
-                format_func = lambda x: f"{x:.2f}"
-            elif stat_key == "kd":
-                sorted_stats = sorted(member_stats, key=lambda x: x['stats'].get('kd_ratio', 0), reverse=True)
-                title_stat = "K/D Ratio"
-                format_func = lambda x: f"{x:.2f}"
-            elif stat_key == "winrate":
-                sorted_stats = sorted(member_stats, key=lambda x: x['stats'].get('win_rate', 0), reverse=True)
-                title_stat = "Win Rate"
-                format_func = lambda x: f"{x:.1f}%"
-            elif stat_key == "headshot":
-                sorted_stats = sorted(member_stats, key=lambda x: x['stats'].get('headshot_percentage', 0), reverse=True)
-                title_stat = "Headshot %"
-                format_func = lambda x: f"{x:.1f}%"
-            elif stat_key == "acs":
-                sorted_stats = sorted(member_stats, key=lambda x: x['stats'].get('acs', 0), reverse=True)
-                title_stat = "Average Combat Score"
-                format_func = lambda x: f"{x:.0f}"
-            elif stat_key == "clutch":
-                sorted_stats = sorted(member_stats, key=lambda x: x['stats'].get('clutch_success_rate', 0), reverse=True)
-                title_stat = "Clutch Success Rate"
-                format_func = lambda x: f"{x:.1f}%"
-            elif stat_key == "multikill":
-                sorted_stats = sorted(member_stats, key=lambda x: sum(x['stats'].get('multikills', {}).values()), reverse=True)
-                title_stat = "Total Multi-Kills"
-                format_func = lambda x: f"{int(x)}"
-            
+            title_stat, stat_value, format_func = LEADERBOARD_STATS[stat_key]
+            ranked = [(player_data, stat_value(player_data['stats'])) for player_data in member_stats]
+            ranked = [(player_data, value) for player_data, value in ranked if value is not None]
+            ranked.sort(key=lambda entry: entry[1], reverse=True)
+
+            if not ranked:
+                await self.send_embed(
+                    ctx,
+                    f"🏆 Server Leaderboard: {title_stat}",
+                    "No player has this stat measured in their recent matches yet",
+                    color=0x808080
+                )
+                return
+
             # Create leaderboard embed
             embed = discord.Embed(
                 title=f"🏆 Server Leaderboard: {title_stat}",
-                description=f"Top {min(10, len(sorted_stats))} players based on recent matches",
+                description=f"Top {min(10, len(ranked))} players based on recent matches",
                 color=0xff4655
             )
-            
+
             # Add top players
             leaderboard_text = []
-            for i, player_data in enumerate(sorted_stats[:10]):
+            for i, (player_data, value) in enumerate(ranked[:10]):
                 member = player_data['member']
                 stats = player_data['stats']
-                account = player_data['account']
-                
-                # Get the stat value
-                if stat_key == "kda":
-                    value = stats.get('kda_ratio', 0)
-                elif stat_key == "kd":
-                    value = stats.get('kd_ratio', 0)
-                elif stat_key == "winrate":
-                    value = stats.get('win_rate', 0)
-                elif stat_key == "headshot":
-                    value = stats.get('headshot_percentage', 0)
-                elif stat_key == "acs":
-                    value = stats.get('acs', 0)
-                elif stat_key == "clutch":
-                    value = stats.get('clutch_success_rate', 0)
-                elif stat_key == "multikill":
-                    value = sum(stats.get('multikills', {}).values())
-                
+
                 # Add rank emoji
                 rank_emoji = "🥇" if i == 0 else "🥈" if i == 1 else "🥉" if i == 2 else f"{i+1}."
-                
+
                 # Additional context stats
                 matches = stats.get('total_matches', 0)
                 if stat_key in ["kda", "kd"]:
@@ -911,54 +945,34 @@ class ValorantCommands(BaseCommandCog):
                     context = f"({aces} aces, {matches}G)" if aces > 0 else f"({matches}G)"
                 else:
                     context = f"({matches}G)"
-                
+
                 leaderboard_text.append(
                     f"{rank_emoji} **{member.display_name}** - {format_func(value)} {context}"
                 )
-            
+
             embed.add_field(
-                name=f"🎆 Top Performers",
+                name="🎆 Top Performers",
                 value="\n".join(leaderboard_text),
                 inline=False
             )
-            
-            # Add some server stats
-            total_matches = sum(p['stats'].get('total_matches', 0) for p in member_stats)
-            total_players = len(member_stats)
-            avg_stat = sum(p['stats'].get({
-                'kda': 'kda_ratio',
-                'kd': 'kd_ratio', 
-                'winrate': 'win_rate',
-                'headshot': 'headshot_percentage',
-                'acs': 'acs',
-                'clutch': 'clutch_success_rate',
-                'multikill': lambda s: sum(s.get('multikills', {}).values())
-            }.get(stat_key, 'kda_ratio'), 0) for p in member_stats) / max(total_players, 1)
-            
-            if callable(avg_stat):
-                avg_stat = sum(p['stats'].get('multikills', {}).values() for p in member_stats) / max(total_players, 1)
-            
+
+            # Server stats: the average member's value (a mean over the ranked
+            # members, not a pooled total)
+            total_matches = sum(p['stats'].get('total_matches', 0) for p, _ in ranked)
+            total_players = len(ranked)
+            avg_stat = sum(value for _, value in ranked) / total_players
+
             embed.add_field(
                 name="📊 Server Stats",
                 value=f"**Players:** {total_players}\n**Total Matches:** {total_matches}\n**Server Average:** {format_func(avg_stat)}",
                 inline=True
             )
-            
+
             # Add motivational message based on competition
-            if len(sorted_stats) >= 5:
-                top_value = sorted_stats[0]['stats'].get({
-                    'kda': 'kda_ratio',
-                    'kd': 'kd_ratio',
-                    'winrate': 'win_rate', 
-                    'headshot': 'headshot_percentage',
-                    'acs': 'acs',
-                    'clutch': 'clutch_success_rate'
-                }.get(stat_key, 'kda_ratio'), 0)
-                
-                if stat_key == 'multikill':
-                    top_value = sum(sorted_stats[0]['stats'].get('multikills', {}).values())
-                
-                if ((stat_key in ['kda', 'kd'] and top_value >= 2.0) or 
+            if len(ranked) >= 5:
+                top_value = ranked[0][1]
+
+                if ((stat_key in ['kda', 'kd'] and top_value >= 2.0) or
                     (stat_key == 'winrate' and top_value >= 70) or
                     (stat_key == 'headshot' and top_value >= 30) or
                     (stat_key == 'acs' and top_value >= 250) or
@@ -969,7 +983,7 @@ class ValorantCommands(BaseCommandCog):
                         value="**FIERCE COMPETITION!** 🏆\nThis server has some serious talent!",
                         inline=True
                     )
-            
+
             embed.set_footer(text=f"🔄 Use /shootyleaderboard {' | '.join(valid_stats)} • Use /shootystatsdetailed for tracker.gg links")
             
             await ctx.send(embed=embed)
@@ -1238,7 +1252,7 @@ class ValorantCommands(BaseCommandCog):
             value=(
                 "**ACS** - Average Combat Score per round\n"
                 "**ADR** - Average Damage per Round\n"
-                "**DD (Δ)** - Damage Delta (damage dealt - taken)\n"
+                "**DD (Δ)** - Damage Delta (damage dealt - taken, per round)\n"
                 "**KD** - Kill/Death ratio\n"
                 "**KDA** - (Kills + Assists) / Deaths\n"
                 "**KAST** - % rounds with Kill/Assist/Survived/Traded"
@@ -1272,10 +1286,10 @@ class ValorantCommands(BaseCommandCog):
         embed.add_field(
             name="🎯 Accuracy Badges",
             value=(
-                "**🎯 Headshot Machine** - 35%+ headshots\n"
+                "**🎯 Headshot Machine** - 35%+ of hits are headshots\n"
                 "**🔥 Sharp Shooter** - 25-34% headshots\n"
-                "**💯 Precise** - 70%+ shot accuracy\n"
-                "**🌀 Spray Master** - Lower accuracy"
+                "*No badge below 25%: shots fired are not in the match data, "
+                "so shot accuracy cannot be judged*"
             ),
             inline=True
         )
@@ -1306,9 +1320,11 @@ class ValorantCommands(BaseCommandCog):
             name="📊 Other Key Stats",
             value=(
                 "**First Blood Rate** - % of rounds where you got first blood\n"
+                "**Entry Success** - First kills / (first kills + first deaths)\n"
                 "**Win/Loss Streaks** - Current & best streaks\n"
-                "**Multi-kills** - 2K/3K/4K/ACE counts\n"
-                "**Map/Agent Performance** - Win rates by map/agent"
+                "**Multi-kills** - 2K/3K/4K/ACE counts (enemy kills in one round)\n"
+                "**Map/Agent Performance** - Win rates by map/agent (draws excluded)\n"
+                "**-** means the stat was not measured for those matches"
             ),
             inline=False
         )
@@ -1380,14 +1396,11 @@ class ValorantCommands(BaseCommandCog):
             
             # Performance Ratings/Badges
             performance_ratings = stats.get('performance_ratings', {})
-            if performance_ratings:
-                ratings_text = "\n".join([
-                    f"{performance_ratings.get('fragger', 'Unknown Fragger')}",
-                    f"{performance_ratings.get('support', 'Unknown Support')}",
-                    f"{performance_ratings.get('survival', 'Unknown Survivor')}",
-                    f"{performance_ratings.get('accuracy', 'Unknown Accuracy')}",
-                    f"{performance_ratings.get('clutch', 'Unknown Clutcher')}"
-                ])
+            # Only awarded badges are listed: one whose inputs were never
+            # measured (survival, accuracy, clutch) is simply absent.
+            ratings_text = "\n".join(badge_lines(
+                performance_ratings, ('fragger', 'support', 'survival', 'accuracy', 'clutch')))
+            if ratings_text:
                 embed.add_field(
                     name="🏆 Your Player Archetype",
                     value=ratings_text,
@@ -1408,9 +1421,14 @@ class ValorantCommands(BaseCommandCog):
                     elif mk_type == '2k':
                         mk_lines.append(f"✨ **2K COUNT:** {count}")
             
+            analysed = has_round_analysis(stats)
+            if not analysed:
+                mk_text = f"{UNAVAILABLE} (no round data analysed yet)"
+            else:
+                mk_text = "\n".join(mk_lines) if mk_lines else "No multi-kills yet... time to pop off! 💪"
             embed.add_field(
                 name="🔥 Multi-Kill Hall of Fame",
-                value="\n".join(mk_lines) if mk_lines else "No multi-kills yet... time to pop off! 💪",
+                value=mk_text,
                 inline=True
             )
             
@@ -1447,13 +1465,16 @@ class ValorantCommands(BaseCommandCog):
             # Clutch Performance
             clutches_won = stats.get('clutches_won', {})
             clutches_attempted = stats.get('clutches_attempted', {})
-            clutch_success_rate = stats.get('clutch_success_rate', 0)
-            
+            clutch_success_rate = stats.get('clutch_success_rate')
+
             clutch_lines = []
             total_clutches_won = sum(clutches_won.values())
-            if total_clutches_won > 0:
+            if not analysed:
+                clutch_lines.append(f"{UNAVAILABLE} (no round data analysed yet)")
+            elif total_clutches_won > 0:
                 clutch_lines.append(f"🥇 **Total Clutches Won:** {total_clutches_won}")
-                clutch_lines.append(f"📊 **Clutch Success Rate:** {clutch_success_rate:.1f}%")
+                clutch_lines.append(
+                    f"📊 **Clutch Success Rate:** {format_stat(clutch_success_rate, '.1f', '%')}")
                 
                 for situation, won in clutches_won.items():
                     if won > 0:
@@ -1469,30 +1490,40 @@ class ValorantCommands(BaseCommandCog):
             )
             
             # Specialty Stats
-            first_blood_rate = stats.get('first_blood_rate', 0)
-            survival_rate = stats.get('survival_rate', 0)
-            accuracy = stats.get('accuracy', 0)
-            headshot_percentage = stats.get('headshot_percentage', 0)
-            
+            first_bloods = stats.get('first_bloods', 0)
+            first_deaths = stats.get('first_deaths', 0)
+            entry_success_rate = stats.get('entry_success_rate')
+            survival_rate = stats.get('survival_rate')
+            accuracy = stats.get('accuracy')
+            headshot_percentage = stats.get('headshot_percentage')
+
+            # Entry success is opening duels won: first kills against first
+            # kills plus first deaths (not first kills per round).
+            entry_detail = (f" ({first_bloods} first kills, {first_deaths} first deaths)"
+                            if entry_success_rate is not None else " (opening duels)")
             specialty_lines = [
-                f"🎯 **Entry Success:** {first_blood_rate:.1f}% (First bloods)",
-                f"🛡️ **Survival Rate:** {survival_rate:.1f}% (Staying alive)",
-                f"🔫 **Shot Accuracy:** {accuracy:.1f}%",
-                f"🎯 **Headshot Rate:** {headshot_percentage:.1f}%"
+                f"🎯 **Entry Success:** {format_stat(entry_success_rate, '.1f', '%')}{entry_detail}",
+                f"🛡️ **Survival Rate:** {format_stat(survival_rate, '.1f', '%')} (Staying alive)",
             ]
-            
-            # Fun damage stats
-            avg_damage_made = stats.get('avg_damage_made', 0)
-            avg_damage_received = stats.get('avg_damage_received', 0)
-            damage_delta = avg_damage_made - avg_damage_received
-            
-            if damage_delta > 1000:
-                specialty_lines.append(f"💥 **Damage Dealer:** +{damage_delta:.0f} damage delta")
-            elif damage_delta < -500:
-                specialty_lines.append(f"🛡️ **Damage Sponge:** {damage_delta:.0f} damage delta")
+            # Shot accuracy needs shots fired, which the match data does not
+            # carry: the line only appears once it is measured.
+            if accuracy is not None:
+                specialty_lines.append(f"🔫 **Shot Accuracy:** {accuracy:.1f}%")
+            specialty_lines.append(
+                f"🎯 **Headshot Rate:** {format_stat(headshot_percentage, '.1f', '%')}")
+
+            # Damage delta: damage dealt minus damage taken, per round (the
+            # same DD as /shootystatsdetailed)
+            damage_delta = stats.get('damage_delta_per_round')
+            if damage_delta is None:
+                pass
+            elif damage_delta > 50:
+                specialty_lines.append(f"💥 **Damage Dealer:** {damage_delta:+.0f} damage delta per round")
+            elif damage_delta < -25:
+                specialty_lines.append(f"🛡️ **Damage Sponge:** {damage_delta:+.0f} damage delta per round")
             else:
-                specialty_lines.append(f"⚖️ **Balanced Fighter:** {damage_delta:+.0f} damage delta")
-            
+                specialty_lines.append(f"⚖️ **Balanced Fighter:** {damage_delta:+.0f} damage delta per round")
+
             embed.add_field(
                 name="📊 Specialty Stats",
                 value="\n".join(specialty_lines),
@@ -1502,15 +1533,20 @@ class ValorantCommands(BaseCommandCog):
             # Agent Mastery
             agent_performance = stats.get('agent_performance', {})
             if agent_performance:
-                best_agents = sorted(agent_performance.items(), 
-                                   key=lambda x: (x[1]['wins']/max(x[1]['matches'], 1), x[1]['matches']), 
+                # Win rate is over decided games (a draw is not a loss)
+                def decided_games(perf: dict) -> int:
+                    return perf.get('decided', perf['matches'])
+
+                best_agents = sorted(agent_performance.items(),
+                                   key=lambda x: (x[1]['wins']/max(decided_games(x[1]), 1), x[1]['matches']),
                                    reverse=True)[:3]
-                
+
                 agent_lines = []
                 for agent, perf in best_agents:
-                    win_rate = (perf['wins'] / max(perf['matches'], 1)) * 100
+                    decided = decided_games(perf)
+                    win_rate = (perf['wins'] / decided) * 100 if decided else None
                     avg_kills = perf['kills'] / max(perf['matches'], 1)
-                    agent_lines.append(f"**{agent}:** {win_rate:.0f}%WR, {avg_kills:.1f}K avg ({perf['matches']}G)")
+                    agent_lines.append(f"**{agent}:** {win_rate_label(win_rate)}, {avg_kills:.1f}K avg ({perf['matches']}G)")
                 
                 embed.add_field(
                     name="🦸 Agent Mastery Top 3",
@@ -1521,15 +1557,21 @@ class ValorantCommands(BaseCommandCog):
             # Map Performance
             map_performance = stats.get('map_performance', {})
             if map_performance:
-                best_maps = sorted(map_performance.items(), 
-                                 key=lambda x: (x[1]['wins']/max(x[1]['matches'], 1), x[1]['matches']), 
+                def decided_map_games(perf: dict) -> int:
+                    return perf.get('decided', perf['matches'])
+
+                best_maps = sorted(map_performance.items(),
+                                 key=lambda x: (x[1]['wins']/max(decided_map_games(x[1]), 1), x[1]['matches']),
                                  reverse=True)[:3]
-                
+
                 map_lines = []
                 for map_name, perf in best_maps:
-                    win_rate = (perf['wins'] / max(perf['matches'], 1)) * 100
-                    avg_damage = perf['damage'] / max(perf['matches'], 1)
-                    map_lines.append(f"**{map_name}:** {win_rate:.0f}%WR, {avg_damage:.0f}ADR ({perf['matches']}G)")
+                    decided = decided_map_games(perf)
+                    win_rate = (perf['wins'] / decided) * 100 if decided else None
+                    # ADR is damage per round: the map's damage over its rounds
+                    map_rounds = perf.get('rounds') or 0
+                    map_adr = perf.get('round_damage', 0) / map_rounds if map_rounds else None
+                    map_lines.append(f"**{map_name}:** {win_rate_label(win_rate)}, {format_stat(map_adr, '.0f')} ADR ({perf['matches']}G)")
                 
                 embed.add_field(
                     name="🗺️ Favorite Maps",
