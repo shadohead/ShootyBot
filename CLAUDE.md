@@ -726,6 +726,13 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - It writes `meta.json`, `players/<member>.json` (columnar, oldest first) and `formations.json` under `site/static/data/`, which is gitignored and must never be committed.
 - The roster is `site/roster.json` if committed, otherwise the `SHOOTY_ROSTER` repository variable.
   It is a JSON list of `"name#tag"` strings or `{"name": ..., "accounts": [...]}` objects, at most 40 members.
+- **Adding a player** goes through GitHub, because the static site holds no Henrik key.
+  The squad page's "Add a player" form opens the `add-player.yml` issue form prefilled by field id (`riot_id`, `name`).
+  `.github/workflows/roster.yml` acts only when someone with write access files the issue or adds the `approved` label to a stranger's.
+  `site_roster.py` checks the Riot ID with Henrik (a Henrik outage is never read as "no such account"), appends it to `site/roster.json` one member per line, and the workflow commits it, starts the stats site workflow and closes the issue with a reply.
+  The issue body is untrusted and only ever reaches the script through an environment variable.
+  `site/src/lib/roster.ts` mirrors the script's checks so a typo is caught before GitHub opens; keep the two and the template's headings in step (`test_site_roster.py` checks the headings).
+- **A pull that only changes the site, docs, tests or the exporters does not restart the bot** (`NO_RESTART_PATHS` in `run_python_script.sh`), so a roster commit never interrupts the Pi.
 - State between runs is one gzip SQLite file, the `state.db.gz` asset of the `site-data` release.
   Raw Henrik payloads are dropped from it; everything else, including practice coverage, is kept.
   A damaged state file fails the run on purpose instead of rebuilding a site with most of its history missing; delete the release asset to start over from Henrik's stored history.
@@ -746,6 +753,9 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - **Wording follows the cards**: association only ("tends to", "possible lurk"), sample sizes always shown, nothing concluded below the `MIN_*` thresholds, a dash where a stat was not measured.
   The site speaks in the third person with the player's name.
 - **View state lives in the URL query string**, so every chart is linkable.
+- **A site stack can have any number of members**, unlike the card's five slots: a game counts once two or more of them shared a team.
+  With six or more selected nobody can all play together, so the formations' "all selected" filter is hidden.
+  Member colours come from `memberSlots`: one fixed slot per member while the roster fits the eight-colour palette, otherwise slots in roster order among the selected, and a ninth selected member is drawn gray with a note rather than reusing a hue.
 - SvelteKit 3 specifics: there is no `svelte.config.js` (configuration is in `vite.config.ts`), `#lib/...` imports need their file extension (`'#lib/data.js'`), and `resolve()` takes route ids without a trailing slash.
 - `BarList.svelte` is a real table laid out as a CSS grid with explicit ARIA roles; keep both, since long labels must wrap and the table must stay a table to assistive technology.
 
