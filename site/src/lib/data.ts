@@ -20,6 +20,8 @@ export type Meta = {
   generated_at: string;
   timezone: string;
   region: string;
+  /** 'owner/name' of the GitHub repository the site is built from, when known. */
+  repository?: string | null;
   members: MemberMeta[];
   analysis: { analysis_version: number; rules_version: string; geometry_hash: string };
   sync: {

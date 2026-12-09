@@ -1,0 +1,121 @@
+# Adds a player to the stats site from an "Add a player" issue
+# (.github/ISSUE_TEMPLATE/add-player.yml, linked from the site).
+#
+# It acts only for people who can push to this repository: when one of them
+# files the request, or adds the `approved` label to someone else's. The Riot
+# ID is checked with Henrik before site/roster.json changes; then the stats
+# site workflow is started so the player appears within about half an hour.
+name: Add a player
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  contents: write # commit site/roster.json
+  issues: write # reply and close
+  actions: write # start the stats site workflow
+
+# Requests are applied one at a time, so two never edit the roster at once.
+concurrency:
+  group: roster
+  cancel-in-progress: false
+
+jobs:
+  add:
+    if: >-
+      github.event.issue.state == 'open' &&
+      contains(github.event.issue.labels.*.name, 'add-player') &&
+      (github.event.action == 'opened' || github.event.label.name == 'approved')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - name: Check who asked
+        id: who
+        env:
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$SENDER/permission" --jq .permission 2>/dev/null || echo none)
+          case "$permission" in
+            admin|maintain|write) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "allowed=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Wait for approval
+        if: steps.who.outputs.allowed != 'true' && github.event.action == 'opened'
+        run: |
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
+            "Thanks. Someone who maintains this site will add the \`approved\` label to add this player."
+
+      - uses: actions/checkout@v7
+        if: steps.who.outputs.allowed == 'true'
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v7
+        if: steps.who.outputs.allowed == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install the checker's dependencies
+        if: steps.who.outputs.allowed == 'true'
+        run: pip install -r requirements.txt
+
+      - name: Check the Riot ID and add it to the roster
+        if: steps.who.outputs.allowed == 'true'
+        id: add
+        env:
+          # The issue body is untrusted text: it only ever travels as data.
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          HENRIK_API_KEY: ${{ secrets.HENRIK_API_KEY }}
+          DATA_DIR: ${{ runner.temp }}/roster-data
+        run: |
+          set +e
+          python site_roster.py --roster site/roster.json --message-file "$RUNNER_TEMP/reply.md"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Commit the roster
+        if: steps.add.outputs.code == '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/roster.json
+          git commit -q -m "Add a player to the stats site (#$ISSUE)" -m "$(cat "$RUNNER_TEMP/reply.md")"
+          for attempt in 1 2 3 4; do
+            git push origin HEAD:main && exit 0
+            sleep $((attempt * 5))
+            git pull -q --rebase origin main
+          done
+          exit 1
+
+      - name: Rebuild the site
+        if: steps.add.outputs.code == '0'
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main -f minutes=20
+
+      - name: Reply
+        if: steps.add.outputs.code != ''
+        env:
+          CODE: ${{ steps.add.outputs.code }}
+          SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          reply=$(cat "$RUNNER_TEMP/reply.md")
+          case "$CODE" in
+            0)
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
+                "$reply Their games will be on $SITE in about half an hour, and their full round stats fill in over the next few updates."
+              gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --reason completed ;;
+            3)
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$reply"
+              gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --reason completed ;;
+            1)
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$reply"
+              gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --reason "not planned" ;;
+            *)
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
+                "$reply Remove and add the \`approved\` label to try again."
+              exit 1 ;;
+          esac

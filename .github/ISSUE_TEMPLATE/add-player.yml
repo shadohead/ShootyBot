@@ -1,0 +1,25 @@
+name: Add a player to the stats site
+description: Ask for a Riot account to be added to the stats site.
+title: "Add a player: "
+labels: [add-player]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The player is added as soon as this request is filed by, or approved (with the `approved` label) by, someone who can edit this repository.
+        Their games then appear on the site within about half an hour.
+  - type: input
+    id: riot_id
+    attributes:
+      label: Riot ID
+      description: The in-game name, `#`, then the tag.
+      placeholder: Player#NA1
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Name to show on the site
+      description: Leave empty to use the in-game name.
+    validations:
+      required: false

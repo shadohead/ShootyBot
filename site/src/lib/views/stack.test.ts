@@ -58,8 +58,8 @@ type Game = {
 };
 
 /** Per-member rows for a list of games, one every six hours, the last just before NOW. */
-function history(games: Game[]): Map<string, Row[]> {
-  const rows = new Map<string, Row[]>(ROSTER.map((m) => [m.id, []]));
+function history(games: Game[], roster = ROSTER): Map<string, Row[]> {
+  const rows = new Map<string, Row[]>(roster.map((m) => [m.id, []]));
   games.forEach((game, i) => {
     const started = new Date(NOW - (games.length - i) * 6 * HOUR).toISOString();
     for (const id of game.who) {
@@ -86,7 +86,7 @@ function history(games: Game[]): Map<string, Row[]> {
 const times = (n: number, game: Game): Game[] => Array.from({ length: n }, () => ({ ...game }));
 
 function scopeOf(games: Game[], selected = ['ann', 'bo'], roster = ROSTER): StackScope {
-  const selection = buildScope(roster, history(games), selected, {
+  const selection = buildScope(roster, history(games, roster), selected, {
     mode: 'competitive',
     modeLabel: 'Competitive',
     modes: ['competitive'],
@@ -111,9 +111,9 @@ describe('parseMembers', () => {
     expect(parseMembers(null, ['ann', 'bo'])).toEqual(['ann', 'bo']);
     expect(parseMembers(null, ['ann'])).toEqual([]);
   });
-  it('keeps known ids once each, in roster order, at most five', () => {
+  it('keeps known ids once each, in roster order, with no upper limit', () => {
     expect(parseMembers('cy,ann,cy,nobody', ids)).toEqual(['ann', 'cy']);
-    expect(parseMembers('flo,ed,di,cy,bo,ann', ids)).toEqual(['ann', 'bo', 'cy', 'di', 'ed']);
+    expect(parseMembers('flo,ed,di,cy,bo,ann', ids)).toEqual(['ann', 'bo', 'cy', 'di', 'ed', 'flo']);
     expect(parseMembers('', ids)).toEqual([]);
   });
 });
@@ -537,6 +537,16 @@ describe('trendView', () => {
     const view = trendView(scopeOf([...times(3, { who: ['ann'] }), ...times(3, { who: ['bo'] })]), 'acs');
     expect(view.empty).toBeDefined();
     expect(view.series).toEqual([]);
+  });
+
+  it('draws a ninth member gray instead of repeating a colour, and says so', () => {
+    const big: StackMember[] = 'abcdefghi'.split('').map((c) => ({ id: c, name: c.toUpperCase(), accounts: [{ key: `${c}.0` }] }));
+    const ids = big.map((m) => m.id);
+    const view = trendView(scopeOf(times(6, { who: ids }), ids, big), 'acs');
+    const colours = view.series.map((series) => series.color);
+    expect(colours.slice(0, 8)).toEqual(Array.from({ length: 8 }, (_, i) => `var(--s${i + 1})`));
+    expect(colours[8]).toBe('var(--context)');
+    expect(view.notes).toContain('There are eight line colours, so I is drawn gray; the table below names every line.');
   });
 
   it('ranks nobody on a handful of games, and draws their lines gray', () => {

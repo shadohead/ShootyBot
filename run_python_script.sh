@@ -147,6 +147,9 @@ restart_bot() {
     start_bot
 }
 
+# Changed paths that never need a bot restart (extended regex, one path per line).
+NO_RESTART_PATHS='^(site/|\.github/|docs/|tests/|site_export\.py$|site_roster\.py$|[^/]+\.md$)'
+
 # Function to apply updates and restart bot
 apply_updates() {
     # Don't interrupt players: if a session is in progress, defer this update.
@@ -182,6 +185,13 @@ apply_updates() {
         # so the new schedule/service takes effect.
         if echo "${changed}" | grep -qE '^(deploy/|setup_systemd\.sh)'; then
             reinstall_systemd_units
+        fi
+
+        # The stats site and docs are not part of the running bot: a pull that
+        # only touched them (a roster addition, say) needs no restart.
+        if [ -n "${changed}" ] && ! echo "${changed}" | grep -qvE "${NO_RESTART_PATHS}"; then
+            log "📝 Only site or docs files changed - no restart needed"
+            return 0
         fi
 
         # Restart the bot to run the new code
