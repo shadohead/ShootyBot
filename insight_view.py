@@ -61,6 +61,9 @@ _MATCH_MODES: Tuple[str, ...] = tuple(m for m in _MODE_ORDER
                                       if m not in insights.WARMUP_MODES)
 # A group needs this many games to be named best or worst in a breakdown.
 _MIN_SPLIT_GAMES = 3
+# A middle level is a peak or a dip only when it stands this many points clear
+# of both ends; 52% against 51.5% is the same win rate, not a turning point.
+_PEAK_MARGIN = 5
 # How a group of each dimension reads in a chart title.
 _SPLIT_PHRASES = {'map': 'on {}', 'agent': 'as {}', 'session': 'in your {} game',
                   'weekday': 'on {}'}
@@ -257,22 +260,22 @@ def _levels(scope: _Scope) -> _Finding:
             - min(level.win_rate for level in levels) < 10:
         takeaway = f"Your win rate barely moves with {stat.label}."
         title = f"Your win rate barely changes with your {stat.label}"
-    elif low.win_rate <= middle.win_rate <= high.win_rate:
+    elif middle.win_rate - max(low.win_rate, high.win_rate) >= _PEAK_MARGIN:
+        takeaway = f"Your win rate peaks in your middle {stat.label} games."
+        title = f"Your win rate peaks in your middle {stat.label} games"
+    elif min(low.win_rate, high.win_rate) - middle.win_rate >= _PEAK_MARGIN:
+        takeaway = f"Your win rate dips in your middle {stat.label} games."
+        title = f"Your win rate dips in your middle {stat.label} games"
+    elif high.win_rate >= low.win_rate:
         gap = high.win_rate - low.win_rate
         takeaway = (f"You win more often in your "
                     f"high {stat.label} games ({gap:.0f} pts).")
         title = f"You win more often when your {stat.label} is high"
-    elif low.win_rate >= middle.win_rate >= high.win_rate:
+    else:
         gap = low.win_rate - high.win_rate
         takeaway = (f"You win less often in your "
                     f"high {stat.label} games ({gap:.0f} pts).")
         title = f"You win less often when your {stat.label} is high"
-    elif middle.win_rate >= low.win_rate and middle.win_rate >= high.win_rate:
-        takeaway = f"Your win rate peaks in your middle {stat.label} games."
-        title = f"Your win rate peaks in your middle {stat.label} games"
-    else:
-        takeaway = f"Your win rate dips in your middle {stat.label} games."
-        title = f"Your win rate dips in your middle {stat.label} games"
     note = ("Low, middle and high are thirds of your own games" if thirds
             else "Equal values share a level, so these levels are uneven")
     body = (f"Win rate from your low to your high {stat.label} games: **{rates}**\n"

@@ -243,7 +243,7 @@ RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
 SIDE_STATS = frozenset({'atk', 'def', 'atkkd', 'defkd'})
 
 
-ANALYSIS_VERSION = 2
+ANALYSIS_VERSION = 3
 
 
 def needs_analysis(row: Dict[str, Any]) -> bool:

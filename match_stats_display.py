@@ -50,7 +50,8 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
         kills, deaths, assists = row['kills'], row['deaths'], row['assists']
         score, damage = row['score'], row['damage_made']
         shots = row['headshots'] + row['bodyshots'] + row['legshots']
-        hs = round(row['headshots'] / shots * 100) if shots else 0
+        # No recorded hits means no headshot share, not a 0% one
+        hs = round(row['headshots'] / shots * 100) if shots else None
         kast = first_kills = first_deaths = multikills = None
         if (row.get('extra') or {}).get('analysis_valid'):
             kast = round(row['kast_rounds'] / rounds * 100)
@@ -64,7 +65,7 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
         score = stats.get('score', 0)
         damage = player_data.get('damage_made', 0)
         shots = stats.get('headshots', 0) + stats.get('bodyshots', 0) + stats.get('legshots', 0)
-        hs = round(stats.get('headshots', 0) / shots * 100) if shots else 0
+        hs = round(stats.get('headshots', 0) / shots * 100) if shots else None
         kast = first_kills = first_deaths = multikills = None
 
     agent = player_data.get('character', '') or ''

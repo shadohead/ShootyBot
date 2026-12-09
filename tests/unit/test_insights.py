@@ -783,6 +783,19 @@ class TestBuildInsightMessage:
         assert 'peaks in your middle' in title and 'barely' not in title
 
     @pytest.mark.asyncio
+    async def test_a_middle_level_tied_with_the_top_is_not_a_peak(self):
+        # Low wins 1 of 6; middle 4 of 7 (57%) sits a hair above high's 5 of 9 (56%).
+        rows = [row(head=20, body=80, won=int(i < 1), days_ago=1 + i) for i in range(6)]
+        rows += [row(head=30, body=70, won=int(i < 4), days_ago=10 + i) for i in range(7)]
+        rows += [row(head=40, body=60, won=int(i < 5), days_ago=20 + i) for i in range(9)]
+        with freeze_time(NOW), patch('insight_view._timezone', return_value=UTC), \
+                patch('insight_view.insight_chart.render_levels',
+                      return_value=None) as render:
+            view, _, _ = await build(insight_view.InsightState(1, 'levels', stat='hs'), rows)
+        assert render.call_args.args[2] == 'You win more often when your Headshot % is high'
+        assert 'peaks' not in _texts(view) and '(39 pts)' in _texts(view)
+
+    @pytest.mark.asyncio
     async def test_levels_with_tiny_groups_get_no_verdict_or_thirds(self):
         rows = [row(kills=0, won=0, days_ago=1)]
         rows += [row(kills=10, won=0, days_ago=2 + i) for i in range(9)]

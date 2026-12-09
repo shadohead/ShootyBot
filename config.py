@@ -28,9 +28,11 @@ DATA_DIR = os.getenv("DATA_DIR", "data")
 HENRIK_API_KEY = os.getenv("HENRIK_API_KEY", "")
 # Default Valorant region for all Henrik API calls (ap, br, eu, kr, latam, na)
 VALORANT_REGION = os.getenv("VALORANT_REGION", "na")
-# Requests per minute allowed by your Henrik key tier:
-# Basic keys = 30/min, Advanced keys = 90/min (see docs.henrikdev.xyz)
-HENRIK_REQUESTS_PER_MINUTE = int(os.getenv("HENRIK_REQUESTS_PER_MINUTE", "30"))
+# Requests per minute for the Henrik key. Leave it unset and the client follows
+# the limit Henrik reports for the key (x-ratelimit-limit), starting from the
+# Basic tier's 30/min until the first response. Set it to pin a lower cap.
+HENRIK_REQUESTS_PER_MINUTE = int(os.getenv("HENRIK_REQUESTS_PER_MINUTE") or "30")
+HENRIK_FOLLOW_SERVER_LIMIT = not os.getenv("HENRIK_REQUESTS_PER_MINUTE")
 
 # Stat trends (/shootytrends)
 # Calendar used to group games into days and weeks on trend charts.
@@ -94,8 +96,7 @@ MESSAGES = {
     "NEED_GAME_NAME": "Set this channel's game name to see other queues with the same name ```$stsg <game name>```"
 }
 
-# File Paths
-DATA_DIR = "data"
+# File Paths (DATA_DIR is set once above, from the environment)
 CHANNEL_DATA_FILE = os.path.join(DATA_DIR, "channel_data.json")
 
 # Special Characters

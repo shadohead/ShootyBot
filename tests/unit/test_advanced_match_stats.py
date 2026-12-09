@@ -38,6 +38,10 @@ def build_advanced_match():
     range + knife kill) after planting the spike. Red wins.
     Round 2: A1 dies first holding an expensive loadout; A1 also defused with
     an enemy still alive (ninja defuse). Blue wins.
+
+    Friendly fire and AFK rounds live in the rounds (damage events between
+    teammates, the was_afk flag). The match-level behavior block carries
+    different, fractional numbers that must not be copied.
     """
     return {
         'metadata': {
@@ -52,8 +56,8 @@ def build_advanced_match():
         'players': {
             'all_players': [
                 make_player('A1', 'Red', kills=2, deaths=1,
-                            behavior={'afk_rounds': 2,
-                                      'friendly_fire': {'incoming': 0, 'outgoing': 150}},
+                            behavior={'afk_rounds': 0.6,
+                                      'friendly_fire': {'incoming': 0.0, 'outgoing': 0.0}},
                             ability_casts={'c_cast': 3, 'q_cast': 4, 'e_cast': 10, 'x_cast': 2}),
                 make_player('A2', 'Red', deaths=1, character='Sage'),
                 make_player('B1', 'Blue', kills=1, deaths=1, character='Omen'),
@@ -71,6 +75,12 @@ def build_advanced_match():
                     {
                         'player_puuid': 'A1', 'kills': 2,
                         'economy': {'loadout_value': 800, 'spent': 800},
+                        'was_afk': False,
+                        'damage_events': [
+                            {'receiver_puuid': 'A2', 'damage': 100},   # teammate
+                            {'receiver_puuid': 'A1', 'damage': 999},   # self: not friendly fire
+                            {'receiver_puuid': 'B1', 'damage': 150},   # enemy
+                        ],
                         'kill_events': [
                             {'victim_puuid': 'B1', 'kill_time_in_round': 10000,
                              'damage_weapon_name': 'Sheriff', 'assistants': [],
@@ -108,9 +118,12 @@ def build_advanced_match():
                 },
                 'player_stats': [
                     {'player_puuid': 'A1', 'kills': 0, 'kill_events': [],
-                     'economy': {'loadout_value': 5700, 'spent': 4500}},
+                     'economy': {'loadout_value': 5700, 'spent': 4500},
+                     'was_afk': True,
+                     'damage_events': [{'receiver_puuid': 'A2', 'damage': 50}]},
                     {'player_puuid': 'A2', 'kills': 0, 'kill_events': [],
-                     'economy': {'loadout_value': 3900, 'spent': 3600}},
+                     'economy': {'loadout_value': 3900, 'spent': 3600},
+                     'damage_events': [{'receiver_puuid': 'A1', 'damage': 30}]},
                     {
                         'player_puuid': 'B2', 'kills': 1,
                         'economy': {'loadout_value': 3900, 'spent': 3600},
@@ -187,8 +200,12 @@ class TestAdvancedRowStats:
     def test_behavior_and_ability_stats(self, client):
         row = client.build_match_stats_row(build_advanced_match(), 'A1')
         extra = row['extra']
+        # Summed from the rounds' damage events between teammates (100 + 50),
+        # never the behavior block (0.0) and never self-damage (999)
         assert extra['friendly_fire_damage'] == 150
-        assert extra['afk_rounds'] == 2
+        assert extra['friendly_fire_received'] == 30
+        # One round flagged was_afk, not the behavior block's fractional 0.6
+        assert extra['afk_rounds'] == 1
         assert extra['ability_casts'] == 19
 
     def test_ability_casts_none_when_data_missing(self, client):
@@ -200,16 +217,18 @@ class TestAdvancedRowStats:
         row = client.build_match_stats_row(build_advanced_match(), 'A1')
         assert row['weapon_kills'] == {'Sheriff': 1, 'Melee': 1}
 
-    def test_no_round_data_leaves_extras_at_defaults(self, client):
+    def test_no_round_data_leaves_round_extras_unavailable(self, client):
         match = build_advanced_match()
         match['rounds'] = []
         row = client.build_match_stats_row(match, 'A1')
         extra = row['extra']
-        assert extra['plants'] == 0
-        assert extra['money_spent'] == 0
-        assert extra['fastest_kill_ms'] == 0
-        # Behavior stats come from the player record, not round data
-        assert extra['friendly_fire_damage'] == 150
+        # Nothing the rounds would measure is reported as a zero
+        for key in ('plants', 'defuses', 'money_spent', 'fastest_kill_ms',
+                    'longest_kill_distance', 'friendly_fire_damage',
+                    'friendly_fire_received', 'afk_rounds'):
+            assert extra[key] is None, key
+        # Ability casts are a match-level field and stay known
+        assert extra['ability_casts'] == 19
 
 
 class TestAggregateExtras:
@@ -229,7 +248,7 @@ class TestAggregateExtras:
         assert stats['ninja_defuses'] == 2
         assert stats['money_spent'] == 2 * 5300
         assert stats['friendly_fire_damage'] == 300
-        assert stats['afk_rounds'] == 4
+        assert stats['afk_rounds'] == 2
         assert stats['ability_casts'] == 38
         assert stats['fastest_kill_ms'] == 3000          # min of 10000 / 3000
         assert stats['longest_kill_distance'] == 4500    # max of 4500 / 2000
@@ -259,6 +278,7 @@ def build_weapon_match(weapon_kills):
                     'winning_team': 'Red',
                     'plant_events': {},
                     'defuse_events': {},
+                    # Every player appears in every round, as in real payloads
                     'player_stats': [{
                         'player_puuid': puuid,
                         'kills': 1,
@@ -269,7 +289,9 @@ def build_weapon_match(weapon_kills):
                             'damage_weapon_name': weapon,
                             'assistants': [],
                         }],
-                    }],
+                    }] + [{'player_puuid': other, 'kills': 0, 'economy': {},
+                           'kill_events': []}
+                          for other in weapon_kills if other != puuid],
                 })
     return {
         'metadata': {'matchid': 'weapon-match', 'map': 'Ascent', 'mode': 'Competitive',
