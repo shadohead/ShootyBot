@@ -476,6 +476,8 @@ def export_site(out: Path, members: Sequence[Member], report: SyncReport,
         'generated_at': now.isoformat(),
         'timezone': TRENDS_TIMEZONE,
         'region': VALORANT_REGION,
+        # Where the site's "Add a player" requests go; GitHub Actions sets it.
+        'repository': os.getenv('GITHUB_REPOSITORY') or None,
         'members': listed,
         'analysis': {'analysis_version': trends.ANALYSIS_VERSION,
                      'rules_version': RULES_VERSION, 'geometry_hash': geometry_hash},

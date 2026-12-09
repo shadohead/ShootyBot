@@ -17,7 +17,29 @@ export function modeColor(mode: string): string {
   return `var(${SERIES[MODE_SLOT[mode] ?? 7]})`;
 }
 
-/** A member's colour from their roster position; at most eight are distinct. */
-export function memberColor(rosterIndex: number): string {
-  return `var(${SERIES[((rosterIndex % 8) + 8) % 8]})`;
+/** The colour of a member's slot from {@link memberSlots}; null is context gray. */
+export function memberColor(slot: number | null | undefined): string {
+  return slot === null || slot === undefined || slot >= SERIES.length ? 'var(--context)' : `var(${SERIES[slot]})`;
+}
+
+/**
+ * Each member's colour slot. A roster that fits the palette keeps one slot per
+ * member, so a member's colour never changes with the selection. A bigger
+ * roster colours the selected members in roster order, and a ninth selected
+ * member onwards gets no slot (null) rather than a repeated hue.
+ */
+export function memberSlots(
+  rosterIds: readonly string[],
+  selected: readonly string[]
+): Map<string, number | null> {
+  if (rosterIds.length <= SERIES.length) return new Map(rosterIds.map((id, i) => [id, i]));
+  const picked = new Set(selected);
+  const slots = new Map<string, number | null>(rosterIds.map((id) => [id, null]));
+  let next = 0;
+  for (const id of rosterIds) {
+    if (!picked.has(id)) continue;
+    slots.set(id, next < SERIES.length ? next : null);
+    next++;
+  }
+  return slots;
 }
