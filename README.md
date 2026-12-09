@@ -44,6 +44,9 @@ One-time setup:
 
 Everyone on the roster has their stats and Riot ID published, so ask first.
 
+After that, players can be added from the "Add a player" form on the site's squad page.
+It opens a prefilled GitHub issue; when someone with write access to the repository files it, or adds the `approved` label to someone else's, a workflow checks the Riot ID with Henrik, adds it to `site/roster.json` and rebuilds the site.
+
 To work on the site locally:
 
 ```bash

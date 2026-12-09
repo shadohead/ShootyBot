@@ -7,7 +7,7 @@
 // squad may be reading.
 import type { BarRow, Cell, Tone } from '#lib/charts/BarList.svelte';
 import type { LineSeries } from '#lib/charts/LineChart.svelte';
-import { memberColor } from '#lib/charts/palette.js';
+import { memberColor, memberSlots } from '#lib/charts/palette.js';
 import { list, plural } from '#lib/format.js';
 import {
   FACTOR_STATS,
@@ -79,7 +79,8 @@ export const DEFAULT_RANGE = '90d'; // shared games are rarer than solo ones
 export const DEFAULT_MODE = 'competitive';
 export const DEFAULT_STAT: StatKey = 'acs';
 export const MIN_MEMBERS = 2;
-export const MAX_MEMBERS = 5;
+/** The most players one team can field; a bigger selection never all plays together. */
+export const TEAM_SIZE = 5;
 
 export const SIDES = ['all', 'attack', 'defense'] as const;
 export type Side = (typeof SIDES)[number];
@@ -99,12 +100,12 @@ export function statsFor(view: ViewKey): readonly StatKey[] {
 
 /**
  * The member ids a `m` query parameter names: known members only, each once,
- * in roster order, at most five. A roster of exactly two needs no picking.
+ * in roster order. A roster of exactly two needs no picking.
  */
 export function parseMembers(value: string | null, rosterIds: readonly string[]): string[] {
   if (value === null) return rosterIds.length === MIN_MEMBERS ? [...rosterIds] : [];
   const wanted = new Set(value.split(','));
-  return rosterIds.filter((id) => wanted.has(id)).slice(0, MAX_MEMBERS);
+  return rosterIds.filter((id) => wanted.has(id));
 }
 
 /** 'the last 90 days' or 'all time'. */
@@ -124,7 +125,8 @@ export type StackScope = {
   /** Member id -> display name. */
   names: ReadonlyMap<string, string>;
   /** Member id -> roster position (the member's colour slot). */
-  rosterIndex: ReadonlyMap<string, number>;
+  /** Colour slots from {@link memberSlots}; null draws the member in context gray. */
+  slots: ReadonlyMap<string, number | null>;
   mode: string;
   modeLabel: string;
   /** 'the last 90 days' or 'all time'. */
@@ -220,7 +222,10 @@ export function buildScope(
     scope: {
       memberIds: usable.map((m) => m.id),
       names: new Map(roster.map((m) => [m.id, m.name])),
-      rosterIndex: new Map(roster.map((m, i) => [m.id, i])),
+      slots: memberSlots(
+        roster.map((m) => m.id),
+        chosen.map((m) => m.id)
+      ),
       mode: options.mode,
       modeLabel: options.modeLabel,
       span: options.span,
@@ -968,9 +973,16 @@ export function trendView(scope: StackScope, statKey: StatKey): TrendView {
   // gray so a game or two cannot read as a standing.
   const isThin = (t: (typeof trends)[number]) => t.games < MIN_GROUP_GAMES;
   const colorOf = (t: (typeof trends)[number]) =>
-    isThin(t) ? 'var(--context)' : memberColor(scope.rosterIndex.get(t.member_id) ?? 0);
+    isThin(t) ? 'var(--context)' : memberColor(scope.slots.get(t.member_id));
   if (trends.some(isThin)) {
     notes.push(`Gray lines have under ${MIN_GROUP_GAMES} stack games: shown for context, too few to rank.`);
+  }
+  const uncoloured = trends.filter((t) => !isThin(t) && scope.slots.get(t.member_id) === null);
+  if (uncoloured.length) {
+    notes.push(
+      `There are eight line colours, so ${list(uncoloured.map((t) => nameOf(scope, t.member_id)))} ` +
+        `${uncoloured.length === 1 ? 'is' : 'are'} drawn gray; the table below names every line.`
+    );
   }
   notes.push('Each point is one week of stack games, pooled from counts.');
 

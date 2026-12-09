@@ -5,6 +5,7 @@
   import { dateText, list, percent, plural } from '#lib/format.js';
   import { loadRoster, modeName, modesIn, nowOf, RANGE_KEYS, RANGE_OPTIONS, rangeLabel } from '#lib/squad.js';
   import { STATS, formatValue, MIN_STACK_GROUP_GAMES } from '#lib/stats/index.js';
+  import AddPlayer from '#lib/ui/AddPlayer.svelte';
   import Form from '#lib/ui/Form.svelte';
   import Select from '#lib/ui/Select.svelte';
   import { href, param, setParams } from '#lib/url.js';
@@ -163,6 +164,10 @@
       {/if}
     </section>
   </div>
+
+  {#if meta.repository}
+    <AddPlayer repository={meta.repository} members={meta.members} />
+  {/if}
 {:catch error}
   <section class="card problem">
     <h1>The squad's games did not load</h1>

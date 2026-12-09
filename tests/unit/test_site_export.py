@@ -269,6 +269,12 @@ class TestExport:
         assert 'puuid-' not in published
         assert not list(out.rglob('*.part'))
 
+    def test_meta_names_the_repository_requests_go_to(self, db, tmp_path, monkeypatch):
+        monkeypatch.setenv('GITHUB_REPOSITORY', 'owner/repo')
+        assert site_export.export_site(tmp_path / 'a', MEMBERS, report())['repository'] == 'owner/repo'
+        monkeypatch.delenv('GITHUB_REPOSITORY')
+        assert site_export.export_site(tmp_path / 'b', MEMBERS, report())['repository'] is None
+
     def test_deathmatch_counts_as_a_game_but_not_a_round_game(self, db, tmp_path):
         db.store_player_match_light_bulk([
             ('puuid-b', 'dm', light(mode='deathmatch', rounds_played=None, team=None))])

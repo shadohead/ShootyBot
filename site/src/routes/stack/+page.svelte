@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import { memberColor } from '#lib/charts/palette.js';
+  import { memberColor, memberSlots } from '#lib/charts/palette.js';
   import { loadFormations, type Formations } from '#lib/data.js';
   import { plural } from '#lib/format.js';
   import { loadRoster, modeName, modesIn, nowOf, RANGE_KEYS, RANGE_OPTIONS, rangeLabel } from '#lib/squad.js';
@@ -17,10 +17,10 @@
     DEFAULT_RANGE,
     DEFAULT_STAT,
     DEFAULT_VIEW,
-    MAX_MEMBERS,
     MIN_MEMBERS,
     PRESENCES,
     SIDES,
+    TEAM_SIZE,
     VIEWS,
     VIEW_KEYS,
     buildScope,
@@ -55,8 +55,11 @@
   const range = $derived(param('range', RANGE_KEYS, DEFAULT_RANGE));
   const stat = $derived(param('stat', statsFor(view), DEFAULT_STAT));
   const side = $derived(param('side', SIDES, 'all'));
-  const presence = $derived(param('presence', PRESENCES, 'shared'));
+  // Six or more selected can never all be on one team, so 'all' would always be empty.
+  const canAllPlay = $derived(selected.length <= TEAM_SIZE);
+  const presence = $derived(canAllPlay ? param('presence', PRESENCES, 'shared') : 'shared');
   const picked = $derived(selected.length >= MIN_MEMBERS);
+  const slots = $derived(memberSlots(rosterIds, selected));
 
   // Every tab keeps the rest of the view state, so a link to any view is complete.
   const tabs = $derived(
@@ -89,6 +92,7 @@
     { value: 'shared', label: 'At least two selected' },
     { value: 'all', label: 'All selected' }
   ];
+  const presenceOptions = $derived(canAllPlay ? PRESENCE_OPTIONS : PRESENCE_OPTIONS.slice(0, 1));
 
   function barView(scope: StackScope, key: ViewKey): BarView {
     if (key === 'duos') return duosView(scope);
@@ -126,7 +130,7 @@
 
 <div class="head">
   <h1>Stacks</h1>
-  <p class="muted">How 2 to 5 players do when they queue together, from the games they shared.</p>
+  <p class="muted">How players do when two or more of them queue together, from the games they shared.</p>
 </div>
 
 {#await roster}
@@ -134,16 +138,15 @@
 {:then rows}
   <div class="members">
     <Toggles
-      label="Stack members, 2 to 5"
-      options={meta.members.map((m, i) => ({
+      label="Stack members, 2 or more"
+      options={meta.members.map((m) => ({
         value: m.id,
         label: m.name,
-        swatch: memberColor(i),
+        swatch: slots.get(m.id) === null ? undefined : memberColor(slots.get(m.id)),
         detail: (rows.get(m.id)?.length ?? 0) ? undefined : 'no saved games'
       }))}
       {selected}
       min={picked ? MIN_MEMBERS : 0}
-      max={MAX_MEMBERS}
       onchange={(ids) => setParams({ m: ids.join(',') })}
     />
     {#if selected.length && meta.members.length > MIN_MEMBERS}
@@ -160,7 +163,7 @@
           second player is added to the roster and the next update has run.
         </p>
       {:else}
-        <h2>{selected.length ? 'Pick one more player' : 'Pick 2 to 5 players'}</h2>
+        <h2>{selected.length ? 'Pick one more player' : 'Pick 2 or more players'}</h2>
         <p class="muted">
           Choose who is in the stack above. You will see their win rate by stack size, which pairs win
           together, each member's stats with and without the stack, their maps, trends, and the team's
@@ -232,7 +235,7 @@
             <Select
               label="Members present"
               value={presence}
-              options={PRESENCE_OPTIONS}
+              options={presenceOptions}
               onchange={(value) => setParams({ presence: value })}
             />
           {/if}
