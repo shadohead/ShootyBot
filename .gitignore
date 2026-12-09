@@ -69,3 +69,6 @@ Thumbs.db
 # Local data files
 match_rounds.json
 tracker_image.jpeg
+
+# The stats site keeps its source in site/src/lib, which the Python "lib/" rule above would hide.
+!site/src/lib/

@@ -1,0 +1,152 @@
+# Builds the stats site (site/) and publishes it to GitHub Pages.
+#
+# Every run restores the saved match database, asks Henrik for the roster's new
+# matches within a time budget, exports the site's JSON, and deploys. The Pi
+# that runs the bot is not involved.
+#
+# One-time setup:
+#   1. Settings > Pages > Source: GitHub Actions.
+#   2. Secret HENRIK_API_KEY.
+#   3. The roster: commit site/roster.json, or set the repository variable
+#      SHOOTY_ROSTER to the same JSON. See "Stats Site" in CLAUDE.md.
+name: Stats site
+
+on:
+  schedule:
+    # Every 3 hours, off the top of the hour.
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes to spend analysing full matches
+        default: '20'
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'site_export.py'
+      - '.github/workflows/site.yml'
+      - 'trends.py'
+      - 'insights.py'
+      - 'stack_insights.py'
+      - 'position_insights.py'
+      - 'positions.py'
+      - 'valorant_client.py'
+      - 'database.py'
+
+permissions:
+  contents: write # the saved match database is a release asset
+  pages: write
+  id-token: write
+
+# One export at a time: two runs would both start from the same saved state.
+concurrency:
+  group: stats-site
+  cancel-in-progress: false
+
+env:
+  STATE_TAG: site-data
+  STATE_FILE: state/state.db.gz
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install the exporter's dependencies
+        run: pip install -r requirements.txt
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: site/package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - name: Install the site's dependencies
+        working-directory: site
+        run: pnpm install --frozen-lockfile
+
+      - name: Check the site's maths against the bot's
+        run: |
+          python -m pytest -q -p no:cacheprovider tests/unit/test_site_parity.py tests/unit/test_site_export.py
+          cd site
+          pnpm run check
+          pnpm run test
+
+      - name: Restore the saved match database
+        run: |
+          mkdir -p state
+          if gh release download "$STATE_TAG" --pattern state.db.gz --dir state --clobber; then
+            echo "Restored $(du -h "$STATE_FILE" | cut -f1) of saved matches."
+          else
+            echo "::notice::No saved match database yet; starting from Henrik's stored history."
+          fi
+
+      - name: Export the roster's stats
+        id: export
+        env:
+          HENRIK_API_KEY: ${{ secrets.HENRIK_API_KEY }}
+          SHOOTY_ROSTER: ${{ vars.SHOOTY_ROSTER }}
+          DATA_DIR: ${{ runner.temp }}/shooty-data
+          # A code push only needs fresh pages; the schedule does the heavy syncing.
+          MINUTES: ${{ github.event_name == 'push' && '2' || inputs.minutes || '20' }}
+        run: |
+          roster=()
+          if [ -f site/roster.json ]; then roster=(--roster site/roster.json); fi
+          if [ -z "$HENRIK_API_KEY" ]; then
+            echo "::warning::HENRIK_API_KEY is not set, so no stats were exported."
+            exit 0
+          fi
+          if [ ${#roster[@]} -eq 0 ] && [ -z "$SHOOTY_ROSTER" ]; then
+            echo "::warning::No roster (site/roster.json or the SHOOTY_ROSTER variable), so no stats were exported."
+            exit 0
+          fi
+          load=()
+          if [ -f "$STATE_FILE" ]; then load=(--load-state "$STATE_FILE"); fi
+          python site_export.py "${roster[@]}" "${load[@]}" --save-state "$STATE_FILE" \
+            --out site/static/data --minutes "$MINUTES"
+          echo "exported=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the match database
+        if: steps.export.outputs.exported == 'true'
+        run: |
+          if ! gh release view "$STATE_TAG" > /dev/null 2>&1; then
+            gh release create "$STATE_TAG" --title "Stats site data" --prerelease \
+              --notes "The match database the stats site builds from. Replaced by every run of the Stats site workflow."
+          fi
+          gh release upload "$STATE_TAG" "$STATE_FILE" --clobber
+
+      - uses: actions/configure-pages@v6
+        id: pages
+
+      - name: Build the site
+        working-directory: site
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: pnpm run build
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/build
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment
