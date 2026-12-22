@@ -7,10 +7,20 @@ from datetime import datetime, timezone, timedelta
 from heapq import merge
 from operator import itemgetter
 from types import MappingProxyType
-from typing import Dict, List, Mapping, Optional, Any, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Tuple
 from threading import RLock
+import match_failures
+import position_store
+import replay_store
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
-from trends import ANALYSIS_VERSION, TrendRows, parse_started_at
+from trends import (ANALYSED_GAMES, ANALYSIS_VERSION, TrendRows, needs_analysis,
+                    parse_started_at)
+
+
+class AnalysisProgress(NamedTuple):
+    """Of a player's newest competitive games that can be analysed."""
+    analysed: int
+    waiting: int        # the background analysis (match_backfill) will get to these
 
 
 class DatabaseManager:
@@ -76,10 +86,9 @@ class DatabaseManager:
         with self._lock:
             conn = self._get_connection()
             try:
-                from position_store import init_schema as init_position_schema
-                init_position_schema(conn)
-                from replay_store import init_schema as init_replay_schema
-                init_replay_schema(conn)
+                position_store.init_schema(conn)
+                replay_store.init_schema(conn)
+                match_failures.init_schema(conn)
 
                 # Users table
                 conn.execute("""
@@ -959,8 +968,12 @@ class DatabaseManager:
                 conn.close()
     
     # Henrik API persistent storage methods
-    def get_stored_match(self, match_id: str) -> Optional[Dict[str, Any]]:
-        """Get stored match data if it exists"""
+    def get_stored_match(self, match_id: str, touch: bool = True) -> Optional[Dict[str, Any]]:
+        """Get stored match data if it exists.
+
+        The matches read longest ago are the first to leave the cache.
+        Without ``touch`` this read does not count.
+        """
         with self._lock:
             conn = self._get_connection()
             try:
@@ -972,12 +985,12 @@ class DatabaseManager:
                 """, (match_id,)).fetchone()
                 
                 if row:
-                    # Update last_accessed
-                    conn.execute("""
-                        UPDATE henrik_matches SET last_accessed = ? WHERE match_id = ?
-                    """, (now, match_id))
-                    conn.commit()
-                    
+                    if touch:
+                        conn.execute("""
+                            UPDATE henrik_matches SET last_accessed = ? WHERE match_id = ?
+                        """, (now, match_id))
+                        conn.commit()
+
                     return json.loads(row['match_data'])
                 return None
             
@@ -1461,6 +1474,46 @@ class DatabaseManager:
             result[field] = extra.get(field) if result['has_sides'] else None
         result['_started_at_utc'] = parse_started_at(result['started_at'])
         return MappingProxyType(result)
+
+    # --- Analysis of past games (see match_backfill) -------------------------
+
+    def _games_to_have_analysed(self, puuids: List[str], limit: int,
+                                blocked: set) -> List[Mapping[str, Any]]:
+        """One player's newest competitive games, passing over those that
+        can't be analysed."""
+        games = []
+        for row in reversed(self.get_trend_rows(puuids)):
+            if len(games) == limit:
+                break
+            if (row['mode'] == 'competitive' and row['rounds_played']
+                    and not (needs_analysis(row) and row['match_id'] in blocked)):
+                games.append(row)
+        return games
+
+    def get_analysis_progress(self, puuids: List[str],
+                              limit: int = ANALYSED_GAMES) -> AnalysisProgress:
+        """How complete the round stats behind a player's newest ``limit``
+        competitive games are, across all their accounts.
+
+        Games Henrik no longer has are passed over for older ones, so nothing
+        ``waiting`` means there is no more to come than ``analysed``.
+        """
+        games = self._games_to_have_analysed(puuids, limit, match_failures.blocked(self))
+        waiting = sum(needs_analysis(row) for row in games)
+        return AnalysisProgress(len(games) - waiting, waiting)
+
+    def get_matches_to_analyse(self, limit: int = ANALYSED_GAMES) -> List[str]:
+        """Ids of the matches still missing from any linked player's newest
+        ``limit`` competitive games, newest first."""
+        accounts = {}
+        for account in self.get_linked_accounts(list(self.get_linked_puuids())):
+            accounts.setdefault(account['discord_id'], []).append(account['puuid'])
+        blocked = match_failures.blocked(self)
+        missing = {row['match_id']: row['_started_at_utc']
+                   for puuids in accounts.values()
+                   for row in self._games_to_have_analysed(puuids, limit, blocked)
+                   if needs_analysis(row)}
+        return sorted(missing, key=missing.get, reverse=True)
 
     # --- Stacks (stat insights across several players) ----------------------
 

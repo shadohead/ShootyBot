@@ -1,7 +1,8 @@
 """A clock for tests of code that waits: hours of pauses pass in milliseconds.
 
 ``asyncio.sleep`` inside :meth:`VirtualTime.run` moves this clock instead of
-waiting, and everyone who waits wakes in the right order.
+waiting, and everyone who waits wakes in the right order. Work for a thread
+runs in place, so no time passes while it is busy.
 """
 
 import asyncio
@@ -11,6 +12,10 @@ from itertools import count
 from unittest.mock import patch
 
 _real_sleep = asyncio.sleep
+
+
+async def _in_place(function, *args, **kwargs):
+    return function(*args, **kwargs)
 
 
 class VirtualTime:
@@ -45,15 +50,16 @@ class VirtualTime:
 
     async def run(self, work, *modules):
         """Await ``work`` on this clock and return its result."""
-        patches = self.patches(*modules) + [patch('asyncio.sleep', self.sleep)]
+        patches = self.patches(*modules) + [patch('asyncio.sleep', self.sleep),
+                                            patch('asyncio.to_thread', _in_place)]
         for p in patches:
             p.start()
         try:
             task = asyncio.ensure_future(work)
             while not task.done():
-                # Real time for whatever is running, worker threads included;
-                # only then does the clock jump to the next one to wake up.
-                await asyncio.wait({task}, timeout=0.002)
+                # Once everyone is waiting, jump to the next one to wake up.
+                for _ in range(20):
+                    await _real_sleep(0)
                 if not task.done() and self._sleepers:
                     self.now, _, woken = heapq.heappop(self._sleepers)
                     if not woken.done():

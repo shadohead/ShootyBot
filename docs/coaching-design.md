@@ -457,7 +457,6 @@ CREATE TABLE match_moments (
 
 Things to watch:
 
-- `get_trend_rows` does not select `multikills_2k` yet.
 - Changing `trends.py` means regenerating the site's parity files.
 - Games played outside a stack arrive through the 3-hour sync and need round analysis before they count toward a goal.
   The card should say how many are pending.

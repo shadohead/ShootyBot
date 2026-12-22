@@ -258,6 +258,10 @@ SIDE_STATS = frozenset({'atk', 'def', 'atkkd', 'defkd'})
 
 
 ANALYSIS_VERSION = 3
+# How many of a player's newest competitive games the bot keeps analysed in
+# full, however long ago they were played (see match_backfill). Coaching needs
+# about 100 to tell a real change from luck.
+ANALYSED_GAMES = 120
 
 
 def needs_analysis(row: Dict[str, Any]) -> bool:

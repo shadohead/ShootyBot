@@ -22,6 +22,7 @@ The bot follows a clean, modular architecture:
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
+- **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
@@ -534,11 +535,15 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   ends the session and posts its recap; an explicit new `/st` replaces the old one.
 - **4xx responses are returned, not retried** - only 429 (after waiting) and 5xx/network
   errors go through retry with backoff. Henrik's `x-ratelimit-remaining`/`x-ratelimit-reset`
-  headers are honored before sending requests.
+  headers are honored before sending requests. A request counts from when it goes out, not from
+  when it began to wait (`_check_rate_limit`).
+- **Work nobody waits for leaves `api_clients.RATE_RESERVE` requests of the minute to the rest.**
+  Ask `client.seconds_until_room(RATE_RESERVE)` before each request.
+  `client.rate_reserve` does the same for every request of a process and is only for the site's exporter: in the bot it would slow the live tracker.
 - **Adding new statlines**: extend the row dict in `build_match_stats_row()` (and the
   `player_match_stats` schema / `extra` JSON column), then fold it in `aggregate_match_rows()`.
   Historical rows are recomputed from cached match payloads without API calls when present.
-  If a payload has been evicted, re-analysis uses the normal bounded detail-fetch queue and shared Henrik rate limiter.
+  If a payload has been evicted, the background analysis fetches it again (see "Past Games").
   The `extra` JSON column already carries: spike plants/defuses (incl. ninja defuses),
   money spent / loadout values / most expensive death, friendly fire & AFK rounds
   (summed from teammate `damage_events` and per-round `was_afk`; the match-level `behavior`
@@ -579,6 +584,8 @@ The pieces are deliberately separated so each is testable alone:
 
 - **`trends.py`** - pure maths: the stat registry (`STATS`), mode normalisation, filtering, bucketing and the recent-vs-previous comparison.
   Add a stat by adding one `Stat(...)` entry; the select menu, slash choices and chart pick it up.
+  Discord allows 25 choices, and there are 21 stats.
+  `higher_is_better=False` (first death %) turns arrows, colours, "best" and the order of maps and agents around, so anything that ranks a stat has to look at it.
 - **`trend_chart.py`** - matplotlib renderer (lazy import, runs in an executor, returns `None` on failure so the card degrades to text).
 - **`trend_view.py`** - the Components V2 `LayoutView` and its controls.
 - **`commands/trend_commands.py`** - the command and the background sync loop.
@@ -597,13 +604,13 @@ Rules that are easy to break:
 - **Team Deathmatch "team scores" are kill totals, not rounds.**
   Only `trends.ROUND_MODES` get a `rounds_played`.
 - **Data source is the `player_match_light` table** (one small scoreboard row per player per match, every mode), filled by `ValorantClient.sync_light_matches()` from Henrik's `stored-matches` (a few hundred bytes per match) and by `record_match_stats_for_players()` for matches the tracker processed.
-  Round-analysis stats (`trends.RICH_STATS`: KAST, first blood diff, survival, multikills, pistol rounds, attack/defense splits) are LEFT JOINed from `player_match_stats`; gate on `has_rich`, never read a 0 as a measurement.
+  Round-analysis stats (`trends.RICH_STATS`: KAST, first blood diff, first death %, survival, multikills, 2+ kill rounds, pistol rounds, attack/defense splits) are LEFT JOINed from `player_match_stats`; gate on `has_rich`, never read a 0 as a measurement.
 - **Attack/defense stats (`trends.SIDE_STATS`) are inferred, because Henrik's round data has no side field.**
   `ValorantClient._attacking_team_by_round()` takes the team that planted in the first half as the first-half attackers and swaps at the half; an overtime round only gets a side when the spike was planted in it.
   The results live in the `extra` JSON of `player_match_stats` (`atk_rounds`, `atk_wins`, `atk_kills`, `atk_deaths` and the `def_` equivalents).
   Gate on `has_sides` (see `database._trend_row`), which requires current valid analysis and at least one inferred side round.
   `trends.needs_analysis(row)` checks `ANALYSIS_VERSION` and validity; a valid analysis with no inferable sides does not loop through backfill forever.
-  Viewing a rich stat schedules `schedule_rich_backfill()`: a few full matches per run, newest first, one run at a time.
+  Viewing a rich stat calls `schedule_rich_backfill()`, which puts the newest five of its games at the front of the background analysis (see "Past Games").
 - **Henrik's stored history only holds matches requested while they were still in the player's recent list.**
   The cog's background loop re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS`.
   Recent deathmatch and team deathmatch lists are fetched at that cadence (at least one hour), on first sync, and on explicit refresh, through the shared `HENRIK_REQUESTS_PER_MINUTE` limiter.
@@ -622,8 +629,7 @@ Rules that are easy to break:
   Version 3 stops counting self-deaths as kills, reads official assists from `assistant_puuid`, drops the 50+ damage assist fallback, closes clutches at a defuse, measures friendly fire and AFK from rounds, stores draws as undecided, and marks a row invalid unless the player appears in every round.
   Bumping it re-analyses every stored row, so the site's TypeScript constant and parity fixtures move with it (see "Stats Site").
   Missing or incomplete round payloads have unavailable counters stored as NULL; old versions and invalid rows have `has_rich=0` and cannot contribute to trends, insights or stack metrics.
-  The bounded rich backfill processes stale rows from the raw cache when available, otherwise through the usual detail endpoint.
-  Unavailable payloads are skipped for the rest of the process lifetime so they cannot monopolize every batch.
+  Stale rows are done again by the background analysis, from the raw cache when it still has the match, otherwise from Henrik.
   Survival counts every observed surviving round independently of kill, assist or trade qualification for KAST.
   Pistol indexes are 0 and 12 for standard half-length modes and 0 and 4 for Swiftplay; other modes have no pistol measurement.
   `aggregate_match_rows` excludes stale or invalid rich counters and uses measured rounds for KAST, first-blood and survival rates, exposing `analysed_matches` alongside scoreboard totals.
@@ -635,6 +641,28 @@ Rules that are easy to break:
   Modes are packed as indexes into `trend_view._MODE_ORDER`: append to `trends.MODES`, never reorder it.
 - **Someone other than the command's author using a control gets a private copy** (`apply_state`), so exploring never changes the shared message.
 - Day and week buckets follow `TRENDS_TIMEZONE` (default `US/Pacific`).
+
+### Past Games (`match_backfill.py`)
+
+Round stats need a match's full payload, and coaching needs about 100 analysed games per player, so the bot works through past games by itself.
+`ValorantClient.backfill` is one worker that keeps every linked player's newest `trends.ANALYSED_GAMES` (120) competitive games analysed, newest first, one match at a time.
+A player's accounts count together, and one fetched match fills in every linked player who was in it.
+`TrendCommands.cog_load` starts it unless `TRENDS_SYNC_INTERVAL_HOURS` is `0`.
+
+- **The queue is worked out from the database before every match** (`database_manager.get_matches_to_analyse`), so there is no progress to save or to get out of step.
+  A restart carries on, and a newly linked player or a new `ANALYSIS_VERSION` needs nothing extra.
+- **It stays out of the way**: 30 seconds between matches, `RATE_RESERVE` requests of the minute left alone, and nothing while a stack is playing (`count_active_sessions`).
+  Games a card asked for (`ask`) go first and do not wait for the stack to finish, but keep to the reserve.
+- **Raw payloads are not stored.**
+  `ValorantClient.analyse_match` keeps the stat rows, positions and compact replay and drops the payload, and reads a cached copy without marking it as used, so recent matches stay in the 50 MiB cache.
+- **Analysis runs in a worker thread.**
+  Nothing in `record_match_stats_for_players` may need the event loop, and long work must not hold the database lock.
+- **`match_failures` holds matches that could not be analysed**, shared with the site's exporter: tried again after `RETRY_DAYS`, given up on after `MAX_ATTEMPTS`.
+  Only an answer about the match counts (not found, no usable rounds).
+  An outage, a 429 or a bad key makes `fetch_match` raise, and the worker backs off from five minutes to an hour; a match that got no answer `MAX_SILENT` times is noted as well.
+- **`database_manager.get_analysis_progress(puuids)`** tells how complete a player's history is: how many of the newest games are `analysed` and how many are still `waiting`.
+  Games that can't be had are passed over for older ones, so `waiting == 0` means there is no more to come.
+  Pass all of a player's PUUIDs together. It blocks, but takes about a millisecond.
 
 ### Stat Insights (`/shootyinsights`)
 
@@ -778,10 +806,10 @@ Rules that are easy to break:
 - `position_geometry.py` stores only small parsed callouts under DATA_DIR, with a content hash, atomic replacement, last-good fallback and at most one fetch attempt per day, including failed attempts across restarts.
 - Geometry refresh runs in the background and never waits in a card build.
 - `match_round_positions` and `match_position_analysis` retain compact facts and explicit empty-analysis status independently of raw Henrik cache eviction.
-- `ValorantClient._record_positions` runs before the per-player recording loop and on full-match stats paths; rich backfill reuses that recorder.
+- `ValorantClient._record_positions` runs before the per-player recording loop and on full-match stats paths; the analysis of past games reuses that recorder.
 - A rules or geometry change replaces that match's facts atomically; viewing formations schedules at most three retained raw matches on one background worker with zero Henrik calls.
-  Shared games with no analysis under the current rules and geometry (`position_store.unanalysed`) also go to the bounded rich backfill, which fetches full matches through the shared limiter and records positions, and the card footer counts them.
-- Raw `henrik_matches` is size-limited and can be evicted, so missing older analyses cannot always be rebuilt without the existing explicit rich-fetch workflow.
+  Shared games with no analysis under the current rules and geometry (`position_store.unanalysed`) are also asked for from the background analysis (see "Past Games"), which records positions, and the card footer counts them.
+- Raw `henrik_matches` is size-limited and can be evicted, so missing older analyses cannot always be rebuilt without fetching the match again.
 - Positional joins require actual payload team IDs, never the older equal-result fallback, and deduplicate match + team + round.
 - Win rates pool decided round wins/counts, never game percentages; coverage is the classified share of all team-rounds in scope, including excluded and unanalysed ones from saved scoreboard totals.
 - Setup evidence requires 30 decided rounds and five games per group; member comparisons require 20 candidate and 30 other rounds with five games each, and both require 60% of the team-rounds in scope to be classified.
@@ -908,7 +936,8 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - State between runs is one gzip SQLite file, the `state.db.gz` asset of the `site-data` release.
   Raw Henrik payloads are dropped from it; everything else, including practice coverage, is kept.
   A damaged state file fails the run on purpose instead of rebuilding a site with most of its history missing; delete the release asset to start over from Henrik's stored history.
-- A match that cannot be fetched is retried after `RETRY_DAYS` and abandoned after `MAX_ATTEMPTS` (`site_fetch_failures` table).
+- Matches go through `ValorantClient.analyse_match`, like the bot's past games: one that cannot be analysed is retried after `RETRY_DAYS` and abandoned after `MAX_ATTEMPTS` (`match_failures.py`).
+  A run stops asking when Henrik gives no answer three times in a row, and holds that against no match.
 
 **Rules that are easy to break**
 
@@ -916,7 +945,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
   Exported rows carry account keys (`<member id>.<index>`), and a possible lurk by someone off the roster becomes `"other"`.
   The saved state file does hold PUUIDs and is a public release asset on a public repository.
 - **The exporter shares the bot's Henrik key.**
-  It follows the server-reported limit and stops `RATE_RESERVE` requests short of it, so the bot always has room.
+  It follows the server-reported limit and stops `api_clients.RATE_RESERVE` requests short of it, so the bot always has room.
 - **The maths runs in the browser and is a port, not a rewrite.**
   `site/src/lib/stats/` mirrors `trends.py`, `insights.py`, `stack_insights.py` and `position_insights.py` function for function.
   After changing any of those, run `python3 site/parity/generate.py`, then fix the TypeScript until `pnpm exec vitest run` passes in `site/`.
@@ -935,7 +964,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `HENRIK_API_KEY` (required by Henrik), `VALORANT_REGION` (default `na`).
 - `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
-- `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync).
+- `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
 - `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps).
 
 ## Advanced Valorant Statistics & API Analysis

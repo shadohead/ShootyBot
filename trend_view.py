@@ -259,7 +259,7 @@ def _rich_backfill_note(state: TrendState, rows: List[dict], puuids: List[str]) 
     valorant_client.schedule_rich_backfill(pending)
     stat = trends.STATS[state.stat]
     return (f"⏳ {stat.label} needs full match analysis: {len(pending)} of these games "
-            f"aren't analysed yet. A few are processed each time - press 🔄 in a minute")
+            f"aren't analysed yet. The newest are being done now - press 🔄 in a minute")
 
 
 def _control_rows(state: TrendState) -> List[discord.ui.ActionRow]:

@@ -525,30 +525,6 @@ class TestSync:
         (r,) = temp_db.get_trend_rows(['player-1'])
         assert (r['mode'], r['has_rich'], r['headshots']) == ('competitive', 1, 2)
 
-    @pytest.mark.asyncio
-    async def test_rich_backfill_analyses_newest_first_once(self, client, temp_db):
-        from tests.unit.test_henrik_efficiency import build_full_match
-        client.RICH_BACKFILL_BATCH = 1
-        client.get_match_details = AsyncMock(
-            return_value=build_full_match(match_id='new', player_puuid='p1'))
-        rows = [{'match_id': 'old', 'puuid': 'p1', 'started_at': '2026-01-01'},
-                {'match_id': 'new', 'puuid': 'p1', 'started_at': '2026-02-01'}]
-        with patch('valorant_client.database_manager', temp_db):
-            assert client.schedule_rich_backfill(rows) is True
-            assert client.schedule_rich_backfill(rows) is False  # one run at a time
-            await client._rich_backfill_task
-        client.get_match_details.assert_awaited_once_with('new')
-        assert temp_db.get_player_match_stats_for_ids('p1', ['new'])
-
-    @pytest.mark.asyncio
-    async def test_rich_backfill_does_not_retry_failures(self, client, temp_db):
-        client.get_match_details = AsyncMock(return_value=None)
-        rows = [{'match_id': 'gone', 'puuid': 'p1', 'started_at': '2026-01-01'}]
-        with patch('valorant_client.database_manager', temp_db):
-            client.schedule_rich_backfill(rows)
-            await client._rich_backfill_task
-            assert client.schedule_rich_backfill(rows) is False
-
 
 # ---------------------------------------------------------------------------
 # Discord view
