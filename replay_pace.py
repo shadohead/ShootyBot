@@ -76,6 +76,19 @@ class Pace:
         part = self._at(video)
         return part.round + (video - part.video) * part.speed, part.beat
 
+    def when(self, t: float) -> float:
+        """The video time at which the round's clock first shows ``t``."""
+        found = 0.0
+        for part in self._parts:
+            if part.round > t:
+                break
+            if part.speed == 0:
+                if part.round == t:
+                    return part.video
+                continue
+            found = part.video + (t - part.round) / part.speed
+        return min(found, self.length)
+
     def speed(self, video: float) -> float:
         """Times normal speed; 0 while the clock stands still."""
         return self._at(video).speed

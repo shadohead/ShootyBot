@@ -7,6 +7,7 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
 - **Stats**: `/shootystats`, `/shootytrends`, `/shootyinsights` and `/shootystack` chart how players and stacks are doing.
 - **Round replays**: `/shootyreplay` shows a match's rounds like a broadcast for the whole stack: a video of the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
   Videos need `ffmpeg` on the host.
+  They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 
 `/shootyhelp` lists every command.
@@ -87,3 +88,8 @@ sudo ./setup_systemd.sh
 
 This installs `shootybot.service`, which keeps the bot running, and `shootybot-update.timer`, which checks for updates every 15 minutes and waits for a session in progress to finish.
 Logs are in `journalctl -u shootybot.service`, and the unit templates are in `deploy/`.
+
+## Legal
+
+ShootyBot was created under Riot Games' "Legal Jibber Jabber" policy using assets owned by Riot Games.
+Riot Games does not endorse or sponsor this project.

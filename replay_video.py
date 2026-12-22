@@ -4,8 +4,9 @@ It starts when the barriers drop and runs at the speeds ``replay_pace`` gives:
 a pause on every kill, faster in between.
 
 Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
-long the round is. ``ffmpeg`` is a system package (``setup_pi_env.sh`` installs
-it); without it ``available`` is False and the card offers stills only.
+long the round is. The sound ``replay_sound`` mixes goes in as a file beside them.
+``ffmpeg`` is a system package (``setup_pi_env.sh`` installs it); without it
+``available`` is False and the card offers stills only.
 Blocking: run it on the replay worker thread.
 """
 
@@ -18,6 +19,7 @@ import time
 from io import BytesIO
 from typing import List, Optional
 
+import replay_sound
 from replay_chart import HEIGHT, WIDTH, painter_for
 from round_replay import Cast, Story
 
@@ -31,12 +33,12 @@ def available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
-def command(path: str) -> List[str]:
-    """H.264 in an MP4, which every Discord client plays inline."""
+def command(path: str, sound: Optional[str] = None) -> List[str]:
+    """H.264 and AAC in an MP4, which every Discord client plays inline."""
     return [
         "nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS),
-        "-i", "pipe:0", "-an",
+        "-i", "pipe:0", *(["-i", sound, "-c:a", "aac", "-b:a", "96k"] if sound else ["-an"]),
         "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
@@ -44,6 +46,17 @@ def command(path: str) -> List[str]:
         # third of the memory; the picture is mostly still, so little is lost.
         "-threads", "2", "-x264-params", "rc-lookahead=0:mbtree=0:bframes=0:ref=1",
         "-g", str(FPS * KEYFRAME_SECONDS), "-movflags", "+faststart", path]
+
+
+def _soundtrack(path: str, story: Story, cast: Cast, pace, seconds: float,
+                assets) -> Optional[str]:
+    """The round's sound as a file, or None: a silent video beats no video."""
+    try:
+        replay_sound.save(path, replay_sound.cues(story, cast, pace), seconds, assets.sound)
+        return path
+    except Exception:
+        logging.exception("Making a round replay's sound failed")
+        return None
 
 
 def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
@@ -55,12 +68,15 @@ def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
             return None
         folder = tempfile.mkdtemp(prefix="shooty-replay-")
         path, errors = os.path.join(folder, "round.mp4"), os.path.join(folder, "errors.txt")
+        frames = int(painter.pace.length * FPS / 1000) + 1
+        sound = _soundtrack(os.path.join(folder, "round.wav"), story, cast, painter.pace,
+                            frames / FPS, assets)
         started = time.monotonic()
         with open(errors, "wb") as log:
-            process = subprocess.Popen(command(path), stdin=subprocess.PIPE,
+            process = subprocess.Popen(command(path, sound), stdin=subprocess.PIPE,
                                        stdout=subprocess.DEVNULL, stderr=log)
         try:
-            for k in range(int(painter.pace.length * FPS / 1000) + 1):
+            for k in range(frames):
                 process.stdin.write(painter.frame(k * 1000 / FPS).tobytes())
                 if time.monotonic() - started > MAX_SECONDS:
                     raise TimeoutError(f"still drawing after {MAX_SECONDS} s")

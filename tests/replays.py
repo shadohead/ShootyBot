@@ -95,3 +95,6 @@ class FakeAssets:
 
     def armour_icon(self, name):
         return Image.new('RGBA', (64, 64), (255, 255, 255, 255)) if name else None
+
+    def sound(self, name):
+        return None             # so every sound is one made in replay_sound
