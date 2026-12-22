@@ -388,7 +388,7 @@ def progress(goal: Goal, games: Sequence[Dict[str, Any]], now: datetime) -> Prog
     The block is the first games played after the start, in playing order and
     whichever account they were on. A game still waiting for its analysis keeps
     its place, so a verdict never comes from skipping it. One that can't be
-    measured (nobody was hit, or its rounds are incomplete) gives its place up.
+    measured (nobody was hit, or nobody could analyse it) gives its place up.
     """
     counted, waiting = [], []
     for row in games:
@@ -396,8 +396,8 @@ def progress(goal: Goal, games: Sequence[Dict[str, Any]], now: datetime) -> Prog
             continue
         if parts(goal.stat, row):
             counted.append(row)
-        elif (goal.stat in ANALYSED and now - started(row) < GIVE_UP
-              and row.get('analysis_version', 0) != trends.ANALYSIS_VERSION):
+        elif (goal.stat in ANALYSED and trends.needs_analysis(row)
+              and now - started(row) < GIVE_UP):
             waiting.append(row)
         if len(counted) + len(waiting) == goal.block_games:
             break
@@ -452,7 +452,8 @@ class Standing(NamedTuple):
 
     @property
     def low(self) -> bool:
-        return self.spreads < 0
+        """Far enough down to be worth a mention, though it may still be luck."""
+        return self.spreads <= -0.5
 
 
 def standings(games: Sequence[Dict[str, Any]]) -> List[Standing]:

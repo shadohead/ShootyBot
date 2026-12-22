@@ -108,7 +108,7 @@ def _verdict_text(saved: coach_store.SavedGoal, shift: Optional[str]) -> str:
                  + (", so give it longer or try something else." if more else "."))
     else:
         words = (f"**About the same {label} as before**: {now} against {before}. "
-                 + ("Real change often takes more than twenty." if more else
+                 + ("Real change often takes longer." if more else
                     "Forty games is real work, so try coming at it from another side."))
     if shift:
         words += f"\n-# Part of it goes with playing more {ROLES.get(shift, shift)} than before."
@@ -206,9 +206,9 @@ def _form(player: Player, game: dict, before: List[dict], score: Optional[int]
     if behind >= coach.MIN_FORM_GAMES:
         return coach_chart.Form("-", "This game's rounds aren't analysed yet", marks)
     to_go = coach.MIN_FORM_GAMES - behind
-    caption = f"{_plural(to_go, 'more analysed game')} to your Form score"
+    caption = f"Your first score comes in {_plural(to_go, 'analysed game')}"
     if _to_come(player) >= to_go:
-        caption = "Your Form score starts once older games are analysed"
+        caption = "Older games are being analysed for your first score"
     return coach_chart.Form(None, caption, (), None, behind, coach.MIN_FORM_GAMES)
 
 

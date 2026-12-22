@@ -354,10 +354,10 @@ def test_a_review_says_how_far_off_form_is(db):
     review('m229')
     form, *_ = db.drawn[-1]
     assert (form.score, form.analysed, form.needed) == (None, 29, 60)
-    assert form.caption == "31 more analysed games to your Form score"
+    assert form.caption == "Your first score comes in 31 analysed games"
     db.get_analysis_progress = lambda puuids: SimpleNamespace(analysed=30, waiting=40)
     review('m229')
-    assert "once older games are analysed" in db.drawn[-1][0].caption
+    assert "Older games are being analysed" in db.drawn[-1][0].caption
 
 
 def test_a_review_before_the_analysis_is_done(db):
@@ -627,4 +627,4 @@ def test_every_picture_can_be_drawn():
         coach_chart.render_standings("Lately", (row, row._replace(recent=None, shown="")))]
     for picture in drawn:
         image = Image.open(picture)
-        assert image.width == 900 and image.height > 200
+        assert image.width == 900 and image.height > 150

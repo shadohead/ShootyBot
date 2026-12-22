@@ -192,31 +192,34 @@ def _range(c: _Canvas, y: float, value, usual, low, high, color, x0=MARGIN, x1=R
 # One game
 # ---------------------------------------------------------------------------
 
-_FORM_HEIGHT, _TRACK_HEIGHT, _STRIP_HEIGHT = 124, 82, 88
+_FORM_HEIGHT, _NO_FORM_HEIGHT, _TRACK_HEIGHT, _STRIP_HEIGHT = 124, 80, 82, 88
 
 
-def _form(c: _Canvas, top: float, form: Form) -> None:
-    c.text(MARGIN, top + 26, "FORM", 12, _TEXT_SECONDARY, bold=True)
-    if form.score is None:
-        c.text(MARGIN, top + 62, f"{form.analysed}", 32, bold=True)
-        c.text(RIGHT, top + 62, f"{form.needed}", 15, _TEXT_SECONDARY, align='right')
-        c.box(MARGIN, top + 74, RIGHT, top + 84, _SLOT, 5)
-        if form.analysed:
-            across = MARGIN + (RIGHT - MARGIN) * min(form.analysed / form.needed, 1)
-            c.box(MARGIN, top + 74, max(across, MARGIN + 10), top + 84, _BLUE, 5, zorder=3)
-    else:
-        c.text(MARGIN, top + 82, form.score, 52, bold=True)
-        floor, tall, pitch, wide = top + 70, 52, 21, 14
-        left = RIGHT - pitch * len(form.recent) + (pitch - wide)
-        if form.recent:
-            c.line([left - 4, RIGHT + 2], [floor - tall / 2] * 2, _AXIS, 1, (3, 3), zorder=1)
-        for i, (score, result) in enumerate(form.recent):
-            x, last = left + pitch * i, i == form.current
-            c.box(x, floor - max(tall * score / 100, 3), x + wide, floor,
-                  _BLUE if last else _NEUTRAL, 3)
-            c.text(x + wide / 2, floor + 15, result, 12,
-                   _TEXT if last else _TEXT_SECONDARY, bold=last, align='center')
-    c.text(MARGIN, top + 108, form.caption, 13, _TEXT_SECONDARY, fit=RIGHT - MARGIN)
+def _no_form(c: _Canvas, form: Form) -> None:
+    """How far off the first score is, small enough not to be taken for one."""
+    c.text(MARGIN, 26, "FORM", 12, _TEXT_SECONDARY, bold=True)
+    c.text(RIGHT, 26, f"{form.analysed} of {form.needed} games", 12, _TEXT_SECONDARY, align='right')
+    c.box(MARGIN, 36, RIGHT, 44, _SLOT, 4)
+    if form.analysed:
+        across = MARGIN + (RIGHT - MARGIN) * min(form.analysed / form.needed, 1)
+        c.box(MARGIN, 36, max(across, MARGIN + 8), 44, _BLUE, 4, zorder=3)
+    c.text(MARGIN, 64, form.caption, 12, _TEXT_SECONDARY, fit=RIGHT - MARGIN)
+
+
+def _form(c: _Canvas, form: Form) -> None:
+    c.text(MARGIN, 26, "FORM", 12, _TEXT_SECONDARY, bold=True)
+    c.text(MARGIN, 82, form.score, 52, bold=True)
+    floor, tall, pitch, wide = 70, 52, 21, 14
+    left = RIGHT - pitch * len(form.recent) + (pitch - wide)
+    if form.recent:
+        c.line([left - 4, RIGHT + 2], [floor - tall / 2] * 2, _AXIS, 1, (3, 3), zorder=1)
+    for i, (score, result) in enumerate(form.recent):
+        x, last = left + pitch * i, i == form.current
+        c.box(x, floor - max(tall * score / 100, 3), x + wide, floor,
+              _BLUE if last else _NEUTRAL, 3)
+        c.text(x + wide / 2, floor + 15, result, 12,
+               _TEXT if last else _TEXT_SECONDARY, bold=last, align='center')
+    c.text(MARGIN, 108, form.caption, 13, _TEXT_SECONDARY, fit=RIGHT - MARGIN)
 
 
 def _track(c: _Canvas, top: float, track: Track) -> None:
@@ -252,12 +255,13 @@ def _strip(c: _Canvas, top: float, strip: GoalStrip) -> None:
 
 def render_review(form: Form, tracks: Tuple[Track, ...],
                   strip: Optional[GoalStrip]) -> Optional[io.BytesIO]:
-    height = (_FORM_HEIGHT + (_TRACK_HEIGHT + 6) * len(tracks)
+    top = _NO_FORM_HEIGHT if form.score is None else _FORM_HEIGHT
+    height = (top + (_TRACK_HEIGHT + 6) * len(tracks)
               + (_STRIP_HEIGHT + 6) * bool(strip) + 4)
 
     def paint(c):
-        _form(c, 0, form)
-        y = _FORM_HEIGHT
+        (_no_form if form.score is None else _form)(c, form)
+        y = top
         for track in tracks:
             c.rule(y)
             _track(c, y, track)
