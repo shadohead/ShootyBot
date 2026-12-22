@@ -827,8 +827,8 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
                  else 'Attack/defense, KAST and other round stats')
         footer_bits.append(
             f"⏳ {needs} need full match analysis: "
-            f"{len(finding.pending)} of these games aren't analysed yet. A few are "
-            f"processed each time - press 🔄 in a minute")
+            f"{len(finding.pending)} of these games aren't analysed yet. The newest "
+            f"are being done now - press 🔄 in a minute")
     if any(d.sync_failed for d in datas) and finding is not None:
         footer_bits.append("⚠️ Couldn't refresh from the Valorant API - showing saved games")
     footer_bits.extend(_overlap_notes(usable))

@@ -196,10 +196,11 @@ async def test_rich_writers_refresh_previously_cached_light_history(db, monkeypa
     monkeypatch.setattr('valorant_client.HENRIK_API_KEY', '')
     client = ValorantClient()
     match = build_full_match()
-    client.get_match_details = AsyncMock(return_value=match)
+    client.fetch_match = AsyncMock(return_value=match)
     if path == 'backfill':
-        assert client.schedule_rich_backfill(before)
-        await client._rich_backfill_task
+        monkeypatch.setattr('match_backfill.database_manager', db)
+        client.schedule_rich_backfill(before)
+        await client.backfill._task
     else:
         client.get_account_info = AsyncMock(return_value={'puuid': PLAYER})
         ids = [MATCH] if path == 'stats discovery' else []

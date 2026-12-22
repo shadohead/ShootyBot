@@ -471,7 +471,7 @@ async def test_cached_backfill_is_bounded_idempotent_and_never_fetches(tmp_path)
             assert not analyze.called
 
 
-async def test_rich_backfill_reuses_full_match_position_recorder(tmp_path):
+async def test_analysing_a_past_match_records_its_positions(tmp_path):
     from unittest.mock import AsyncMock
 
     db = DatabaseManager(str(tmp_path / "db.sqlite"))
@@ -479,14 +479,32 @@ async def test_rich_backfill_reuses_full_match_position_recorder(tmp_path):
     with (
         patch("valorant_client.database_manager", db),
         patch("position_store.geometry_cache.snapshot", return_value=geometry()),
-        patch.object(
-            client, "get_match_details", AsyncMock(return_value=full_match())
-        ) as fetch,
+        patch.object(client, "fetch_match", AsyncMock(return_value=full_match())),
         patch.object(client, "build_match_stats_row", return_value=None),
     ):
-        await client._run_rich_backfill([dict(match_id="m", puuid="red0")])
-    assert fetch.await_count == 1
+        await client.analyse_match("m", ["red0"])
     assert len(load(db, ["m"])) == 2
+
+
+def test_the_database_stays_usable_while_positions_are_worked_out(tmp_path):
+    from threading import Thread
+
+    db = DatabaseManager(str(tmp_path / "db.sqlite"))
+    free = []
+
+    def analyse(*args):
+        def look():
+            free.append(db._lock.acquire(timeout=1))
+            if free[-1]:
+                db._lock.release()
+        other = Thread(target=look)
+        other.start()
+        other.join()
+        return []
+
+    with patch("position_store.analyze_positions", side_effect=analyse):
+        assert record(db, "m", full_match(), geometry())
+    assert free == [True]
 
 
 def test_environmental_kill_and_later_revive_do_not_change_snapshot():
