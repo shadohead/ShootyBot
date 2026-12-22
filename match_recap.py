@@ -1,11 +1,12 @@
 """The recap of a match: its card, with a few words under it.
 
-The words only say what the card doesn't. When the card can't be made, the
-result still goes out, with a list of who played in the card's place.
+The words only say what the card doesn't. When the card can't be made or
+sent, the rest still goes out, with a list of who played in its place.
 """
 
 import asyncio
 import random
+from copy import deepcopy
 from io import BytesIO
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
@@ -42,6 +43,13 @@ class Recap(NamedTuple):
             parts['file'] = discord.File(BytesIO(self.card.picture), filename="match.jpg",
                                          description=self.card.description)
         return parts
+
+    def in_words(self) -> 'Recap':
+        """The same recap for where its card can't go."""
+        embed = deepcopy(self.embed)        # Embed.copy() would share the fields
+        embed.insert_field_at(1 if self.rank_ups else 0, name="👥 Squad",
+                              value=_who_played(self.squad), inline=False)
+        return self._replace(embed=embed, card=None)
 
 
 class Score(NamedTuple):
@@ -163,7 +171,7 @@ def _embed(match: Dict[str, Any], squad: List[Dict[str, Any]], score: Optional[S
     embed = discord.Embed(description=_facts(match.get('metadata') or {}),
                           color=_COLOR[score.won if score else None])
     fields = [(rank_ups.FIELD, rank_ups.field(squad, promoted)),
-              (HIGHLIGHTS, _highlights(squad, card)) if card else ("👥 Squad", _who_played(squad))]
+              (HIGHLIGHTS, _highlights(squad, card) if card else "")]
     if score and score.won is not None:
         fields.append(comment(score, game_number))
     for name, value in fields:
@@ -203,6 +211,7 @@ async def build(match: Dict[str, Any], members: List[Dict[str, Any]],
     card, (promoted, pending) = await asyncio.gather(drawn(), rank_ups.check(squad, match_id))
     score = card.played if card else _score(match, squad)
     where = metadata.get('map') or "an unknown map"
-    return Recap(_embed(match, squad, score, promoted, game_number, card), match_id,
-                 headline(score, where) if score else f"**Match over** on {where}",
-                 squad, promoted, pending, card)
+    recap = Recap(_embed(match, squad, score, promoted, game_number, card), match_id,
+                  headline(score, where) if score else f"**Match over** on {where}",
+                  squad, promoted, pending, card)
+    return recap if card else recap.in_words()

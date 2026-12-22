@@ -5,9 +5,14 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Optional, Any, Callable, Awaitable, TypeVar
+import aiohttp
 import discord
 import asyncio
 from functools import wraps
+
+
+# What sending a message can end in: Discord says no, or the connection breaks.
+SEND_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 
 
 # Time Utilities

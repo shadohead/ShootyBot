@@ -1,0 +1,75 @@
+"""Who of a match is ours."""
+
+from types import SimpleNamespace
+
+import pytest
+
+import match_squad
+from database import DatabaseManager
+from match_squad import called, members_in, puuid_of, teammates
+from tests.matches import game
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    """A server with members 1 to 4 (4 is a bot), and accounts linked to ids."""
+    db = DatabaseManager(str(tmp_path / 'bot.db'))
+    monkeypatch.setattr(match_squad, 'database_manager', db)
+    members = {i: SimpleNamespace(id=i, bot=i == 4, display_name=f'Member{i}') for i in (1, 2, 3, 4)}
+
+    def link(user_id, puuid):
+        db.create_or_update_user(user_id)
+        db.link_valorant_account(user_id, f'riot-{puuid}', 'NA1', puuid)
+    return SimpleNamespace(guild=SimpleNamespace(get_member=members.get), link=link, db=db)
+
+
+def test_members_are_found_by_their_accounts_in_match_order(server):
+    for user_id, puuid in ((2, 'blue1'), (1, 'red3'), (3, 'someone else'), (4, 'red1'), (99, 'red2')):
+        server.link(user_id, puuid)
+    found = members_in(server.guild, game('r'))
+    assert [(dm['member'].id, puuid_of(dm)) for dm in found] == [(1, 'red3'), (2, 'blue1')]
+    assert (found[0]['account']['username'], found[0]['account']['tag']) == ('riot-red3', 'NA1')
+    assert found[0]['player_data']['puuid'] == 'red3'
+
+
+def test_looking_for_members_asks_once_and_adds_nobody(server, monkeypatch):
+    """It used to look up every member of the server, which made each of them a
+    user in the database and kept the bot from answering anyone meanwhile."""
+    server.link(1, 'red0')
+    connect, asked = server.db._get_connection, []
+    monkeypatch.setattr(server.db, '_get_connection', lambda: asked.append(1) or connect())
+    members_in(server.guild, game('r'))
+    assert len(asked) == 1
+    assert server.db.get_database_stats()['users'] == 1
+
+
+@pytest.mark.parametrize('match', [{}, {'players': {}}, {'players': {'all_players': [{'name': 'x'}]}}])
+def test_a_match_without_players_has_none_of_ours(server, match):
+    assert members_in(server.guild, match) == []
+
+
+def ours(match, *puuids):
+    players = {p['puuid']: p for p in match['players']['all_players']}
+    return [{'member': SimpleNamespace(id=i, display_name=f'_{p}_'), 'account': {'puuid': p},
+             'player_data': players[p]} for i, p in enumerate(puuids)]
+
+
+def test_teammates_are_the_rest_of_the_team():
+    match = game('r')
+    rest = teammates(match, ours(match, 'red0', 'red3'))
+    assert [puuid_of(dm) for dm in rest] == ['red1', 'red2', 'red4']
+    assert rest[0]['member'].id == 'red1' and called(rest[0]) == 'riot-red1'
+    assert called(ours(match, 'red0')[0]) == '\\_red0\\_'
+
+
+def test_without_a_team_nobody_is_a_teammate():
+    match = game('r')
+    members = ours(match, 'red0')
+    members[0]['player_data'] = {}
+    assert teammates(match, members) == [] and teammates(match, []) == []
+
+
+def test_a_teammate_without_a_name_still_has_one():
+    match = game('r')
+    match['players']['all_players'][1].update(name='', puuid=None)
+    assert called(teammates(match, ours(match, 'red0'))[0]) == 'Unknown'

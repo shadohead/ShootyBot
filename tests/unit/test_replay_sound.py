@@ -13,8 +13,10 @@ import replay_assets
 import replay_video
 from replay_assets import Assets
 from replay_pace import Pace
-from replay_sound import (BEEPS, CEILING, VOLUME, CHIME_MS, GUNS, LINES, RATE, RECORDINGS, Cue, Recording,
-                          _loudness, cues, made, save)
+from replay_sound import (BEEP, BEEPS, BLAST, BLOCK, CHIME, CHIME_MS, CHIMES, CREST, DEVICE, GUN,
+                          GUNS, HEADSHOT, LINES, PUNCH, RATE, RECORDINGS, THEIR_CHIME, VOICE,
+                          VOLUME, Cue, Recording, _hold, _loudness, _moments, _power, cues, made,
+                          save)
 from round_replay import SPIKE_MS, Cast, build, tell
 from tests.replays import raw_match
 
@@ -121,38 +123,136 @@ def read(path):
         return np.frombuffer(sound.readframes(sound.getnframes()), np.int16) / 32768
 
 
-def test_sounds_land_where_they_happen_and_never_clip(tmp_path):
+def mixed(tmp_path, found, seconds, recording=lambda name: None):
+    save(str(tmp_path / 'a.wav'), found, seconds, recording)
+    return read(tmp_path / 'a.wav')
+
+
+def decibels(power):
+    return 10 * np.log10(np.maximum(power, 1e-12))
+
+
+def true_peak(track):
+    """In dB, between the samples as well: four times as many of them."""
+    waves = np.fft.rfft(track, 1 << len(track).bit_length())
+    count = 2 * (len(waves) - 1)
+    return 20 * np.log10(np.abs(np.fft.irfft(waves, 4 * count)).max() * 4 + 1e-12)
+
+
+def recorded(name):
+    """Stands in for a recording, as uneven as the real ones: some all attack,
+    some all bass, some long and some short, and cut at any volume."""
+    rng = np.random.default_rng(sorted(RECORDINGS).index(name))
+    t = np.arange(int(RECORDINGS[name].length * RATE)) / RATE
+    if name in GUNS:
+        noise = rng.normal(size=len(t))
+        boom = np.sin(2 * np.pi * rng.uniform(50, 120) * t) * rng.uniform(0, 3)
+        sound = (noise * (1 + rng.uniform(0, 12) * np.exp(-t / .004)) + boom) * np.exp(
+            -t / rng.uniform(.05, .4))
+    elif name in CHIMES:
+        sound = np.sin(2 * np.pi * rng.uniform(150, 900) * t) * np.exp(-t / .4)
+    else:                       # syllables, or the spike's clicks
+        sound = rng.normal(size=len(t)) * (1.1 + np.sin(2 * np.pi * 4 * t))
+        sound = np.convolve(sound, np.ones(12), 'same')
+    sound *= 10 ** (rng.uniform(-30, 0) / 20) / np.abs(sound).max()
+    return (sound * 32767).astype(np.int16).tobytes()
+
+
+SOURCES = pytest.mark.parametrize('recording', [lambda name: None, recorded],
+                                  ids=['made here', 'recorded'])
+LEVELS = {**dict.fromkeys((*GUNS, 'shot', 'knife'), GUN), **dict.fromkeys(CHIMES, CHIME),
+          **dict.fromkeys(LINES, VOICE), 'plant': DEVICE, 'defuse': DEVICE, 'headshot': HEADSHOT,
+          'beep': BEEP, 'explosion': BLAST}
+# Rounds as different as they come: two shots, an ace at once, a plant that goes off,
+# a defuse, and everything on top of everything.
+ROUNDS = {
+    'two shots': [(5, 'red0', 'blue0'), (60, 'red1', 'blue1')],
+    'ace': [(20 + n / 10, 'red0', f'blue{n}') for n in range(5)],
+    'explosion': [(8, 'red0', 'blue0'), (20, 'plant', 'red1'), (30, 'blue1', 'red2')],
+    'defuse': [(10, 'red0', 'blue0'), (20, 'plant', 'red1'), (62, 'defuse', 'blue1')],
+    'long fight': [(4 * n + 3, f'blue{n}', f'red{n}') for n in range(4)] + [
+        (18 + n / 5, 'red4', f'blue{n}') for n in range(5)]}
+
+
+def test_sounds_land_where_they_happen(tmp_path):
     click = np.zeros(RATE, np.int16)
     click[RATE // 2:RATE // 2 + 4800] = 20_000
-    lead = RECORDINGS['plant'].lead
-    save(str(tmp_path / 'a.wav'), [Cue(3_000, 'plant', -20)], 5, lambda name: click.tobytes())
-    track = read(tmp_path / 'a.wav')
+    track = mixed(tmp_path, [Cue(3_000, 'plant', 0)], 5, lambda name: click.tobytes())
     assert len(track) == 5 * RATE
-    assert np.flatnonzero(track)[0] == pytest.approx((3 - lead + .5) * RATE, abs=2)
-
-    many = [Cue(1_000, name, -6) for name in GUNS] + [Cue(-200, 'shot', -6), Cue(9e9, 'beep', -6)]
-    save(str(tmp_path / 'b.wav'), many, 3, lambda name: None)
-    full = CEILING * 10 ** (VOLUME / 20)
-    assert .7 * full < np.abs(read(tmp_path / 'b.wav')).max() <= full
-    save(str(tmp_path / 'c.wav'), [], 1, lambda name: None)
-    assert not read(tmp_path / 'c.wav').any()
+    first = np.flatnonzero(np.abs(track) > .001)[0]
+    assert first == pytest.approx((3 - RECORDINGS['plant'].lead + .5) * RATE, abs=BLOCK)
+    outside = [Cue(-200, 'shot', 0), Cue(-9e9, 'beep', 0), Cue(9e9, 'kill 1', 0)]
+    assert mixed(tmp_path, outside, 3).any()
+    assert not mixed(tmp_path, [], 1).any()
 
 
-def test_a_long_heavy_gun_is_no_louder_than_a_short_sharp_one(tmp_path):
-    def burst(seconds, decay, spike):
-        t = np.arange(int(seconds * RATE)) / RATE
-        sound = np.random.default_rng(1).normal(0, .1, len(t)) * np.exp(-t / decay)
-        sound[:200] *= spike
-        return (np.clip(sound, -1, 1) * 32767).astype(np.int16).tobytes()
-    guns = {'operator': burst(1, .5, 1), 'spectre': burst(.3, .08, 3)}
-    level, peak = {}, {}
-    for name in guns:
-        save(str(tmp_path / 'a.wav'), [Cue(500, name, -20)], 3, guns.get)
-        track = read(tmp_path / 'a.wav')
-        level[name], peak[name] = _loudness(track), np.abs(track).max()
-    assert level['operator'] == pytest.approx(-20 + VOLUME, abs=1)
-    assert level['spectre'] == pytest.approx(level['operator'], abs=2)
-    assert max(peak.values()) < CEILING * 10 ** (VOLUME / 20)
+@SOURCES
+def test_no_sound_sticks_out_and_none_is_lost(tmp_path, recording):
+    loud, attack = {}, {}
+    for name, level in LEVELS.items():
+        track = mixed(tmp_path, [Cue(2_000, name, level)], 8, recording)
+        if track.any():
+            loud[name] = _loudness(track) - VOLUME
+            attack[name] = decibels(_power(track).max()) - VOLUME
+    assert len(loud) > 30
+    assert max(loud.values()) < 1.5 and min(loud.values()) > -8         # next to a gun
+    # However sharp it was, an attack stands little above the sound.
+    assert max(attack.values()) < PUNCH + .5
+    guns = [loud[name] for name in GUNS]
+    assert max(guns) - min(guns) < 3
+
+
+@SOURCES
+@pytest.mark.parametrize('events', ROUNDS.values(), ids=ROUNDS)
+def test_every_round_is_as_loud_as_the_next(tmp_path, events, recording):
+    found = heard(*events)
+    track = mixed(tmp_path, found[2], found[1].length / 1000, recording)
+    # The loudest moment is the same in all of them, however much happens.
+    assert _loudness(track) - VOLUME == pytest.approx(.8, abs=.5)
+    # So is all that is heard, on average.
+    moments = decibels(_moments(track)) - VOLUME
+    assert decibels(np.mean(10 ** (moments[moments > -15] / 10))) == pytest.approx(-3.5, abs=2)
+    assert decibels(_power(track).max()) - VOLUME < PUNCH + .5
+    assert true_peak(track) < VOLUME + PUNCH + CREST + 1
+
+
+def test_stacked_sounds_hit_no_harder_than_one(tmp_path):
+    everything = [Cue(2_000, name, level) for name, level in LEVELS.items()]
+    track = mixed(tmp_path, everything, 8, recorded)
+    assert true_peak(track) < VOLUME + PUNCH + CREST + 1 < -9
+    assert decibels(_power(track).max()) < VOLUME + PUNCH + .5
+    top = np.abs(track).max()
+    assert (np.abs(track) > .999 * top).sum() < 20      # turned down, not cut off flat
+
+
+def test_holding_a_sound_down_adds_nothing_to_it():
+    t = np.arange(RATE) / RATE
+    tone = (4 * np.sin(2 * np.pi * 220 * t) * np.exp(-t / .4)).astype(np.float32)
+    held = tone.copy()
+    _hold(held, 0)
+    waves = np.abs(np.fft.rfft(held * np.hanning(RATE))) ** 2
+    assert np.abs(held).max() < 2.2
+    assert decibels(waves[400:].sum() / waves.sum()) < -60
+
+
+def test_the_announcer_and_chimes_are_clear_of_the_guns(tmp_path):
+    def level(name, others, at, seconds):
+        """How loud ``name`` is over ``others`` while it plays."""
+        both = []
+        for silent in ({name}, set(others)):
+            track = mixed(tmp_path, [Cue(2_000, o, GUN) for o in others] + [Cue(at, name, VOICE)], 6,
+                          lambda n: bytes(len(recorded(n))) if n in silent else recorded(n))
+            both.append(decibels(_power(track)[int(at / 5):int(at / 5 + seconds * 200)].mean()))
+        return both[1] - both[0]
+    for gun in ('operator', 'odin', 'vandal'):
+        assert level('one enemy remaining', [gun], 2_500, 1) > 6
+        assert level('kill 1', [gun], 2_000 + CHIME_MS, .4) > 2
+
+
+def test_the_other_teams_chime_and_the_beeps_stay_behind(tmp_path):
+    loud = [_loudness(mixed(tmp_path, [Cue(1_000, name, level)], 4, recorded)) for name, level in
+            (('kill 1', CHIME), ('kill 1', THEIR_CHIME), ('vandal', GUN), ('beep', BEEP))]
+    assert 2 < loud[0] - loud[1] < 6 and 3 < loud[2] - loud[3] < 9
 
 
 def test_what_cannot_be_fetched_is_made_or_left_out(tmp_path):
@@ -162,7 +262,7 @@ def test_what_cannot_be_fetched_is_made_or_left_out(tmp_path):
     pitch = [np.abs(np.fft.rfft(made(f'kill {n}'))).argmax() for n in range(1, 6)]
     assert pitch == sorted(set(pitch))
     assert made('ace') is None and made('plant') is None
-    save(str(tmp_path / 'a.wav'), [Cue(0, 'ace', -20)], 1, lambda name: None)
+    save(str(tmp_path / 'a.wav'), [Cue(0, 'ace', VOICE)], 1, lambda name: None)
     assert not read(tmp_path / 'a.wav').any()
 
 

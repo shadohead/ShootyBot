@@ -17,11 +17,11 @@ import rank_ups
 from coach import High
 from match_awards import Award
 from match_view import AdvancedStatsButton, MatchViewButton, build_page, headline
-from match_facts import Stand, flow
+from match_facts import flow
 from round_replay import build
 from tests.layouts import controls, shown
 from tests.matches import FakeArt, game, scored, surrendered
-from tests.replays import PLAYERS, raw_match
+from tests.replays import raw_match
 from trend_view import DYNAMIC_ITEMS as TREND_ITEMS
 from valorant_client import valorant_client
 
