@@ -13,6 +13,8 @@ from match_stats_display import (
     player_display_stats,
     recap_view,
 )
+from config import RECAP_ROUNDS
+from replay_view import build_recap_rounds
 
 class UnlinkedPlayer:
     """Stand-in for a squad teammate who hasn't linked a Discord account.
@@ -501,13 +503,33 @@ class MatchTracker:
                 messages.append(await ch.send(embed=embed, view=recap_view(match_id)))
 
             if pending and messages and match_id:
-                task = asyncio.create_task(self._follow_up_rank_ups(
+                self._in_background(self._follow_up_rank_ups(
                     messages, match, discord_members, match_id, rank_ups, pending))
-                self._background_tasks.add(task)
-                task.add_done_callback(self._background_tasks.discard)
+            if messages and match_id and RECAP_ROUNDS:
+                self._in_background(self._post_rounds(messages, guild, match_id))
 
         except Exception as e:
             log_error("sending match results", e)
+
+    def _in_background(self, work) -> None:
+        task = asyncio.create_task(work)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _post_rounds(self, recaps: List[discord.Message], guild: discord.Guild,
+                           match_id: str) -> None:
+        """Reply to each recap with the rounds worth watching. Making the videos
+        takes a while, so the recap never waits for them."""
+        for recap in recaps:
+            try:
+                rounds = await build_recap_rounds(match_id, guild, self.bot)
+                if rounds is None:
+                    logging.info(f"No round of match {match_id} stands out enough to post")
+                    return
+                view, files = rounds
+                await recap.reply(view=view, files=files, silent=True, mention_author=False)
+            except Exception as e:
+                log_error("posting a recap's rounds", e)
     
     async def _create_match_embed(self, match: dict, discord_members: List[Dict], game_number: int = 1,
                                   rank_ups: Optional[Dict[Any, Optional[str]]] = None) -> discord.Embed:

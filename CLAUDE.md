@@ -806,6 +806,10 @@ Rules that are easy to break:
   An older match is rebuilt from the raw cache or with one Henrik detail request.
 - `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).
 - Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
+- **Each recap is followed by the rounds worth watching** (`MatchTracker._post_rounds`, `RECAP_ROUNDS=0` turns it off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
+  A round under `RECAP_WEIGHT` is left out, so a quiet match may get one or none.
+  It is a silent reply posted once the videos are made; the recap never waits for it.
+  The menu under it opens any other round privately, because nobody owns a message the bot posted by itself.
 - All state lives in custom ids (`shooty:rep:...:<match>:<round>:<step>:<play>`); round 0 and step 99 mean "the most telling one".
 
 ### Stats Site (`site/`, `site_export.py`)
@@ -861,6 +865,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync).
+- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps).
 
 ## Advanced Valorant Statistics & API Analysis
 
