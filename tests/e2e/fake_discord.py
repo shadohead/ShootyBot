@@ -1,0 +1,500 @@
+"""A local stand-in for Discord: enough REST and gateway to run the real bot.
+
+discord.py talks to it over HTTP and a websocket exactly as it would to
+Discord. The parts of Discord's contract that Components V2 messages can break
+(flag, field, nesting, count and length rules, unique custom ids, one response
+per interaction) are enforced here, so a card Discord would reject fails the
+test instead of production.
+"""
+
+import asyncio
+import itertools
+import json
+from collections import defaultdict
+
+from aiohttp import WSMsgType, web
+
+GUILD, CHANNEL, VOICE, ROLE, BOT = 100, 200, 300, 400, 999
+V2_FLAG, EPHEMERAL = 1 << 15, 1 << 6
+_CONTAINER_CHILDREN = {1, 9, 10, 12, 13, 14}
+_ALL_PERMISSIONS = str((1 << 53) - 1)
+
+
+def reply(data, status=200):
+    # discord.py only parses a body whose content type is exactly this.
+    return web.Response(body=json.dumps(data).encode(), status=status,
+                        headers={'Content-Type': 'application/json'})
+
+
+class Rejected(Exception):
+    """Discord would answer this request with a 400."""
+
+
+def walk(components):
+    for c in components:
+        yield c
+        yield from walk(c.get('components', []))
+        if c.get('accessory'):
+            yield from walk([c['accessory']])
+        if c.get('component'):
+            yield from walk([c['component']])
+
+
+def _check_button_or_select(c):
+    if c['type'] == 2:
+        if c['style'] == 5:
+            assert c.get('url') and not c.get('custom_id'), "link button needs only a url"
+        else:
+            assert 1 <= len(c['custom_id']) <= 100, "custom_id length"
+        assert c.get('label') or c.get('emoji'), "empty button"
+        assert len(c.get('label') or '') <= 80, "button label too long"
+    else:
+        assert c['type'] in (3, 5, 6, 7, 8), f"type {c['type']} in an action row"
+        assert 1 <= len(c['custom_id']) <= 100, "custom_id length"
+        if c['type'] == 3:
+            assert 1 <= len(c['options']) <= 25, "select needs 1 to 25 options"
+            values = [o['value'] for o in c['options']]
+            assert len(set(values)) == len(values), "duplicate option values"
+            assert sum(bool(o.get('default')) for o in c['options']) <= c.get('max_values', 1)
+            for o in c['options']:
+                assert len(o['label']) <= 100 and len(o.get('description') or '') <= 100
+
+
+def check_message(payload, was_v2=False):
+    """Raise ``Rejected`` for a message body Discord refuses."""
+    v2 = was_v2 or bool(payload.get('flags', 0) & V2_FLAG)
+    components = payload.get('components') or []
+    everything = list(walk(components))
+    try:
+        ids = [c['custom_id'] for c in everything if c.get('custom_id')]
+        assert len(ids) == len(set(ids)), "duplicate custom_id"
+        for c in everything:
+            if c['type'] == 1:
+                kids = c['components']
+                assert 1 <= len(kids) <= 5, "action row size"
+                assert all(k['type'] == 2 for k in kids) or len(kids) == 1, "select shares a row"
+                for k in kids:
+                    _check_button_or_select(k)
+        if not v2:
+            assert all(c['type'] == 1 for c in components), "V2 component without the flag"
+            assert payload.get('content') or payload.get('embeds') or payload.get('attachments')\
+                or 'content' not in payload, "empty message"
+            assert len(payload.get('content') or '') <= 2000
+            return
+        assert not payload.get('content') and not payload.get('embeds'), "content or embeds with V2"
+        assert components, "empty V2 message"
+        assert len(everything) <= 40, f"{len(everything)} components"
+        text = [c['content'] for c in everything if c['type'] == 10]
+        assert all(t for t in text) and sum(map(len, text)) <= 4000, "text display length"
+        for c in everything:
+            if c['type'] == 17:
+                assert c['components'] and all(k['type'] in _CONTAINER_CHILDREN
+                                               for k in c['components']), "container children"
+            if c['type'] == 9:
+                assert 1 <= len(c['components']) <= 3 and c['accessory']['type'] in (2, 11)
+                if c['accessory']['type'] == 2:
+                    _check_button_or_select(c['accessory'])
+    except (AssertionError, KeyError) as e:
+        raise Rejected(f"{type(e).__name__}: {e}")
+
+
+def check_modal(data):
+    try:
+        assert 1 <= len(data['title']) <= 45 and 1 <= len(data['custom_id']) <= 100
+        assert 1 <= len(data['components']) <= 5, "modal size"
+        for label in data['components']:
+            assert label['type'] == 18, "modal child must be a label"
+            assert len(label['label']) <= 45 and len(label.get('description') or '') <= 100
+            inner = label['component']
+            assert inner['type'] in (3, 4, 5, 6, 7, 8, 19, 21, 22, 23)
+            if inner['type'] == 21:
+                assert 2 <= len(inner['options']) <= 10
+    except (AssertionError, KeyError) as e:
+        raise Rejected(f"{type(e).__name__}: {e}")
+
+
+def user(uid, name, bot=False):
+    return {'id': str(uid), 'username': name.lower(), 'global_name': name, 'discriminator': '0',
+            'avatar': None, 'bot': bot}
+
+
+class FakeDiscord:
+    def __init__(self, people):
+        self.people = {uid: user(uid, name) for uid, name in people.items()}
+        self.people[BOT] = user(BOT, 'ShootyBot', bot=True)
+        self.messages = {}            # id -> message payload, as Discord stores it
+        self.interactions = {}        # token -> {'responses', 'original', 'message', ...}
+        self.requests = []            # (method, path) in order
+        self.rejections = []
+        self.commands = {}
+        self.pings = []               # what each new message notified: set of ids
+        self.presences = []
+        self.fail_next = []           # (method, status) to answer once with an error
+        self.edit_delay = 0
+        self._ids = itertools.count(discord_now_snowflake(), 1 << 22)
+        self._ws = None
+        self._seq = 0
+        self.changed = asyncio.Event()
+        self.connected = asyncio.Event()
+
+    # --- lifecycle ---------------------------------------------------------
+
+    async def start(self):
+        app = web.Application()
+        app.router.add_get('/gateway/', self._gateway)
+        app.router.add_route('*', '/api/{path:.*}', self._rest)
+        self._runner = web.AppRunner(app, shutdown_timeout=0.2)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, '127.0.0.1', 0)
+        await site.start()
+        self.port = site._server.sockets[0].getsockname()[1]
+        return self
+
+    async def stop(self):
+        await self._runner.cleanup()
+
+    def member(self, uid):
+        return {'user': self.people[uid], 'roles': [], 'joined_at': '2024-01-01T00:00:00+00:00',
+                'deaf': False, 'mute': False, 'flags': 0, 'nick': None}
+
+    # --- gateway -----------------------------------------------------------
+
+    async def _gateway(self, request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self._ws = ws
+        await ws.send_json({'op': 10, 'd': {'heartbeat_interval': 45000}, 's': None, 't': None})
+        async for msg in ws:
+            if msg.type != WSMsgType.TEXT:
+                continue
+            data = json.loads(msg.data)
+            if data['op'] == 1:
+                await ws.send_json({'op': 11, 'd': None, 's': None, 't': None})
+            elif data['op'] == 2:
+                await self._ready()
+            elif data['op'] == 3:
+                self.presences.append(data['d']['activities'][0]['name'])
+            elif data['op'] == 8:
+                await self.dispatch('GUILD_MEMBERS_CHUNK', {
+                    'guild_id': str(GUILD), 'chunk_index': 0, 'chunk_count': 1,
+                    'members': [self.member(u) for u in self.people],
+                    'nonce': data['d'].get('nonce')})
+        return ws
+
+    async def dispatch(self, name, data):
+        self._seq += 1
+        await self._ws.send_json({'op': 0, 't': name, 's': self._seq, 'd': data})
+
+    async def _ready(self):
+        await self.dispatch('READY', {
+            'v': 10, 'user': self.people[BOT], 'session_id': 's', 'guilds': [{'id': str(GUILD), 'unavailable': True}],
+            'resume_gateway_url': f'ws://127.0.0.1:{self.port}/gateway/',
+            'application': {'id': str(BOT), 'flags': 0}})
+        role = {'id': str(GUILD), 'name': '@everyone', 'permissions': _ALL_PERMISSIONS, 'position': 0,
+                'color': 0, 'colors': {'primary_color': 0}, 'hoist': False, 'managed': False,
+                'mentionable': False, 'flags': 0}
+        await self.dispatch('GUILD_CREATE', {
+            'id': str(GUILD), 'name': 'The Boys', 'owner_id': '1', 'unavailable': False,
+            'member_count': len(self.people), 'large': False, 'features': [], 'emojis': [], 'stickers': [],
+            'roles': [role, {**role, 'id': str(ROLE), 'name': 'shooty', 'position': 1, 'mentionable': True}],
+            'members': [self.member(u) for u in self.people], 'threads': [], 'presences': [], 'voice_states': [],
+            'channels': [
+                {'id': str(CHANNEL), 'type': 0, 'name': 'valorant', 'position': 0, 'permission_overwrites': []},
+                {'id': str(VOICE), 'type': 2, 'name': 'Shooty Room', 'position': 1, 'bitrate': 64000,
+                 'user_limit': 0, 'permission_overwrites': []}],
+            'verification_level': 0, 'default_message_notifications': 0, 'explicit_content_filter': 0,
+            'mfa_level': 0, 'premium_tier': 0, 'nsfw_level': 0, 'preferred_locale': 'en-US',
+            'afk_timeout': 0, 'system_channel_flags': 0, 'stage_instances': [], 'guild_scheduled_events': []})
+        self.connected.set()
+
+    # --- REST --------------------------------------------------------------
+
+    async def _rest(self, request):
+        path = '/' + request.match_info['path'].split('/', 1)[1]
+        self.requests.append((request.method, path))
+        body = await self._body(request)
+        for i, (method, status) in enumerate(self.fail_next):
+            if method == request.method:
+                del self.fail_next[i]
+                return reply({'code': 0, 'message': 'injected'}, status=status)
+        try:
+            status, data = await self._route(request.method, path.strip('/').split('/'), body)
+        except Rejected as e:
+            self.rejections.append((request.method, path, str(e)))
+            status, data = 400, {'code': 50035, 'message': f'Invalid Form Body: {e}'}
+        self.changed.set()
+        return reply(data, status=status) if data is not None else web.Response(status=status)
+
+    @staticmethod
+    async def _body(request):
+        if request.content_type.startswith('multipart'):
+            form = await request.post()
+            return json.loads(form['payload_json'])
+        return await request.json() if request.can_read_body else None
+
+    async def _route(self, method, parts, body):
+        key = (method, parts[0])
+        if parts[:2] == ['users', '@me']:
+            return 200, self.people[BOT]
+        if key == ('GET', 'users'):
+            return 200, self.people[int(parts[1])]
+        if parts[:2] == ['oauth2', 'applications']:
+            return 200, {'id': str(BOT), 'name': 'ShootyBot', 'icon': None, 'description': '', 'bot_public': True,
+                         'bot_require_code_grant': False, 'verify_key': '', 'flags': 0,
+                         'owner': self.people[1], 'team': None}
+        if parts[0] == 'gateway':
+            return 200, {'url': f'ws://127.0.0.1:{self.port}/gateway/', 'shards': 1,
+                         'session_start_limit': {'remaining': 1, 'max_concurrency': 1, 'total': 1, 'reset_after': 0}}
+        if parts[0] == 'applications':
+            self.commands['guild' if 'guilds' in parts else 'global'] = body
+            return 200, [dict(c, id=str(next(self._ids)), application_id=str(BOT), version='1',
+                              description=c.get('description', ''), default_member_permissions=None)
+                         for c in body]
+        if parts[0] == 'channels' and parts[2] == 'messages':
+            return await self._channel_messages(method, parts, body)
+        if parts[0] == 'interactions':
+            return await self._callback(parts[2], body)
+        if parts[0] == 'webhooks':
+            return await self._webhook(method, parts, body)
+        raise Rejected(f"unhandled route {method} {'/'.join(parts)}")
+
+    async def _channel_messages(self, method, parts, body):
+        if method == 'POST':
+            return 200, self._create(body)
+        message = self.messages.get(int(parts[3]))
+        if message is None:
+            return 404, {'code': 10008, 'message': 'Unknown Message'}
+        if len(parts) > 4:           # reactions/{emoji}
+            return 200, []
+        if method == 'PATCH':
+            await asyncio.sleep(self.edit_delay)
+            return 200, self._edit(message, body)
+        if method == 'DELETE':
+            del self.messages[int(parts[3])]
+            return 204, None
+        return 200, message
+
+    def _create(self, body, ephemeral=False, metadata=None):
+        check_message(body)
+        mid = next(self._ids)
+        message = {
+            'id': str(mid), 'channel_id': str(CHANNEL), 'author': self.people[BOT],
+            'content': body.get('content') or '', 'embeds': body.get('embeds') or [],
+            'components': body.get('components') or [], 'attachments': [], 'type': 0, 'pinned': False,
+            'flags': body.get('flags', 0) | (EPHEMERAL if ephemeral else 0), 'mentions': [],
+            'mention_roles': [], 'mention_everyone': False, 'tts': False, 'edited_timestamp': None,
+            'timestamp': '2026-12-21T00:00:00+00:00', 'reactions': []}
+        if metadata:
+            message['interaction_metadata'] = metadata
+        self.messages[mid] = message
+        self.pings.append(self._pinged(body))
+        return message
+
+    def _edit(self, message, body):
+        was_v2 = bool(message['flags'] & V2_FLAG)
+        if was_v2 or body.get('flags', 0) & V2_FLAG:
+            # Fields left out keep their value, so an old text post only
+            # becomes a V2 card if the edit clears its content and embeds.
+            merged = {'content': body.get('content', message['content']),
+                      'embeds': body.get('embeds', message['embeds']),
+                      'components': body.get('components', message['components']),
+                      'flags': body.get('flags', 0)}
+            check_message(merged, was_v2)
+        else:
+            check_message(body)
+        for field in ('content', 'embeds', 'components'):
+            if field in body:
+                message[field] = body[field] or ('' if field == 'content' else [])
+        message['flags'] |= body.get('flags', 0)
+        return message
+
+    def _pinged(self, body):
+        text = (body.get('content') or '') + ' '.join(
+            c['content'] for c in walk(body.get('components') or []) if c['type'] == 10)
+        allowed = body.get('allowed_mentions') or {'parse': ['users', 'roles', 'everyone']}
+        parse = allowed.get('parse', [])
+        hit = {uid for uid in self.people if 'users' in parse and f'<@{uid}>' in text}
+        if 'roles' in parse and f'<@&{ROLE}>' in text:
+            hit.add(ROLE)
+        if 'everyone' in parse and '@everyone' in text:
+            hit.add('everyone')
+        return hit
+
+    async def _callback(self, token, body):
+        state = self.interactions[token]
+        if state['responses']:
+            return 400, {'code': 40060, 'message': 'Interaction has already been acknowledged.'}
+        kind, data = body['type'], body.get('data') or {}
+        if kind == 9:
+            check_modal(data)
+        message = None
+        if kind == 4:
+            message = self._create(data, bool(data.get('flags', 0) & EPHEMERAL), state['metadata'])
+            state['original'] = message
+        elif kind == 5:
+            state['deferred_ephemeral'] = bool(data.get('flags', 0) & EPHEMERAL)
+            state['original'] = None      # the reply to come, not the message clicked
+        elif kind == 7:
+            message = self._edit(state['original'], data)
+        state['responses'].append((kind, data))
+        state['done'].set()
+        response = {'interaction': {'id': state['id'], 'type': 2, 'response_message_id': None}}
+        if message:
+            response['resource'] = {'type': kind, 'message': message}
+        return 200, response
+
+    async def _webhook(self, method, parts, body):
+        state = self.interactions[parts[2]]
+        if method == 'POST':
+            if not state['responses']:
+                return 404, {'code': 10015, 'message': 'Unknown Webhook'}
+            # The first followup to a deferred reply fills that reply in.
+            first = state['responses'][0][0] == 5 and state['original'] is None
+            ephemeral = state.get('deferred_ephemeral') if first else bool(body.get('flags', 0) & EPHEMERAL)
+            message = self._create(body, ephemeral, state['metadata'])
+            state['followups'].append(message)
+            if first:
+                state['original'] = message
+            return 200, message
+        if method == 'PATCH':
+            return 200, self._edit(state['original'], body)
+        return 200, state['original']
+
+    # --- what a person does ------------------------------------------------
+
+    def _new_interaction(self, uid, message=None):
+        token = f"tok{next(self._ids)}"
+        metadata = {'id': str(next(self._ids)), 'type': 2, 'user': self.people[uid],
+                    'authorizing_integration_owners': {}}
+        self.interactions[token] = {'id': str(next(self._ids)), 'responses': [], 'followups': [],
+                                    'original': message, 'metadata': metadata, 'done': asyncio.Event()}
+        return token, {
+            'id': self.interactions[token]['id'], 'application_id': str(BOT), 'token': token, 'version': 1,
+            'guild_id': str(GUILD), 'channel_id': str(CHANNEL), 'locale': 'en-US', 'guild_locale': 'en-US',
+            'channel': {'id': str(CHANNEL), 'type': 0, 'name': 'valorant', 'guild_id': str(GUILD), 'position': 0},
+            'member': {**self.member(uid), 'permissions': _ALL_PERMISSIONS},
+            'app_permissions': _ALL_PERMISSIONS, 'entitlements': [], 'attachment_size_limit': 1 << 24,
+            'authorizing_integration_owners': {}, 'context': 0}
+
+    async def _send(self, token, payload, timeout):
+        await self.dispatch('INTERACTION_CREATE', payload)
+        # Discord gives a bot three seconds; expecting much less keeps a slow
+        # answer from passing just because this machine is quick.
+        await asyncio.wait_for(self.interactions[token]['done'].wait(), timeout)
+        return self.interactions[token]
+
+    async def slash(self, uid, name, timeout=2.5, **options):
+        token, payload = self._new_interaction(uid)
+        command = next(c for c in self.commands['global'] if c['name'] == name)
+        types = {o['name']: o['type'] for o in command.get('options', [])}
+        payload.update(type=2, data={
+            'id': '1', 'name': name, 'type': 1,
+            'options': [{'name': k, 'type': types[k], 'value': v} for k, v in options.items()]})
+        return await self._send(token, payload, timeout)
+
+    async def user_menu(self, uid, name, target, timeout=2.5):
+        token, payload = self._new_interaction(uid)
+        member = {k: v for k, v in self.member(target).items() if k != 'user'}
+        payload.update(type=2, data={
+            'id': '1', 'name': name, 'type': 2, 'target_id': str(target),
+            'resolved': {'users': {str(target): self.people[target]},
+                         'members': {str(target): {**member, 'permissions': '0'}}}})
+        return await self._send(token, payload, timeout)
+
+    async def autocomplete(self, uid, name, option, text):
+        token, payload = self._new_interaction(uid)
+        payload.update(type=4, data={'id': '1', 'name': name, 'type': 1, 'options': [
+            {'name': option, 'type': 3, 'value': text, 'focused': True}]})
+        state = await self._send(token, payload, 2.5)
+        return state['responses'][0][1]['choices']
+
+    async def click(self, uid, message, custom_id, values=None, resolved=None, timeout=2.5):
+        """Use the control whose custom id contains ``custom_id``."""
+        found = [c for c in walk(message['components']) if custom_id in (c.get('custom_id') or '')]
+        assert len(found) == 1, f"{custom_id!r} matches {len(found)} controls"
+        assert not found[0].get('disabled'), f"{custom_id!r} is disabled"
+        token, payload = self._new_interaction(uid, message)
+        data = {'component_type': found[0]['type'], 'custom_id': found[0]['custom_id'], 'id': 1}
+        if values is not None:
+            data['values'] = values
+        if resolved:
+            data['resolved'] = resolved
+        payload.update(type=3, message=json.loads(json.dumps(message)), data=data)
+        return await self._send(token, payload, timeout)
+
+    async def submit(self, uid, modal, answers, message=None):
+        """Send a modal back with ``answers`` in the order of its fields."""
+        token, payload = self._new_interaction(uid, message)
+        labels = []
+        for label, answer in zip(modal['components'], answers):
+            inner = label['component']
+            field = {'type': inner['type'], 'custom_id': inner['custom_id'], 'id': 1, 'value': answer}
+            labels.append({'type': 18, 'id': 1, 'component': field})
+        payload.update(type=5, data={'custom_id': modal['custom_id'], 'components': labels})
+        if message:
+            payload['message'] = json.loads(json.dumps(message))
+        return await self._send(token, payload, 2.5)
+
+    async def typed(self, uid, text):
+        await self.dispatch('MESSAGE_CREATE', {
+            'id': str(next(self._ids)), 'channel_id': str(CHANNEL), 'guild_id': str(GUILD),
+            'author': self.people[uid], 'member': {k: v for k, v in self.member(uid).items() if k != 'user'},
+            'content': text, 'embeds': [], 'components': [], 'attachments': [], 'type': 0, 'pinned': False,
+            'flags': 0, 'mentions': [], 'mention_roles': [], 'mention_everyone': False, 'tts': False,
+            'edited_timestamp': None, 'timestamp': '2026-12-21T00:00:00+00:00'})
+
+    async def react(self, uid, message, emoji, added=True):
+        data = {'user_id': str(uid), 'channel_id': str(CHANNEL), 'message_id': message['id'],
+                'guild_id': str(GUILD), 'emoji': {'id': None, 'name': emoji}, 'type': 0, 'burst': False}
+        if added:
+            data['member'] = self.member(uid)
+        await self.dispatch(f"MESSAGE_REACTION_{'ADD' if added else 'REMOVE'}", data)
+
+    async def join_voice(self, uid, channel=VOICE):
+        await self.dispatch('VOICE_STATE_UPDATE', {
+            'guild_id': str(GUILD), 'channel_id': str(channel) if channel else None, 'user_id': str(uid),
+            'member': self.member(uid), 'session_id': f'v{uid}', 'deaf': False, 'mute': False,
+            'self_deaf': False, 'self_mute': False, 'self_video': False, 'suppress': False,
+            'request_to_speak_timestamp': None})
+
+    async def until(self, condition, what, timeout=4):
+        """Wait for a request to make ``condition()`` true."""
+        async def wait():
+            while not condition():
+                self.changed.clear()
+                if condition():
+                    return
+                try:
+                    await asyncio.wait_for(self.changed.wait(), 0.2)
+                except asyncio.TimeoutError:
+                    pass
+        try:
+            await asyncio.wait_for(wait(), timeout)
+        except asyncio.TimeoutError:
+            raise AssertionError(f"never happened: {what}; rejected: {self.rejections}")
+
+    # --- reading the channel -------------------------------------------------
+
+    def visible(self):
+        """Channel posts everyone sees, oldest first."""
+        return [m for _, m in sorted(self.messages.items()) if not m['flags'] & EPHEMERAL]
+
+    def count(self, since=0):
+        tally = defaultdict(int)
+        for method, _ in self.requests[since:]:
+            tally[method] += 1
+        return dict(tally)
+
+
+def text_of(message):
+    parts = [message.get('content') or '']
+    parts += [c['content'] for c in walk(message.get('components') or []) if c['type'] == 10]
+    for e in message.get('embeds') or []:
+        parts += [e.get('title') or '', e.get('description') or '']
+        parts += [f"{f['name']}\n{f['value']}" for f in e.get('fields', [])]
+    return '\n'.join(p for p in parts if p)
+
+
+def discord_now_snowflake():
+    import time
+    return int(time.time() * 1000 - 1420070400000) << 22

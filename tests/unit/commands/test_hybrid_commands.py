@@ -32,12 +32,11 @@ def valorant_cog():
         return cog
 
 @pytest.mark.asyncio
-@patch('commands.session_commands.add_react_options')
-@patch('commands.session_commands.get_ping_shooty_message')
+@patch('commands.session_commands.party_layout')
 @patch('commands.session_commands.data_manager')
 @patch('commands.session_commands.context_manager')
-async def test_start_session_creates_session(mock_context_manager, mock_data_manager, mock_ping, mock_react, session_cog, mock_discord_context):
-    shooty_context = Mock()
+async def test_start_session_creates_session(mock_context_manager, mock_data_manager, mock_layout, session_cog, mock_discord_context):
+    shooty_context = Mock(channel_id=mock_discord_context.channel.id)
     shooty_context.current_session_id = None
     shooty_context.party_max_size = 5
     shooty_context.game_name = 'Valorant'
@@ -51,7 +50,6 @@ async def test_start_session_creates_session(mock_context_manager, mock_data_man
     mock_data_manager.create_session.return_value = session
     mock_data_manager.get_user.return_value = Mock()
 
-    mock_ping.return_value = 'ping'
     message = AsyncMock()
     message.id = 999
     mock_discord_context.send.return_value = message
@@ -62,18 +60,19 @@ async def test_start_session_creates_session(mock_context_manager, mock_data_man
         channel_id=mock_discord_context.channel.id,
         started_by=mock_discord_context.author.id,
         game_name=shooty_context.game_name,
+        session_id=mock_layout.call_args.args[0].current_session_id,
     )
     mock_context_manager.save_context.assert_any_call(mock_discord_context.channel.id)
-    mock_react.assert_awaited_once_with(message)
+    mock_discord_context.send.assert_awaited_once()
+    assert shooty_context.current_st_message_id == message.id
     assert shooty_context.current_session_id == session.session_id
 
 @pytest.mark.asyncio
-@patch('commands.session_commands.add_react_options')
-@patch('commands.session_commands.get_ping_shooty_message')
+@patch('commands.session_commands.party_layout')
 @patch('commands.session_commands.data_manager')
 @patch('commands.session_commands.context_manager')
-async def test_start_session_existing_session(mock_context_manager, mock_data_manager, mock_ping, mock_react, session_cog, mock_discord_context):
-    shooty_context = Mock()
+async def test_start_session_existing_session(mock_context_manager, mock_data_manager, mock_layout, session_cog, mock_discord_context):
+    shooty_context = Mock(channel_id=mock_discord_context.channel.id)
     shooty_context.current_session_id = 'old'
     shooty_context.party_max_size = 5
     shooty_context.game_name = 'Valorant'
@@ -89,7 +88,6 @@ async def test_start_session_existing_session(mock_context_manager, mock_data_ma
     mock_data_manager.create_session.return_value = session
     mock_data_manager.get_user.return_value = Mock()
 
-    mock_ping.return_value = 'ping'
     message = AsyncMock()
     message.id = 888
     mock_discord_context.send.return_value = message

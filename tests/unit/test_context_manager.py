@@ -202,38 +202,6 @@ class TestShootyContext:
         # Clean up
         del sys.modules['valorant_client']
     
-    def test_get_user_list_string(self, discord_member_factory):
-        """Test formatted user list generation"""
-        # Mock the valorant_client module import
-        import sys
-        mock_valorant_client = Mock()
-        sys.modules['valorant_client'] = mock_valorant_client
-        mock_valorant_client.valorant_client = Mock()
-        mock_valorant_client.valorant_client.is_playing_valorant = Mock(return_value=False)
-        
-        context = ShootyContext(12345)
-        
-        # Create users
-        user1 = discord_member_factory(name="User1")
-        user2 = discord_member_factory(name="User2")
-        user3 = discord_member_factory(name="User3")
-        
-        # Add users to different sets
-        context.add_soloq_user(user1)
-        context.add_soloq_user(user2)
-        context.add_fullstack_user(user3)
-        
-        # Get user list
-        user_list = context.get_user_list_string()
-        
-        # Should contain all users, fullstack users in italics
-        assert "User1" in user_list
-        assert "User2" in user_list
-        assert "*User3*" in user_list  # Fullstack user in italics
-        
-        # Clean up
-        del sys.modules['valorant_client']
-    
     def test_to_dict(self):
         """Test context serialization to dictionary"""
         context = ShootyContext(12345)

@@ -1,10 +1,21 @@
 from typing import List
+import discord
+from discord import app_commands
 from discord.ext import commands
 from context_manager import context_manager
 from handlers.message_formatter import get_kicked_user_message, get_max_party_size_message
 from handlers.reaction_handler import refresh_party_message, serialized_party_command
-from config import MESSAGES
+from party_view import party_members
 from base_commands import BaseCommandCog
+
+
+async def member_autocomplete(interaction: discord.Interaction, current: str
+                              ) -> List[app_commands.Choice[str]]:
+    """The people in this channel's queue."""
+    wanted = (current or "").lower()
+    members = party_members(context_manager.get_context(interaction.channel_id))
+    return [app_commands.Choice(name=m.display_name[:100], value=m.name) for m in members
+            if wanted in m.display_name.lower() or wanted in m.name.lower()][:25]
 
 
 class PartyCommands(BaseCommandCog):
@@ -14,6 +25,7 @@ class PartyCommands(BaseCommandCog):
         name="shootykick", 
         description="Kick user from party by username prefix"
     )
+    @app_commands.autocomplete(username=member_autocomplete)
     @serialized_party_command
     async def kick_user(self, ctx: commands.Context, username: str) -> None:
         """Kick a user from the party by username prefix."""

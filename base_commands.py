@@ -6,7 +6,6 @@ import discord
 from discord.ext import commands
 
 from utils import log_error, safe_embed_field
-from config import MESSAGES
 
 
 class BaseCommandCog(commands.Cog):
@@ -49,7 +48,8 @@ class BaseCommandCog(commands.Cog):
     async def send_embed(self, ctx: Union[commands.Context, discord.Interaction],
                         title: str, description: str = None, color: int = 0x00ff00,
                         fields: List[Dict[str, Any]] = None, thumbnail: str = None,
-                        footer: str = None) -> discord.Message:
+                        footer: str = None, view: discord.ui.View = None,
+                        ephemeral: bool = False) -> discord.Message:
         """Send a standardized embed message."""
         embed = discord.Embed(title=title, description=description, color=color)
         
@@ -68,19 +68,30 @@ class BaseCommandCog(commands.Cog):
         if footer:
             embed.set_footer(text=footer)
         
+        options = {'embed': embed}
+        if view is not None:
+            options['view'] = view
+
         # Handle both Context and Interaction
         if isinstance(ctx, discord.Interaction):
+            if ephemeral:
+                options['ephemeral'] = True
             if ctx.response.is_done():
-                return await ctx.followup.send(embed=embed)
+                return await ctx.followup.send(**options)
             else:
-                return await ctx.response.send_message(embed=embed)
+                return await ctx.response.send_message(**options)
         else:
-            return await ctx.send(embed=embed)
+            # Typed commands have no private replies
+            if ephemeral and getattr(ctx, 'interaction', None):
+                options['ephemeral'] = True
+            return await ctx.send(**options)
     
     async def send_error_embed(self, ctx: Union[commands.Context, discord.Interaction],
-                              title: str, description: str = None) -> discord.Message:
-        """Send a standardized error embed."""
-        return await self.send_embed(ctx, f"❌ {title}", description, color=0xff0000)
+                              title: str, description: str = None,
+                              view: discord.ui.View = None) -> discord.Message:
+        """Send a standardized error embed, privately when Discord allows it."""
+        return await self.send_embed(ctx, f"❌ {title}", description, color=0xff0000,
+                                     view=view, ephemeral=True)
     
     async def send_success_embed(self, ctx: Union[commands.Context, discord.Interaction],
                                 title: str, description: str = None) -> discord.Message:
