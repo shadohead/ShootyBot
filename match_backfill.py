@@ -110,12 +110,12 @@ class MatchBackfill:
                 await self._wait(IDLE_WAIT)
 
     async def _analyse_asked(self):
-        blocked = await asyncio.to_thread(match_failures.blocked, database_manager)
-        rows = {}
-        for row in self._asked:
-            if row['match_id'] not in blocked:
-                rows.setdefault(row['match_id'], row)
         try:
+            blocked = await asyncio.to_thread(match_failures.blocked, database_manager)
+            rows = {}
+            for row in self._asked:
+                if row['match_id'] not in blocked:
+                    rows.setdefault(row['match_id'], row)
             for position, row in enumerate(list(rows.values())[:ASKED_MATCHES]):
                 if position:
                     await asyncio.sleep(ASKED_PAUSE)
@@ -124,7 +124,7 @@ class MatchBackfill:
                 if not await self._analyse(row['match_id'], {row['puuid']}):
                     break           # Henrik is not answering; the next look asks again
         finally:
-            self._asked = []
+            self._asked = []            # also when it failed, or it would try again at once
 
     async def _analyse_next(self):
         waiting = await asyncio.to_thread(database_manager.get_matches_to_analyse)
