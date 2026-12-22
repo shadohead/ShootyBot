@@ -17,6 +17,7 @@ from replay_assets import Assets, parse_index
 from replay_chart import (HEIGHT, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
                           painter_for, render_moment)
 from replay_ground import SIZE, Ground, Tracks
+from replay_magnifier import GLASS, WIDE, Magnifier
 from replay_pace import Pace
 from round_replay import Cast, build, tell
 from tests.replays import FakeAssets, raw_match
@@ -50,24 +51,103 @@ def test_every_moment_draws_and_keeps_its_meaning_colours():
 
 def test_a_player_card_goes_dark_when_they_die_and_the_score_moves_at_the_end():
     painter = painter_for(*told(), FakeAssets())
-    before, after = painter.frame(11_900, 0), painter.frame(12_100, 1)
+    before, after = (painter.frame(painter.pace.beats[1] + ms) for ms in (-50, 50))
     edge = (18, replay_chart.TOP + 8 + replay_chart.CARD_STEP + 30)     # red1's team colour
     assert before.getpixel(edge) == US and after.getpixel(edge) != US
-    playing, over = painter.frame(59_000, 4), painter.frame(61_000, 5)
+    playing, over = (painter.frame(painter.pace.result + ms) for ms in (-50, 50))
     score = (WIDTH - 550, 15, WIDTH - 500, 60)                          # theirs: 0, then 1
     assert playing.crop(score).tobytes() != over.crop(score).tobytes()
 
 
+def on_map(painter, spot, close=None):
+    """Where a player is in the picture: on the map, or in its magnifier."""
+    painter.view = close.view if close else WIDE
+    x, y = painter.point(spot.at)
+    left, top = close.at if close else (0, 0)
+    return round(x + left) + replay_chart.SIDE, round(y + top) + replay_chart.TOP
+
+
+def test_a_kill_points_from_the_killer_to_the_victim_in_the_killers_colour():
+    painter = painter_for(*told(), FakeAssets())
+    for step, killer, victim, colour in ((0, 0, 5, US), (1, 6, 1, THEM)):
+        spots, at = painter.tracks.at(painter.story.beats[step].t), painter.pace.beats[step]
+        close = painter.magnifiers.of[step]
+
+        def middle(picture):
+            a, b = (on_map(painter, spots[i], close) for i in (killer, victim))
+            return picture.getpixel(tuple(round((p + q) / 2) for p, q in zip(a, b)))
+        for picture in (painter.frame(at + 600), painter.still(step)):
+            assert math.dist(middle(picture), colour) < 12
+        # The arrow and the greyed out victim are gone once the clock runs again.
+        assert math.dist(middle(painter.frame(painter.pace.ends[step] + 20)), colour) > 60
+
+
+def test_a_kill_at_no_distance_and_a_death_without_a_killer_still_draw():
+    painter = painter_for(*told(('red', (5, 'red0', 'blue0'), (9, 'blue1', 'blue1'))), FakeAssets())
+    spots = painter.tracks.at(5_000)
+    touching = dict(spots)
+    touching[5] = spots[5]._replace(at=spots[0].at)
+    image = Image.new('RGB', (WIDTH, HEIGHT))
+    painter._kill(image, ImageDraw.Draw(image), painter.story.beats[0], touching, 1)
+    assert painter.still(1).size == (WIDTH, HEIGHT)
+
+
+def test_the_map_stays_whole_and_everyone_on_it_while_a_fight_is_magnified():
+    painter = painter_for(*told(), FakeAssets())
+    step, beat = 0, painter.story.beats[0]
+    spots = {i: s for i, s in painter.tracks.at(beat.t).items() if i not in beat.fallen}
+    points = [painter.ground.pixel(painter.tracks.at(beat.t)[i].at)
+              for i in (beat.actor, beat.victim)]
+    close = Magnifier(0, 1, points)
+    plain = painter._stage(beat.t, step, False, beat, 1, None, 1)
+    painter.magnifiers.of[step] = close
+    for close.at in ((6, 6), (SIZE - GLASS - 6, SIZE - GLASS - 6)):
+        shown = painter._stage(beat.t, step, False, beat, 1, close, 1)
+        left, top = close.at
+        assert shown.crop((left, top, left + GLASS, top + GLASS)).tobytes() != plain.crop(
+            (left, top, left + GLASS, top + GLASS)).tobytes()
+        seen = 0
+        for i, spot in spots.items():
+            x, y = (round(v) for v in painter.ground.pixel(spot.at))
+            if i == beat.actor or (left - 20 < x < left + GLASS + 20
+                                   and top - 20 < y < top + GLASS + 20):
+                continue
+            ring = (x - 14, y)
+            seen += math.dist(shown.getpixel(ring), plain.getpixel(ring)) < 40
+        assert seen
+    # Half way in it is a mix of the two.
+    half = painter._stage(beat.t, step, False, beat, 1, close, .5)
+    assert half.tobytes() not in (shown.tobytes(), plain.tobytes())
+
+
+def test_words_over_the_map_move_out_of_a_magnifiers_way():
+    close = Magnifier(0, 1, [(300, 300), (310, 310)])
+    middle = replay_chart.Painter._middle
+    assert middle(None, 6, 32) == SIZE / 2
+    close.at = (6, 6)
+    assert middle(close, 6, 32) == (SIZE + GLASS) / 2 and middle(close, 500, 66) == SIZE / 2
+    close.at = (SIZE - GLASS - 6, SIZE - GLASS - 6)
+    assert middle(close, 6, 32) == SIZE / 2 and middle(close, 500, 66) == (SIZE - GLASS) / 2
+
+
+def test_a_feed_row_is_split_into_the_two_teams_colours():
+    painter = painter_for(*told(), FakeAssets())
+    row = painter.still(0).crop((replay_chart.SIDE + SIZE + 58, replay_chart.LIST_TOP + 16,
+                                 WIDTH - 16, replay_chart.LIST_TOP + 36))
+    assert row.getpixel((0, 1)) == US and row.getpixel((row.width - 1, 1)) == THEM
+    colours = [c for _, c in row.getcolors(1 << 16)]
+    assert replay_chart._tint(US, .6) in colours and replay_chart._tint(THEM, .6) in colours
+
+
 def test_only_the_video_says_when_it_is_sped_up():
     painter = painter_for(*told(), FakeAssets())
-    badge = (690, 20, 712, 54)
+    fast = next(v for v in range(int(painter.pace.beats[2]), int(painter.pace.beats[3]), 100)
+                if painter.pace.speed(v) > 1)
 
-    def shown(*args, **more):
-        colours = painter.frame(*args, **more).crop(badge).getcolors()
-        return len(colours) > 1
-    assert painter.pace.speed(22_000) > 1 and shown(22_000, 2)
-    assert painter.pace.speed(12_500) == 1 and not shown(12_500, 1)
-    assert not shown(22_000, 2, still=True)
+    def shown(picture):
+        return len(picture.crop((690, 20, 712, 54)).getcolors()) > 1
+    assert shown(painter.frame(fast)) and not shown(painter.frame(painter.pace.beats[1]))
+    assert not shown(painter.still(1))
 
 
 def test_frames_need_no_economy_no_totals_and_no_icons():
@@ -81,8 +161,8 @@ def test_frames_need_no_economy_no_totals_and_no_icons():
         agent_icon = weapon_icon = armour_icon = lambda self, name: None
     story = tell(replay, 1, Cast(replay, {}))._replace(tally=None, side=None)
     painter = painter_for(replay, story, Cast(replay, {}), Bare())
-    for n in range(-1, len(story.beats)):
-        assert painter.frame(story.beats[n].t if n >= 0 else 0, n).size == (WIDTH, HEIGHT)
+    for at in [0, *painter.pace.beats, painter.pace.length]:
+        assert painter.frame(at).size == (WIDTH, HEIGHT)
 
 
 def test_key_moments_stand_alone_and_keep_the_ending_for_last():
@@ -178,6 +258,17 @@ def test_routes_go_around_walls():
     assert path[0] == a and path[-1] == b and max(x for x, _ in path) >= 800
     assert all(ground.clear(p, q) for p, q in zip(path, path[1:]))
     assert ground.metre == pytest.approx(20)
+
+
+def test_a_view_shows_its_part_of_the_picture():
+    ground = Ground(FakeAssets().map_art('Testmap'))
+    assert ground.view(*WIDE) is ground.picture
+    close = ground.view(100, 200, 100, 400)
+    assert close.size == (400, 400)
+    for x, y in ((40, 40), (300, 350), (380, 90)):
+        there = ground.picture.getpixel((round(100 + x / 4), round(200 + y / 4)))
+        assert math.dist(close.getpixel((x, y)), there) < 40
+    assert ground.view(-300, -300, 100, 200).getpixel((5, 5)) == replay_ground.BG    # off the map
 
 
 def test_players_only_slide_at_a_speed_someone_can_run():

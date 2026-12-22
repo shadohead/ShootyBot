@@ -141,7 +141,7 @@ def _events(story: Story, step: Optional[int]) -> str:
     """The round in words, with key moments in bold and ``step`` pointed at.
 
     With no ``step`` it stands beside the video and gives the video's times."""
-    when = Pace(story).to_video if step is None else lambda t: t
+    times = Pace(story).beats if step is None else [beat.t for beat in story.beats]
     lines = []
     for i, beat in enumerate(story.beats):
         tags = ', '.join(tag.text for tag in beat.tags if tag.key not in _PICTURE_ONLY)
@@ -149,7 +149,7 @@ def _events(story: Story, step: Optional[int]) -> str:
         if beat.key:
             tags = f" · **{tags[3:]}**"
         pointer = '▸ ' if i == step else ''
-        lines.append(f"{pointer}`{clock(when(beat.t))}` `{beat.us}v{beat.them}` "
+        lines.append(f"{pointer}`{clock(times[i])}` `{beat.us}v{beat.them}` "
                      f"{_plain(beat.text)}{tags}")
     return '\n'.join(lines)
 
@@ -197,7 +197,7 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         try:
             if play:
                 data = await picture(state.match_id, replay, story, cast, None)
-                big = clock(Pace(story).to_video(story.beats[story.best].t))
+                big = clock(Pace(story).beats[story.best])
                 note = f"These are the video's times, so scrub to {big} for the big moment. " \
                        "The clock in the picture is the round's."
                 if data is None:

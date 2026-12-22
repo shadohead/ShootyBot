@@ -1,7 +1,7 @@
 """A round replay as a real video, to pause and scrub.
 
 It starts when the barriers drop and runs at the speeds ``replay_pace`` gives:
-real time around every kill, plant and defuse, faster in between.
+a pause on every kill, faster in between.
 
 Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
 long the round is. ``ffmpeg`` is a system package (``setup_pi_env.sh`` installs
@@ -55,16 +55,13 @@ def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
             return None
         folder = tempfile.mkdtemp(prefix="shooty-replay-")
         path, errors = os.path.join(folder, "round.mp4"), os.path.join(folder, "errors.txt")
-        started, latest, beats = time.monotonic(), -1, story.beats
+        started = time.monotonic()
         with open(errors, "wb") as log:
             process = subprocess.Popen(command(path), stdin=subprocess.PIPE,
                                        stdout=subprocess.DEVNULL, stderr=log)
         try:
             for k in range(int(painter.pace.length * FPS / 1000) + 1):
-                t = painter.pace.to_round(k * 1000 / FPS)
-                while latest + 1 < len(beats) and beats[latest + 1].t <= t:
-                    latest += 1
-                process.stdin.write(painter.frame(t, latest).tobytes())
+                process.stdin.write(painter.frame(k * 1000 / FPS).tobytes())
                 if time.monotonic() - started > MAX_SECONDS:
                     raise TimeoutError(f"still drawing after {MAX_SECONDS} s")
             process.stdin.close()
