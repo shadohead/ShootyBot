@@ -19,6 +19,8 @@ ACTIVE_SESSION_FRESH_SECS=600
 # systemd unit installed by setup_systemd.sh. When present we restart through
 # systemd instead of the legacy screen session.
 SYSTEMD_SERVICE="shootybot.service"
+# launchd agent installed by setup_launchd.sh on a Mac.
+LAUNCHD_SERVICE="gui/$(id -u)/com.shootybot.bot"
 
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -86,6 +88,40 @@ under_systemd() {
     command -v systemctl >/dev/null 2>&1 && [ -f "/etc/systemd/system/${SYSTEMD_SERVICE}" ]
 }
 
+# True when launchd on a Mac runs the bot from this very folder, so a second
+# checkout for development never touches the live bot.
+under_launchd() {
+    [ "$(uname)" = "Darwin" ] || return 1
+    launchctl print "${LAUNCHD_SERVICE}" 2>/dev/null \
+        | grep -qxF "$(printf '\t')working directory = ${SCRIPT_DIR}"
+}
+
+# When a file last changed, in seconds since 1970 (0 without the file).
+modified_at() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo "0"
+}
+
+# launchd relaunches a bot that exits, but not one that is stuck. The bot
+# touches its health file every 2 minutes and whenever it starts.
+restart_if_stuck() {
+    local age=$(( $(date +%s) - $(modified_at "${HEALTH_CHECK_FILE}") ))
+    if [ "${age}" -gt 900 ]; then
+        log "⚠️ No sign of life from the bot for ${age} s"
+        restart_bot
+    fi
+}
+
+# launchd never rotates logs: keep the end of one that has grown past 20 MB.
+trim_logs() {
+    local file
+    for file in bot.log "${LOG_FILE}"; do
+        if [ "$(wc -c < "${file}" 2>/dev/null || echo 0)" -gt 20000000 ]; then
+            tail -c 2000000 "${file}" > "${file%.log}.old.log"
+            : > "${file}"
+        fi
+    done
+}
+
 # Reinstall the systemd units from the (freshly pulled) deploy/ directory so a
 # change to the timer cadence or service definition actually takes effect. This
 # is what lets THIS change (5 AM -> every 15 min) auto-deploy on the next pull.
@@ -129,6 +165,12 @@ ensure_systemd_units_current() {
 # Restart the bot, preferring systemd; fall back to signaling the process
 # (systemd's Restart= policy relaunches it) and finally to the screen path.
 restart_bot() {
+    if under_launchd; then
+        log "🔁 Restarting via launchd..."
+        launchctl kickstart -k "${LAUNCHD_SERVICE}" >>"${LOG_FILE}" 2>&1
+        return
+    fi
+
     if under_systemd; then
         log "🔁 Restarting via systemd (${SYSTEMD_SERVICE})..."
         if [ "$(id -u)" -eq 0 ] && systemctl restart "${SYSTEMD_SERVICE}" 2>>"${LOG_FILE}"; then
@@ -167,9 +209,7 @@ apply_updates() {
     pre_pull_hash=$(git rev-parse HEAD)
 
     # Pull latest changes
-    git pull origin main 2>&1 | tee -a "${LOG_FILE}"
-
-    if [ $? -eq 0 ]; then
+    if git pull --ff-only origin main >>"${LOG_FILE}" 2>&1; then
         log "✅ Updates applied successfully"
 
         local changed
@@ -183,7 +223,12 @@ apply_updates() {
 
         # Self-deploy: if the systemd unit definitions changed, reinstall them
         # so the new schedule/service takes effect.
-        if echo "${changed}" | grep -qE '^(deploy/|setup_systemd\.sh)'; then
+        if under_launchd; then
+            # Not done from here: the updater would have to replace itself.
+            if echo "${changed}" | grep -qE '^(deploy/.*\.plist|setup_launchd\.sh)$'; then
+                log "🧩 The launchd agents changed. Run once: ${SCRIPT_DIR}/setup_launchd.sh"
+            fi
+        elif echo "${changed}" | grep -qE '^(deploy/|setup_systemd\.sh)'; then
             reinstall_systemd_units
         fi
 
@@ -197,9 +242,9 @@ apply_updates() {
         # Restart the bot to run the new code
         restart_bot
     else
-        log "❌ Failed to apply updates"
-        # Try to restart with current version
-        restart_bot
+        # The running bot is untouched. Restarting it would not help, and would
+        # interrupt people again on every check until the pull works.
+        log "❌ Could not pull the update, staying on the current version"
     fi
 }
 
@@ -212,7 +257,7 @@ is_bot_healthy() {
 
     # If health file exists, ensure it's been updated recently
     if [ -f "$HEALTH_CHECK_FILE" ]; then
-        local last_health=$(stat -c %Y "$HEALTH_CHECK_FILE" 2>/dev/null || echo "0")
+        local last_health=$(modified_at "$HEALTH_CHECK_FILE")
         local current_time=$(date +%s)
         if [[ "$last_health" =~ ^[0-9]+$ ]]; then
             local time_diff=$((current_time - last_health))
@@ -231,6 +276,17 @@ is_bot_healthy() {
 
 # Function to start the bot
 start_bot() {
+    if under_launchd; then
+        restart_bot
+        return
+    fi
+    # Stopping "python bot.py" by name, as below, could hit other programs or a
+    # live bot in another folder on somebody's own computer.
+    if [ "$(uname)" = "Darwin" ]; then
+        monitor_log "ℹ️ On a Mac, install the bot with ./setup_launchd.sh"
+        return 1
+    fi
+
     monitor_log "🚀 Starting bot..."
     
     # Kill any existing screen session first
@@ -271,6 +327,10 @@ start_bot() {
 
 # Function to monitor bot health and restart if needed
 monitor_bot() {
+    if under_launchd; then
+        restart_if_stuck
+        return
+    fi
     if ! is_bot_healthy; then
         monitor_log "⚠️ Bot health check failed - restarting..."
         start_bot
@@ -330,6 +390,12 @@ if [ "$1" = "--force-update" ]; then
         apply_updates
     else
         log "ℹ️ No updates to apply"
+        if under_launchd; then
+            restart_if_stuck
+        fi
+    fi
+    if under_launchd; then
+        trim_logs
     fi
     mark_check_done
     exit 0
