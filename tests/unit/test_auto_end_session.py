@@ -98,11 +98,11 @@ class TestStackStateDoesNotLeakAcrossSessions:
         mock_cm.contexts = {123: context}
         with patch('match_tracker.database_manager', db), \
                 patch('match_tracker.context_manager', mock_cm):
-            await tracker._save_state_to_database()
+            tracker._save_state_to_database()
             assert 123 in db.get_all_stack_states()
 
             tracker.reset_stack_tracking(channel.id)
-            await tracker._save_state_to_database()
+            tracker._save_state_to_database()
 
         assert 123 not in db.get_all_stack_states()
 
@@ -119,9 +119,9 @@ class TestStackStateDoesNotLeakAcrossSessions:
         mock_cm.contexts = {}  # restart: nothing restored for the channel
         with patch('match_tracker.database_manager', db), \
                 patch('match_tracker.context_manager', mock_cm):
-            await tracker._load_state_from_database()
+            tracker._load_state_from_database()
             assert 123 not in tracker.stack_has_played
-            await tracker._save_state_to_database()
+            tracker._save_state_to_database()
         assert 123 not in db.get_all_stack_states()
 
         # Someone runs /st in that channel a few hours later
@@ -130,7 +130,7 @@ class TestStackStateDoesNotLeakAcrossSessions:
         with patch('match_tracker.context_manager', mock_cm), \
                 patch('match_tracker.valorant_client') as mock_client:
             mock_client.is_playing_valorant.return_value = False
-            await tracker._check_inactive_stacks()
+            tracker._forget_empty_queues()
         assert context.current_session_id == 'sess-1'
         assert context.bot_soloq_user_set
 
@@ -148,7 +148,7 @@ class TestStackStateDoesNotLeakAcrossSessions:
         mock_cm.contexts = {123: make_context([make_member()], started_hours_ago=1)}
         with patch('match_tracker.database_manager', db), \
                 patch('match_tracker.context_manager', mock_cm):
-            await tracker._load_state_from_database()
+            tracker._load_state_from_database()
 
         assert tracker.stack_has_played[123] is True
         assert tracker.stack_last_activity[123] is not None

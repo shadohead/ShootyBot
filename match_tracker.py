@@ -138,19 +138,22 @@ class MatchTracker:
                 account['username'], account['tag'], puuid=account.get('puuid'), force_refresh=True)
             for _, account in polled), return_exceptions=True)
 
+        unreadable = set()
         for (member, _), history in zip(polled, histories):
             try:
                 if isinstance(history, BaseException):
                     raise history
                 latest = history[0] if history else {}
-                match_id = latest.get('match_id')
-                if not match_id or self.tracked_members.get(member.id) == match_id:
+                match_id, started = latest.get('match_id'), latest.get('started_at')
+                if (not match_id or match_id in unreadable
+                        or self.tracked_members.get(member.id) == match_id):
+                    continue
+                if (match_id not in server_matches and started and started >= cutoff
+                        and not await self._found_match(guild, match_id)):
+                    unreadable.add(match_id)        # not seen yet, so the next check tries again
                     continue
                 self.tracked_members[member.id] = match_id
                 self._state_dirty = True
-                started = latest.get('started_at')
-                if match_id not in server_matches and started and started >= cutoff:
-                    await self._found_match(guild, match_id)
             except Exception as e:
                 log_error(f"checking matches for {member.display_name}", e)
 
@@ -158,20 +161,21 @@ class MatchTracker:
             if found < cutoff:
                 del server_matches[match_id]
 
-    async def _found_match(self, guild: discord.Guild, match_id: str) -> None:
-        """Keep a new match's stats, and post its recap if enough of us played."""
+    async def _found_match(self, guild: discord.Guild, match_id: str) -> bool:
+        """Keep a new match's stats, and post its recap if enough of us played.
+        False when Henrik can't say what happened in it yet."""
         match = await valorant_client.get_match_details(match_id)
         if not match or not (match.get('metadata') or {}).get('game_length'):
-            return      # not over yet
+            return False
         members = members_in(guild, match)
         valorant_client.record_match_stats_for_players(
             match, [dm['account']['puuid'] for dm in members])
-        if len(members) < MIN_SQUAD:
-            return
-        server_matches = self.recent_matches.setdefault(guild.id, {})
-        server_matches[match_id] = datetime.now(timezone.utc)
-        await self.posts.post(guild, match, members, game_number=len(server_matches))
-        self._note_activity(guild, match, members)
+        if len(members) >= MIN_SQUAD:
+            server_matches = self.recent_matches[guild.id]
+            server_matches[match_id] = datetime.now(timezone.utc)
+            await self.posts.post(guild, match, members, game_number=len(server_matches))
+            self._note_activity(guild, match, members)
+        return True
 
     # -----------------------------------------------------------------------
     # What the queues are up to

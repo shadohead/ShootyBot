@@ -17,7 +17,7 @@ from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
 from match_backfill import MatchBackfill
 from position_geometry import geometry_cache
-from trends import (ANALYSIS_VERSION, ROUND_MODES, needs_analysis, normalize_mode,
+from trends import (ANALYSIS_VERSION, ROUND_MODES, normalize_mode,
                     parse_started_at)
 
 # Henrik/Valorant competitive tier numbers -> human readable names.
@@ -1903,10 +1903,7 @@ class ValorantClient(BaseAPIClient):
             try:
                 geometry_cache.refresh()    # the payload won't be there to do this again
                 self.record_match_stats_for_players(match, puuids)
-                # One player at a time, to never hold the database for long.
-                complete = not any(row['match_id'] == match_id and needs_analysis(row)
-                                   for puuid in puuids
-                                   for row in database_manager.get_trend_rows([puuid]))
+                complete = all(database_manager.is_analysed(puuid, match_id) for puuid in puuids)
             except Exception as e:
                 log_error(f"analysing past match {match_id}", e)
         if not complete:

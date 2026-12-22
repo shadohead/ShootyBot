@@ -15,6 +15,10 @@ atexit.register(shutil.rmtree, os.environ['DATA_DIR'], ignore_errors=True)
 if not os.getenv('LIVE_TESTS'):
     os.environ['BOT_TOKEN'] = os.environ['HENRIK_API_KEY'] = ''
 
+# matplotlib draws the kind of dates it was first imported with, so that must not
+# happen in a test with a frozen clock.
+import matplotlib.dates  # noqa: F401,E402
+
 import config
 import database
 import data_manager

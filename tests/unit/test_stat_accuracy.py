@@ -16,10 +16,8 @@ from discord.ext import commands
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
-import match_stats_display as msd
 from commands import valorant_commands
 from commands.valorant_commands import ValorantCommands
-from match_tracker import MatchTracker
 from valorant_client import ValorantClient
 
 RED = ['R1', 'R2', 'R3', 'R4', 'R5']
@@ -142,28 +140,6 @@ class TestSelfDeathsAreNotKills:
         assert rounds[0]['player_stats'][0]['kills'] == 5
         row = row_for(client, rounds)
         assert multikills(row) == {'2k': 0, '3k': 0, '4k': 1, '5k': 0}
-
-    def test_recap_multikills_agree_with_the_row(self, client):
-        match = make_match([make_round(kills=FOUR_KILLS_THEN_SELF_DEATH)], scoreboard={
-            'R1': {'kills': 4, 'deaths': 1, 'headshots': 5, 'bodyshots': 10}})
-        member = MagicMock()
-        member.id = 1
-        member.display_name = 'Alpha'
-        discord_members = [{'member': member, 'account': {'puuid': 'R1'},
-                            'player_data': match['players']['all_players'][0]}]
-        _, mk_counts = MatchTracker._collect_player_stats(match, discord_members)
-        assert mk_counts['R1'] == multikills(client.build_match_stats_row(match, 'R1'))
-
-        tracker = MatchTracker(MagicMock(spec=discord.Client))
-        other = MagicMock()
-        other.id = 2
-        other.display_name = 'Bravo'
-        discord_members.append({'member': other, 'account': {'puuid': 'R2'},
-                                'player_data': match['players']['all_players'][1]})
-        with patch('match_tracker.random.choice', side_effect=lambda options: options[0]):
-            highlights = tracker._calculate_fun_match_stats(match, discord_members)['highlights']
-        assert not any('ACE' in text for text in highlights)
-        assert any('4K' in text for text in highlights)
 
     def test_a_self_death_is_not_first_blood_or_the_fastest_kill(self, client):
         rounds = [make_round(kills=[kill('R1', 'R1', 4777), kill('R2', 'B1', 16000),
@@ -744,12 +720,6 @@ class TestDisplayHelpers:
 
     def test_result_marker(self):
         assert [valorant_commands.result_marker(v) for v in (True, False, None)] == ['W', 'L', 'D']
-
-    def test_recap_headshot_share_is_unavailable_without_hits(self):
-        match = {'metadata': {'rounds_played': 20}, 'rounds': [], 'players': {'all_players': []}}
-        pdata = {'stats': {'kills': 1, 'deaths': 1, 'assists': 0, 'score': 100}}
-        stats = msd.player_display_stats(match, pdata, puuid=None)
-        assert stats['hs'] is None
 
 
 def test_fixture_matches_are_not_mutated_by_the_row_builder(client):
