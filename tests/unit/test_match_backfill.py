@@ -3,6 +3,7 @@ sees every request, over simulated hours and weeks."""
 
 import asyncio
 import copy
+import sqlite3
 from collections import Counter
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
@@ -427,3 +428,28 @@ async def test_games_analysed_with_made_up_rounds_are_done_again(world, db):
     (after,) = db.get_trend_rows(['ana'])
     assert after['has_rich'] and after['observed_rounds'] == 2
     assert world.henrik.match_ids == ['surrender']
+
+
+async def test_a_poorer_answer_never_replaces_a_good_one(world):
+    world.play('shared', 'ana', 'bo')
+    await world.run(1)
+    good = world.db.get_player_match_stats_for_ids('ana', ['shared'])['shared']
+    assert good['extra']['analysis_valid'] and good['kast_rounds']
+    poor = dict(world.henrik.answers['shared'], rounds=[])
+    assert world.client._analyse_payload('shared', poor, ['ana', 'bo'])
+    assert world.db.get_player_match_stats_for_ids('ana', ['shared'])['shared'] == good
+
+
+async def test_a_database_that_cannot_be_read_is_not_asked_over_and_over(world, monkeypatch):
+    world.play('old', 'ana')
+    tries, blocked = [], match_failures.blocked
+
+    def broken(db):
+        tries.append(world.clock.now)
+        if len(tries) > 20:         # it would never end
+            return blocked(db)
+        raise sqlite3.OperationalError('unable to open database file')
+    rows = world.db.get_trend_rows(['ana'])
+    monkeypatch.setattr(match_failures, 'blocked', broken)
+    await world.run(lambda: world.client.schedule_rich_backfill(rows), 0.01)
+    assert 1 <= len(tries) <= 2

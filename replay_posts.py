@@ -22,7 +22,7 @@ from replay_studio import MATCH, RECAP, studio
 from replay_view import (STARRED, AnyRoundSelect, _card, _options, _plain, _result, _tell, _title,
                          still)
 from round_replay import HALF, Cast, Story, key_rounds, recap_rounds
-from utils import log_error
+from utils import SEND_ERRORS, log_error
 
 PAGE_BYTES = replay_video.MAX_BYTES     # Discord takes 10 MB, and counts more than the videos
 PAGE_ROUNDS = 10                # files in one message; also far below 40 components
@@ -153,7 +153,7 @@ async def _open_thread(recap: discord.Message, name: str) -> Optional[discord.Th
         if _may_open(recap):
             return await recap.create_thread(name=name[:100], auto_archive_duration=1440)
         reason = "not allowed here"
-    except discord.HTTPException as e:
+    except SEND_ERRORS as e:
         reason = str(e)
     if recap.channel.id not in _no_threads:
         _no_threads.add(recap.channel.id)
@@ -216,7 +216,7 @@ async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Gu
             try:
                 await recap.reply(view=_watch_card(match_id, replay, cast, told, rounds, thread),
                                   files=_files(rounds), silent=True, mention_author=False)
-            except discord.HTTPException as e:
+            except SEND_ERRORS as e:
                 log_error("posting a recap's rounds", e)
         del rounds
 
@@ -230,9 +230,11 @@ async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Gu
                         await thread.send(view=_page_card(replay, told, page, opens),
                                           files=_files(page), silent=True,
                                           allowed_mentions=discord.AllowedMentions.none())
-                except discord.HTTPException as e:      # it may have been deleted
-                    log_error("posting all rounds of a match", e)
+                except (discord.NotFound, discord.Forbidden) as e:      # deleted, or locked
+                    log_error("posting all rounds of a match, so the rest is left out", e)
                     threads[i] = None
+                except SEND_ERRORS as e:
+                    log_error("posting some rounds of a match", e)
     finally:
         for video in videos.values():
             video.cancel()

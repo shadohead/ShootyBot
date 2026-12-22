@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 import pytest
 
@@ -139,3 +140,26 @@ async def test_a_thread_is_named_and_may_still_be_refused(monkeypatch):
     refused = discord.Forbidden(MagicMock(status=403), 'no')
     message.create_thread.side_effect = refused
     assert await replay_posts._open_thread(message, 'All rounds') is None
+
+
+# --- when a message can't be sent ---------------------------------------------
+
+@pytest.mark.parametrize('error, tries', [
+    (aiohttp.ServerDisconnectedError(), 5), (discord.NotFound(MagicMock(status=404), 'gone'), 1)],
+    ids=['the connection broke', 'the thread was deleted'])
+async def test_one_lost_message_does_not_cost_the_rest(monkeypatch, error, tries):
+    replay, told = match(30)
+    sent = []
+
+    async def send(**message):
+        sent.append(len(message['files']))
+        if len(sent) == 1:
+            raise error
+    message = recap()
+    message.reply = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+    message.create_thread.return_value = SimpleNamespace(jump_url='https://discord.test/1', send=send)
+    monkeypatch.setattr(replay_posts, '_tell', AsyncMock(
+        return_value=(replay, Cast(replay, {'red0': 'Ming'}), told)))
+    monkeypatch.setattr(replay_posts.studio, 'video', AsyncMock(return_value=b'v'))
+    await replay_posts.follow([message], 'm1', None, None)
+    assert len(sent) == tries
