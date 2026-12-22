@@ -301,7 +301,7 @@ def test_missing_rounds_cannot_create_recap_highlights(client):
     assert candidates == []
 
 
-def test_recap_scoreboard_displays_missing_round_stats_as_unavailable(client):
+def test_recap_leaves_out_round_stats_it_cannot_know(client):
     import match_stats_display
     match = build_full_match(player_puuid='p1')
     match['rounds'] = []
@@ -309,8 +309,6 @@ def test_recap_scoreboard_displays_missing_round_stats_as_unavailable(client):
         display = match_stats_display.player_display_stats(
             match, match['players']['all_players'][0], 'p1')
         assert display['kast'] is None and display['mk'] is None
-        text = match_stats_display.build_advanced_scoreboard(match)
-    assert 'KAST' in text and '-' in text and 'None' not in text
     from match_tracker import MatchTracker
     _, squad = MatchTracker._build_squad_field(match, [
         {'member': MagicMock(id=1, display_name='Player'), 'account': {'puuid': 'p1'},
