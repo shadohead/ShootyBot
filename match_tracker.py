@@ -524,7 +524,7 @@ class MatchTracker:
             try:
                 rounds = await build_recap_rounds(match_id, guild, self.bot)
                 if rounds is None:
-                    logging.info(f"No round of match {match_id} stands out enough to post")
+                    logging.info(f"No round of match {match_id} can be shown")
                     return
                 view, files = rounds
                 await recap.reply(view=view, files=files, silent=True, mention_author=False)

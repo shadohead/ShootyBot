@@ -130,6 +130,29 @@ def test_words_over_the_map_move_out_of_a_magnifiers_way():
     assert middle(close, 6, 32) == SIZE / 2 and middle(close, 500, 66) == (SIZE - GLASS) / 2
 
 
+@pytest.mark.parametrize('killer,victim,starts', [
+    ('runic', 'BeeHappy', ('runic', 'BeeHappy')),
+    ('runic', 'HARMFULHALIBUT92', ('runic', 'HARM')),       # only the long one is cut
+    ('HARMFULHALIBUT92', 'runic', ('HARM', 'runic')),
+    ('drk knight dummo', 'StealthShampoo', ('drk', 'Stea'))])
+def test_both_names_in_the_feed_can_be_told(monkeypatch, killer, victim, starts):
+    replay, story, cast = told(('red', (5, 'red0', 'blue0')),
+                               names={'red0': killer, 'blue0': victim})
+    painter, drawn, text = painter_for(replay, story, cast, FakeAssets()), [], ImageDraw.ImageDraw.text
+
+    def spy(self, xy, words, *args, **kwargs):
+        drawn.append((words, xy[0], self.textlength(words, font=kwargs['font'])))
+        return text(self, xy, words, *args, **kwargs)
+    monkeypatch.setattr(ImageDraw.ImageDraw, 'text', spy)
+    image = Image.new('RGB', (WIDTH, HEIGHT))
+    painter._feed_row(image, ImageDraw.Draw(image), story.beats[0],
+                      replay_chart.SIDE + SIZE + 16, WIDTH - 16, 300, True)
+    _, (first, left, wide), (second, right, width) = drawn
+    for words, name, start in zip((first, second), (killer, victim), starts):
+        assert words == name or (name != 'runic' and words[-1] == '…' and words.startswith(start))
+    assert left + wide < right - width
+
+
 def test_a_feed_row_is_split_into_the_two_teams_colours():
     painter = painter_for(*told(), FakeAssets())
     row = painter.still(0).crop((replay_chart.SIDE + SIZE + 58, replay_chart.LIST_TOP + 16,
