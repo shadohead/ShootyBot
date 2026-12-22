@@ -15,6 +15,7 @@ from match_facts import Facts, flow
 from match_page import VIEWS, Page, render_view
 from replay_chart import BG
 from round_replay import Cast, build, stories
+from tests.drawings import check_words, words_of
 from tests.matches import FakeArt, game
 from tests.replays import PLAYERS, raw_match
 
@@ -121,35 +122,14 @@ def test_rounds_keep_inside_the_picture_whatever_their_number():
         assert columns.starts == sorted(columns.starts) and columns.tile > 8
 
 
-def words_of(monkeypatch, draw):
-    """Every text a drawing puts on its picture, with the box it takes."""
-    from PIL import ImageDraw
-    seen, original = [], ImageDraw.ImageDraw.text
-
-    def text(self, xy, words, *args, **kwargs):
-        if self.im.size[0] == match_card.WIDTH:
-            seen.append((words, self.textbbox(xy, words, font=kwargs["font"],
-                                              anchor=kwargs.get("anchor"))))
-        return original(self, xy, words, *args, **kwargs)
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
-    draw()
-    monkeypatch.undo()
-    return seen
-
-
 @pytest.mark.parametrize("name", MATCHES)
 def test_no_words_overlap_or_leave_the_picture(monkeypatch, name):
     page = telling(MATCHES[name]())
     highs = {page.ours[0]: ("fdr", "A stat with a long name", "80%", "45%", 2.4)}
     drawings = {"card": lambda: card(page, highs),
                 **{view: lambda view=view: render_view(view, page) for view in VIEWS}}
-    for what, draw in drawings.items():
-        boxes = words_of(monkeypatch, draw)
-        assert boxes
-        for k, (words, (x0, y0, x1, y1)) in enumerate(boxes):
-            assert x0 >= 0 and x1 <= match_card.WIDTH, (what, words)
-            for other, (a0, b0, a1, b1) in boxes[:k]:
-                assert x1 <= a0 or a1 <= x0 or y1 <= b0 or b1 <= y0, (what, words, other)
+    for draw in drawings.values():
+        check_words(monkeypatch, draw)
 
 
 def test_what_is_not_known_is_a_dash(monkeypatch):
