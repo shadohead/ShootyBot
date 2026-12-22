@@ -85,6 +85,12 @@ def text(key: str, number: float) -> str:
     return trends.format_value(stat(key), number)
 
 
+def brief(key: str, number: float) -> str:
+    """A number where decimals would only be noise, as in a range or one game."""
+    known = stat(key)
+    return trends.format_value(known._replace(decimals=0) if known.unit == '%' else known, number)
+
+
 def better(key: str) -> int:
     return 1 if stat(key).higher_is_better else -1
 
@@ -150,7 +156,7 @@ def baseline(key: str, games: Sequence[Dict[str, Any]]) -> Optional[Usual]:
 # ---------------------------------------------------------------------------
 
 NOTABLE = 1.28                  # spreads from usual before a game's stat is worth a word
-HIGH = 2.25                     # ...and before the channel hears it, about one game in ten
+STANDOUT = 1.64                 # ...and before the recap says it, for two or three players of five
 MIN_ROLE_GAMES = 20
 RoleOf = Callable[[Optional[str]], Optional[str]]
 
@@ -179,21 +185,22 @@ def _slope(found: Sequence[Tuple[float, float, float]]) -> Tuple[float, float]:
 
 
 def compare(key: str, game: Dict[str, Any], before: Sequence[Dict[str, Any]],
-            role_of: RoleOf = lambda agent: None) -> Optional[Comparison]:
+            role_of: RoleOf = lambda agent: None,
+            level: Sequence[str] = SCORELINE) -> Optional[Comparison]:
     """How ``game`` compares with the ones ``before`` it, or None when the game
     or the player's history can't say.
 
     Compared with games in the same role once there are enough, because what an
-    agent does decides most openings and assists. The stats that mostly
-    describe the scoreline are compared with what the player usually does when
-    their team wins that share of the rounds.
+    agent does decides most openings and assists. The stats in ``level`` are
+    compared with what the player usually does when their team wins that share
+    of the rounds.
     """
     mine = parts(key, game)
     history = [(p, r) for p, r in ((parts(key, r), r) for r in before) if p][-BASELINE_GAMES:]
     if mine is None or len(history) < MIN_USUAL_GAMES:
         return None
     slope = mean = 0.0
-    if key in SCORELINE:
+    if key in level:
         slope, mean = _slope([(t, b, rounds_won(r)) for (t, b), r in history])
 
     def level_out(p, row):
@@ -222,37 +229,35 @@ class Review(NamedTuple):
     all: Tuple[Comparison, ...]
 
 
+def _compare_all(game, before, role_of, **how) -> Tuple[Comparison, ...]:
+    return tuple(c for c in (compare(key, game, before, role_of, **how) for key in REVIEW) if c)
+
+
 def review(game: Dict[str, Any], before: Sequence[Dict[str, Any]],
            role_of: RoleOf = lambda agent: None) -> Review:
     """The one thing that went best and the one that went worst, when far enough
     from usual to mean something."""
-    found = tuple(c for c in (compare(key, game, before, role_of) for key in REVIEW) if c)
+    found = _compare_all(game, before, role_of)
     best = max(found, key=lambda c: c.spreads, default=None)
     worst = min(found, key=lambda c: c.spreads, default=None)
     return Review(best if best and best.spreads >= NOTABLE else None,
                   worst if worst and worst.spreads <= -NOTABLE else None, found)
 
 
-class High(NamedTuple):
-    """A stat far above someone's usual, as the public recap prints it."""
-    stat: str
-    label: str
-    value: str
-    usual: str
-    spreads: float
+def standouts(game: Dict[str, Any], before: Sequence[Dict[str, Any]],
+              role_of: RoleOf = lambda agent: None
+              ) -> Tuple[Optional[Comparison], Optional[Comparison]]:
+    """What the recap says about a game: the stat furthest above usual and the
+    one furthest below, each only when it is ``STANDOUT`` away.
 
-
-def high(game: Dict[str, Any], before: Sequence[Dict[str, Any]],
-         role_of: RoleOf = lambda agent: None) -> Optional[High]:
-    """The game's best stat when it is far above usual with and without allowing
-    for the scoreline: the channel reads it next to the plain usual."""
-    def by(c):
-        return min(c.spreads, c.plain_spreads)
-    best = max(review(game, before, role_of).all, key=by, default=None)
-    if best is None or by(best) < HIGH:
-        return None
-    return High(best.stat, stat(best.stat).label, text(best.stat, best.value),
-                text(best.stat, best.plain), round(by(best), 1))
+    It has to be that far both from the plain usual, which is what gets printed,
+    and from what the player usually does at that scoreline, whichever stat it
+    is. Otherwise a whole team would get a line for losing badly together."""
+    found = _compare_all(game, before, role_of, level=REVIEW)
+    best = max(found, key=lambda c: min(c.spreads, c.plain_spreads), default=None)
+    worst = min(found, key=lambda c: max(c.spreads, c.plain_spreads), default=None)
+    return (best if best and min(best.spreads, best.plain_spreads) >= STANDOUT else None,
+            worst if worst and max(worst.spreads, worst.plain_spreads) <= -STANDOUT else None)
 
 
 # ---------------------------------------------------------------------------

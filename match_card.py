@@ -26,8 +26,9 @@ INNER = WIDTH - 2 * PAD
 SMALL = 26                      # about 9.5 px on a phone
 HEAD = 336                      # the painting with the result on it
 FACE = 92
-ROW, HIGH, GAP = 116, 38, 10    # a player's row, a coach's line in it, between two rows
+ROW, NOTE, GAP = 116, 38, 10    # a player's row, a coach's line in it, between two rows
 GOLD = (250, 199, 72)           # the best in the squad
+WORK = (236, 131, 60)           # something to work on
 # The columns: name, and where it is centred
 COLUMNS = (("K / D / A", 628), ("ACS", 768), ("HS", 868), ("KAST", 972))
 NAME_END = 520                  # where a name has to stop
@@ -278,16 +279,48 @@ def _best(lines) -> Dict[str, int]:
     return best
 
 
-def high_text(high) -> str:
-    """A coach's high (stat, label, value, usual, spreads) as a phrase."""
-    words = {"hs": "headshots", "acs": "ACS", "adr": "damage a round", "kast": "KAST"}.get(high[0])
-    if words:
-        return f"{high[2]} {words}, usually {high[3]}"
-    return f"{high[1]}: {high[2]}, usually {high[3]}"
+@lru_cache(maxsize=64)
+def note_mark(mark: str, tone: str, played: float, reached: bool, size: int = 28):
+    """What a coach's line is about: a triangle up or down, or a goal as a ring
+    that fills with the games played for it, ticked off when it was reached."""
+    from PIL import Image, ImageDraw
+    big = 4 * size
+    image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(image)
+    if mark in ("up", "down"):
+        tip, foot = (.12, .84) if mark == "up" else (.88, .16)
+        d.polygon([(big * x, big * y) for x, y in ((.5, tip), (.9, foot), (.1, foot))],
+                  fill=TONES["good"] if mark == "up" else WORK)
+        return image.resize((size, size), Image.LANCZOS)
+    colour = {"good": TONES["good"], "bad": WORK}.get(tone, US if played < 1 else INK2)
+    box, width = (big * .06, big * .06, big * .94, big * .94), round(big * .17)
+    if reached:
+        d.ellipse(box, fill=colour)
+        tick = glyph("bomb defused", round(big * .56))
+        image.alpha_composite(tick, ((big - tick.width) // 2, (big - tick.height) // 2))
+    else:
+        d.ellipse(box, outline=(84, 84, 82), width=width)
+        d.arc(box, -90, -90 + 360 * played, fill=colour, width=width)
+    return image.resize((size, size), Image.LANCZOS)
+
+
+def _note(image, d, left: int, y: int, note) -> None:
+    """One line from the coach (``coach_recap.Note``)."""
+    mark = note_mark(note.mark, note.tone, note.played, bool(note.cheer))
+    image.paste(mark, (left - 4, y - mark.height // 2), mark)
+    left, right = left + 34, WIDTH - PAD - 20
+    if note.aside:
+        ended = note.played >= 1
+        font = _font(SMALL, ended)
+        d.text((right, y), note.aside, font=font, anchor="rm",
+               fill={"good": TONES["good"], "bad": WORK}.get(note.tone, INK2) if ended else INK2)
+        right -= d.textlength(note.aside, font=font) + 20
+    text, font = _fit(d, note.text, 28, right - left, False, SMALL)
+    d.text((left, y), text, font=font, fill=INK, anchor="lm")
 
 
 def _row(image, d, y: int, tall: int, name: str, agent: str, line, best,
-         award: Optional[Award], high, art: Art) -> None:
+         award: Optional[Award], notes: Sequence, art: Art) -> None:
     d.rounded_rectangle((PAD, y, WIDTH - PAD, y + tall), 10, fill=CHIP)
     d.rounded_rectangle((PAD, y, PAD + 8, y + tall), 4, fill=US)
     portrait = face(art, agent, FACE)
@@ -304,18 +337,14 @@ def _row(image, d, y: int, tall: int, name: str, agent: str, line, best,
         d.text((left + 14, second), award.title, font=title, fill=INK, anchor="lm")
         text, font = _fit(d, award.text, 28, WIDTH - PAD - 20 - left - wide - 16, False, SMALL)
         d.text((left + wide + 16, second), text, font=font, fill=INK, anchor="lm")
-    if high:
-        third = y + ROW + 8
-        d.polygon([(left + 10, third - 9), (left + 20, third + 9), (left, third + 9)],
-                  fill=TONES["good"])
-        text, font = _fit(d, high_text(high), 28, WIDTH - PAD - 20 - left - 34, False, SMALL)
-        d.text((left + 34, third), text, font=font, fill=INK, anchor="lm")
+    for k, note in enumerate(notes):
+        _note(image, d, left, y + ROW + 8 + k * NOTE, note)
 
 
 def render_card(facts: Facts, played: Flow, squad: List[int], names: Dict[int, str],
-                given: Dict[int, Award], highs: Dict[int, object], art: Art) -> BytesIO:
+                given: Dict[int, Award], notes: Dict[int, Sequence], art: Art) -> BytesIO:
     """``squad`` are the players to show, best first, by index in the replay.
-    ``highs`` are lines from the coach, for whoever has one."""
+    ``notes`` are the coach's lines (``coach_recap.Note``), for whoever has some."""
     from PIL import Image, ImageDraw
     height = 5000                               # cut to what was used
     image = Image.new("RGB", (WIDTH, height), BG)
@@ -333,9 +362,9 @@ def render_card(facts: Facts, played: Flow, squad: List[int], names: Dict[int, s
         d.text((at, y), name, font=_font(SMALL - 2, True), fill=INK2, anchor="mm")
     y += 24
     for i in squad:
-        tall = ROW + (HIGH if i in highs else 0)
+        tall = ROW + NOTE * len(notes.get(i, ()))
         _row(image, d, y, tall, names[i], facts.agent[i], lines[i], best, given.get(i),
-             highs.get(i), art)
+             notes.get(i, ()), art)
         y += tall + GAP
     out = BytesIO()
     # The painting would make a PNG twice the size.
