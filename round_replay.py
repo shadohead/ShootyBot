@@ -360,7 +360,6 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
     counts, helpers = [], []
     tags: List[List[Tag]] = [[] for _ in events]
     last_stand = None           # (beat, player, enemies) when we are down to one
-    their_stand = None
     duel = None                 # beat at which it became a 1v1
     untraded = 0
     for i, e in enumerate(events):
@@ -369,6 +368,8 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
         us = [p for p in standing[i] if cast.ours(p)]
         them = [p for p in standing[i] if not cast.ours(p)]
         counts.append((len(us), len(them)))
+        if live and len(us) > 1:
+            last_stand = None   # someone was revived, so it is no longer one player's
         if e["k"] == "kill" and live:
             mine = cast.ours(e["v"])
             if i == first:
@@ -388,10 +389,8 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
                     if helper:
                         tags[i].append(Tag(
                             "help", f"Nearest teammate {helper[1]} m", "note", 30))
-            if last_stand is None and len(us) == 1 and them:
+            if len(us) == 1 and them and (last_stand is None or last_stand[1] != us[0]):
                 last_stand = (i, us[0], len(them))
-            if their_stand is None and len(them) == 1 and us:
-                their_stand = (i, them[0], len(us))
             if duel is None and len(us) == 1 and len(them) == 1:
                 duel = i
         elif e["k"] == "plant":
