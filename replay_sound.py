@@ -75,9 +75,15 @@ RECORDINGS: Dict[str, Recording] = {
     "defuse": Recording(_INSTANTS + "valorant-defuse.mp3", .1, .82, lead=.6),
 }
 
-# How loud each kind is: its loudest 50 ms, as a share of full scale.
-GUN, CHIME, THEIR_CHIME, HEADSHOT = .28, .18, .1, .08
-VOICE, DEVICE, BEEP, BLAST = .21, .08, .04, .35
+# How loud each kind seems, in dB below full scale (see ``_loudness``). Words
+# and chimes say what happened, so they sit above the guns.
+GUN, CHIME, THEIR_CHIME, HEADSHOT = -21, -19, -24, -28
+VOICE, DEVICE, BEEP, BLAST = -18, -24, -32, -19
+# The compressor pulls what stands above a threshold down to a RATIO-th of what
+# it stood out by, at once, and lets go again over RELEASE_MS. Each sound is
+# evened out by itself, above PUNCH times its loudness. The mix as a whole is
+# only held back above BUSY, where sounds pile up.
+PUNCH, BUSY, RATIO, RELEASE_MS, CEILING = 1, .5, 4, 120, .7
 CHIME_MS = 90                   # after the shot, which would otherwise bury it
 LINE_MS = 500                   # after what it is about
 PATIENCE_MS = 1_200             # a line that would come later than this is dropped
@@ -88,7 +94,7 @@ BEEPS = ((40_000, 125), (35_000, 250), (20_000, 500), (0, 1_000))
 class Cue(NamedTuple):
     at: float                   # video ms at which the thing itself happens
     sound: str
-    level: float
+    level: float                # dB
 
 
 def _verdict(story: Story, cast: Cast) -> Optional[str]:
@@ -231,18 +237,39 @@ def made(name: str):
 # ---------------------------------------------------------------------------
 
 def _loudness(samples) -> float:
-    """The loudest 50 ms."""
+    """How loud a sound seems, in dB: its loudest 400 ms, weighted like hearing,
+    much as ITU-R BS.1770 measures it. By its sharpest instant alone a long,
+    heavy gun would come out far louder than a short one."""
     import numpy as np
-    size = RATE // 20
-    power = np.add.reduceat(samples * samples, np.arange(0, len(samples), size)) / size
-    return float(np.sqrt(power.max()))
+    window = RATE * 2 // 5
+    count = len(samples) + 2 * window
+    hz = np.fft.rfftfreq(count, 1 / RATE)
+    treble = (hz / 1_500) ** 4
+    curve = hz ** 2 / (hz ** 2 + 38 ** 2) * np.sqrt((1 + 2.5 * treble) / (1 + treble))
+    power = np.cumsum(np.fft.irfft(np.fft.rfft(samples, count) * curve, count) ** 2)
+    return float(10 * np.log10((power[window:] - power[:-window]).max() / window + 1e-12))
 
 
-def _limit(samples):
-    """Round off what would clip when several sounds land together."""
+def _compress(track, threshold: float) -> None:
+    """Pull the peaks of ``track`` down, in place."""
     import numpy as np
-    size = np.abs(samples)
-    return np.where(size > .6, np.sign(samples) * (.6 + .38 * np.tanh((size - .6) / .38)), samples)
+    block = RATE // 200                         # 5 ms
+    peaks = np.maximum.reduceat(np.abs(track), np.arange(0, len(track), block))
+    gains = np.maximum(peaks / threshold, 1) ** (1 / RATIO - 1)
+    gains = np.minimum(gains, np.append(gains[1:], 1))      # down before the peak arrives
+    back, gain = 1 - np.exp(-5 / RELEASE_MS), 1.0
+    for i, wanted in enumerate(gains):
+        gain = gains[i] = min(wanted, gain + (1 - gain) * back)
+    middles = (np.arange(len(gains)) + .5) * block
+    for at in range(0, len(track), RATE):       # a second at a time, to stay small
+        part = track[at:at + RATE]
+        part *= np.interp(np.arange(at, at + len(part)), middles, gains).astype(np.float32)
+
+
+def _level(samples):
+    """Even the sound's peaks out and bring it to a loudness of 0 dB."""
+    _compress(samples, PUNCH * 10 ** (_loudness(samples) / 20))
+    return samples * 10 ** (-_loudness(samples) / 20)
 
 
 def save(path: str, heard: List[Cue], seconds: float,
@@ -259,11 +286,10 @@ def save(path: str, heard: List[Cue], seconds: float,
                        else made(cue.sound))
             if samples is not None:
                 samples = np.array(samples, np.float32)
-                loudness = _loudness(samples)
-                samples = samples / loudness if loudness > 0 else None
-            if samples is not None:             # no clicks where it was cut
+                # No clicks where it was cut.
                 fade = min(len(samples), RATE // (4 if cue.sound in GUNS else 12))
                 samples[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+                samples = _level(samples)
             ready[cue.sound] = samples, (RECORDINGS[cue.sound].lead if data else 0)
         samples, lead = ready[cue.sound]
         if samples is None:
@@ -271,12 +297,14 @@ def save(path: str, heard: List[Cue], seconds: float,
         start = round((cue.at / 1000 - lead) * RATE)
         part = samples[max(0, -start):max(0, len(track) - start)]
         start = max(0, start)
-        track[start:start + len(part)] += part * cue.level
+        track[start:start + len(part)] += part * 10 ** (cue.level / 20)
     fade = min(len(track), RATE // 3)
     track[len(track) - fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+    _compress(track, BUSY)
     with wave.open(path, "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(RATE)
-        for at in range(0, len(track), RATE):   # a second at a time, to stay small
-            out.writeframes((_limit(track[at:at + RATE]) * 32767).astype("<i2").tobytes())
+        for at in range(0, len(track), RATE):
+            part = np.clip(track[at:at + RATE], -CEILING, CEILING) * 32767
+            out.writeframes(part.astype("<i2").tobytes())

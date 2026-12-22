@@ -20,10 +20,10 @@ def tags(beat):
     return [tag.text for tag in beat.tags]
 
 
-def test_the_saved_replay_is_plain_json_without_names():
+def test_the_saved_replay_is_plain_json_with_in_game_names():
     replay = build(raw_match(('red', (5, 'red0', 'blue0')), ('blue', (9, 'blue1', 'red1'))))
     assert json.loads(json.dumps(replay)) == replay
-    assert 'riot-' not in json.dumps(replay)
+    assert replay['players'][0] == ['red0', 'Jett', 'red', 'riot-red0']
     assert replay['score'] == {'red': 1, 'blue': 1}
     kill = replay['rounds'][0]['e'][0]
     assert (kill['t'], kill['w'], len(kill['p'])) == (5000, 'Vandal', 9)
@@ -162,7 +162,24 @@ def test_the_story_is_told_from_the_linked_players_side():
     assert (told.won, told.beats[0].good) == (False, False)
 
 
-def test_only_linked_players_are_named():
+def test_players_who_never_linked_go_by_their_in_game_name():
+    replay = build(raw_match(('blue', (5, 'red2', 'blue0'),
+                              *((i + 6, 'blue4', f'red{i}') for i in range(5)))))
+    cast = Cast(replay, NAMES, others={p[0]: p[3] for p in replay['players'] if p[0] != 'blue0'})
+    told = tell(replay, 1, cast)
+    # Neither a name's own spelling nor whose player it is gets lost.
+    assert told.beats[0].text == 'riot-red2 (Sova) killed enemy Jett with Vandal, headshot'
+    assert told.beats[1].text == 'Enemy riot-blue4 (Raze) killed ming (Jett) with Vandal, headshot'
+    assert '1v4: riot-red4' in tags(told.beats[4])
+    assert 'riot-red4 lost the 1v4' in told.headlines
+    assert 'Ace by enemy riot-blue4' in told.headlines
+    assert (cast.short(0), cast.short(5), cast.short(9)) == ('ming', 'Jett', 'riot-blue4')
+
+
+def test_a_player_without_a_name_goes_by_their_agent():
+    raw = raw_match(('red', (5, 'red0', 'blue0')))
+    del raw['players']['all_players'][1]['name']
+    assert build(raw)['players'][1] == ['red1', 'Omen', 'red', None]
     told = story((5, 'red2', 'blue0'), (6, 'red0', 'blue1'))
     assert told.beats[0].text == 'Teammate Sova killed enemy Jett with Vandal, headshot'
     assert told.beats[1].text == 'ming (Jett) killed enemy Omen with Vandal, headshot'
@@ -198,7 +215,10 @@ def test_a_recap_shows_the_best_win_and_the_most_telling_loss():
     told = stories(replay, Cast(replay, NAMES))
     # Round 4 threw a 5v3; round 5 was only the enemy playing well.
     assert [(s.number, s.won) for s in recap_rounds(told)] == [(3, True), (4, False)]
-    replay = build(raw_match(dull, dull))
+    # A quiet match still gets one, as long as any round can be shown.
+    replay = build(raw_match(dull, dull, ('red',)))
+    assert [s.number for s in recap_rounds(stories(replay, Cast(replay, NAMES)))] == [2]
+    replay = build(raw_match(('red',), ('blue',)))
     assert recap_rounds(stories(replay, Cast(replay, NAMES))) == []
 
 

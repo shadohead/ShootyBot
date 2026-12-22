@@ -362,7 +362,8 @@ class FakeDiscord:
             if not state['responses']:
                 return 404, {'code': 10015, 'message': 'Unknown Webhook'}
             # The first followup to a deferred reply fills that reply in.
-            first = state['responses'][0][0] == 5 and state['original'] is None
+            first = (state['responses'][0][0] == 5 and state['original'] is None
+                     and not state['deleted'])
             ephemeral = state.get('deferred_ephemeral') if first else bool(body.get('flags', 0) & EPHEMERAL)
             message = self._create(body, ephemeral, state['metadata'])
             state['followups'].append(message)
@@ -371,6 +372,11 @@ class FakeDiscord:
             return 200, message
         if method == 'PATCH':
             return 200, self._edit(state['original'], body)
+        if method == 'DELETE':          # also takes back a "thinking" nobody has filled in
+            state['deleted'] = True
+            if state['original']:
+                self.messages.pop(int(state['original']['id']), None)
+            return 204, None
         return 200, state['original']
 
     # --- what a person does ------------------------------------------------
@@ -380,7 +386,8 @@ class FakeDiscord:
         metadata = {'id': str(next(self._ids)), 'type': 2, 'user': self.people[uid],
                     'authorizing_integration_owners': {}}
         self.interactions[token] = {'id': str(next(self._ids)), 'responses': [], 'followups': [],
-                                    'original': message, 'metadata': metadata, 'done': asyncio.Event()}
+                                    'original': message, 'metadata': metadata, 'done': asyncio.Event(),
+                                    'deleted': False}
         return token, {
             'id': self.interactions[token]['id'], 'application_id': str(BOT), 'token': token, 'version': 1,
             'guild_id': str(GUILD), 'channel_id': str(CHANNEL), 'locale': 'en-US', 'guild_locale': 'en-US',
