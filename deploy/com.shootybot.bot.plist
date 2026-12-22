@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The bot on a Mac. Installed by setup_launchd.sh, which fills in the path. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shootybot.bot</string>
+    <key>WorkingDirectory</key>
+    <string>@BOT_DIR@</string>
+    <!-- A fresh health file gives a starting bot time before it can look stuck,
+         and caffeinate keeps the Mac awake for as long as the bot runs. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>touch .bot_health; caffeinate -i -w $$ &amp; exec venv/bin/python bot.py</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>@BOT_DIR@/bot.log</string>
+    <key>StandardErrorPath</key>
+    <string>@BOT_DIR@/bot.log</string>
+</dict>
+</plist>
