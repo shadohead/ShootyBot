@@ -35,6 +35,7 @@ TOPICS = {
 `/shootystats` · `/shootystatsdetailed` · `/shootyrank`
 `/shootytrends` · `/shootyinsights` · `/shootystack`
 `/shootycompare` · `/shootyleaderboard` · `/shootywho`
+`/shootycoach` - Pick a stat to improve, privately
 `/shootyreplay` - Your last match's rounds on the map
 
 **⚙️ Channel**
@@ -74,6 +75,7 @@ Press the same one again to leave.
 `/shootytrends [member] [stat] [mode]` - How a stat is moving
 `/shootyinsights [member] [view]` - What goes with winning
 `/shootystack [players] [view]` - How your stack does together
+`/shootycoach` - Work on one stat and see if it really improves, privately
 
 **🎮 Matches**
 `/shootywho` - Who's playing now

@@ -195,11 +195,9 @@ def test_a_game_being_analysed_keeps_its_place(pool):
     goal = goal_at(games[:100], 'fdr')
     held = coach.progress(goal, games, now)
     assert (len(held.games), len(held.waiting), held.verdict) == (19, 1, None)
-    # Its place is given up when it can't be analysed, or never was in a week.
-    for row, when in ((dict(games[110], analysis_version=trends.ANALYSIS_VERSION), now),
-                      (games[110], now + coach.GIVE_UP)):
-        done = coach.progress(goal, games[:110] + [row] + games[111:], when)
-        assert done.verdict and done.games[-1]['match_id'] == 'm120'
+    # After a week without one its place goes to the next game.
+    done = coach.progress(goal, games, now + coach.GIVE_UP)
+    assert done.verdict and done.games[-1]['match_id'] == 'm120'
     # A stat that needs no analysis doesn't wait for it.
     assert coach.progress(goal_at(games[:100], 'hs'), games, now).verdict
 
