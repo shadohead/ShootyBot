@@ -426,7 +426,7 @@ def test_rounds_to_watch_again(db):
     play(db, 60)
     rewatchable(db)
     view = review('m59')
-    assert {'shooty:coach:watch:m59:1:0', 'shooty:coach:watch:m59:2:0'} <= set(controls(view))
+    assert {'shooty:coach:watch:m59:1', 'shooty:coach:watch:m59:2'} <= set(controls(view))
     assert "won 1-1" in shown(view) or "lost 1-1" in shown(view)
     db.client.get_replay.side_effect = RuntimeError('no luck')
     assert not any('watch' in c for c in controls(review('m59')))
@@ -536,9 +536,9 @@ async def test_a_round_opens_beside_the_review(db, monkeypatch):
     build_replay = AsyncMock(return_value=(discord.ui.LayoutView(), []))
     monkeypatch.setattr('replay_view.build_replay_message', build_replay)
     press = pressed()
-    await WatchButton('m59', 7, 2).callback(press)
+    await WatchButton('m59', 7).callback(press)
     state = build_replay.await_args.args[0]
-    assert (state.match_id, state.round, state.step, state.play) == ('m59', 7, 2, True)
+    assert state == ('m59', 7)
     assert press.followup.send.await_args.kwargs['ephemeral'] is True
 
 
@@ -546,7 +546,7 @@ MATCH_ID = '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f'
 
 
 @pytest.mark.parametrize('item', [
-    ReviewButton(MATCH_ID), WatchButton(MATCH_ID, 24, 113), CoachButton('open'),
+    ReviewButton(MATCH_ID), WatchButton(MATCH_ID, 24), CoachButton('open'),
     CoachButton('start', 'mk2'), CoachButton('extend', '12345'), GoalSelect()],
     ids=lambda item: item.custom_id)
 async def test_controls_come_back_after_a_restart(item):
@@ -555,6 +555,12 @@ async def test_controls_come_back_after_a_restart(item):
     assert again.custom_id == item.custom_id and len(item.custom_id) <= 100
     others = [t for t in coach_view.DYNAMIC_ITEMS if t is not type(item)]
     assert not any(t.__discord_ui_compiled_template__.fullmatch(item.custom_id) for t in others)
+
+
+async def test_a_button_from_before_leads_to_the_same_round():
+    """It had the moment in the round as well."""
+    match = WatchButton.__discord_ui_compiled_template__.fullmatch(f'shooty:coach:watch:{MATCH_ID}:24:113')
+    assert (await WatchButton.from_custom_id(None, None, match)).state == (MATCH_ID, 24)
 
 
 async def test_the_command_answers_privately(db):

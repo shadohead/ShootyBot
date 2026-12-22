@@ -278,7 +278,7 @@ def _watch(match_id: str, moment: coach_moments.Moment) -> discord.ui.Section:
         discord.ui.TextDisplay(
             f"{'🏅' if moment.good else '🔍'} **Round {moment.round}, {clock(moment.t)}**{result}\n"
             f"{moment.what}.\n-# {moment.ask}"),
-        accessory=WatchButton(match_id, moment.round, moment.step))
+        accessory=WatchButton(match_id, moment.round))
 
 
 class Judged(NamedTuple):
@@ -719,18 +719,18 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
 
 class WatchButton(discord.ui.DynamicItem[discord.ui.Button],
                   template=r'shooty:coach:watch:(?P<match_id>[\w-]{1,48}):'
-                           r'(?P<round>\d{1,3}):(?P<step>\d{1,3})'):
-    """Opens one round's replay beside the review, for the same eyes only."""
+                           r'(?P<round>\d{1,3})(?::\d{1,3})?'):     # the moment, once
+    """Opens one round's video beside the review, for the same eyes only."""
 
-    def __init__(self, match_id: str, number: int, step: int) -> None:
-        self.state = ReplayState(match_id, number, step)
+    def __init__(self, match_id: str, number: int) -> None:
+        self.state = ReplayState(match_id, number)
         super().__init__(discord.ui.Button(
             label="Watch", emoji="🎬", style=discord.ButtonStyle.secondary,
-            custom_id=f"shooty:coach:watch:{match_id}:{number}:{step}"))
+            custom_id=f"shooty:coach:watch:{match_id}:{number}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(match['match_id'], int(match['round']), int(match['step']))
+        return cls(match['match_id'], int(match['round']))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)

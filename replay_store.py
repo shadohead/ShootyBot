@@ -134,6 +134,9 @@ def load(db, match_id):
 
 # --- threads ----------------------------------------------------------------
 
+_THREADS = "SELECT match_id, guild_id, thread_id, posted, done FROM round_threads "
+
+
 def _query(db, sql, values=()):
     with db._lock:
         conn = db._get_connection()
@@ -153,11 +156,9 @@ def forget_thread(db, thread):
 
 
 def thread_of(db, match_id, guild_id):
-    found = _query(db, "SELECT match_id, guild_id, thread_id, posted, done FROM round_threads "
-                       "WHERE match_id = ? AND guild_id = ?", (match_id, guild_id))
+    found = _query(db, _THREADS + "WHERE match_id = ? AND guild_id = ?", (match_id, guild_id))
     return found[0] if found else None
 
 
 def unfinished_threads(db):
-    return _query(db, "SELECT match_id, guild_id, thread_id, posted, done FROM round_threads "
-                      "WHERE NOT done")
+    return _query(db, _THREADS + "WHERE NOT done")

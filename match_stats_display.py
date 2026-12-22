@@ -1,20 +1,7 @@
-"""Numbers and buttons for the match recap.
-
-* the stats behind each player's line when the recap is in words, and
-* the buttons under every recap, which keep working across restarts because
-  the match id is in their custom ids.
-
-The picture on the recap is ``match_card``, the page behind the button is
-``match_page``, and ``match_view`` puts both into Discord.
-"""
+"""The stats behind each player's line when a match recap is in words."""
 
 from typing import Any, Dict, Optional
 
-import discord
-
-from coach_view import ReviewButton
-from match_view import AdvancedStatsButton
-from replay_view import ReplayButton
 from valorant_client import valorant_client
 
 
@@ -69,14 +56,3 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
         'fk': first_kills, 'fd': first_deaths, 'mk': multikills,
         'agent': agent,
     }
-
-
-def recap_view(match_id: Optional[str]) -> Optional[discord.ui.View]:
-    """The buttons under a recap, or None without a match id."""
-    if not match_id:
-        return None
-    view = discord.ui.View(timeout=None)
-    view.add_item(AdvancedStatsButton(match_id))
-    view.add_item(ReviewButton(match_id))
-    view.add_item(ReplayButton(match_id))
-    return view

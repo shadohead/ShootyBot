@@ -18,7 +18,7 @@ from match_view import DYNAMIC_ITEMS as MATCH_DYNAMIC_ITEMS
 from chart_runtime import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
-from replay_view import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
+from replay_posts import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
 from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
 from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
@@ -165,7 +165,7 @@ class ShootyBot(commands.Bot):
         self.add_dynamic_items(*INSIGHT_DYNAMIC_ITEMS)
         # Same for the /shootystack card.
         self.add_dynamic_items(*STACK_DYNAMIC_ITEMS)
-        # Same for the /shootyreplay card and the recap's Replay button.
+        # Same for the buttons that lead to a match's rounds.
         self.add_dynamic_items(*REPLAY_DYNAMIC_ITEMS)
         # The coaching cards and the recap's My review button.
         self.add_dynamic_items(*COACH_DYNAMIC_ITEMS)

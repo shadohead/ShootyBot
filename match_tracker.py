@@ -11,16 +11,14 @@ import random
 from utils import log_error, format_time_ago, parse_henrik_timestamp
 from context_manager import context_manager
 from database import database_manager
-from match_stats_display import (
-    player_display_stats,
-    recap_view,
-)
+from match_stats_display import player_display_stats
 from match_awards import GUNS
 from match_view import MatchCard, headline, match_card
 from coach import High
 from config import RECAP_ROUNDS
 import coach_view
 import replay_posts
+from replay_posts import recap_view
 
 
 class Recap(NamedTuple):
@@ -559,10 +557,7 @@ class MatchTracker:
                            match_id: str) -> None:
         """Follow each recap with the rounds worth watching and a thread with all
         of them. Making the videos takes a while, so the recap never waits."""
-        try:
-            await replay_posts.follow(recaps, match_id, guild, self.bot)
-        except Exception as e:
-            log_error("posting a recap's rounds", e)
+        await replay_posts.follow(recaps, match_id, guild, self.bot)
 
     async def _build_recap(self, match: dict, discord_members: List[Dict],
                            game_number: int = 1) -> Recap:

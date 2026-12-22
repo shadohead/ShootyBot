@@ -5,22 +5,20 @@ they bought, who is down), the score, clock and buys above, and the key
 moments and kill feed below the cards. One picture serves the whole stack:
 squad members go by name and nobody is singled out.
 
-``Painter.frame`` draws any instant of the round. ``render_moment`` saves one
-recorded moment as a PNG, and ``replay_video`` strings frames together.
-Positions between recorded moments are estimates and are drawn faded.
+``Painter.frame`` draws any instant of the round, and ``replay_video`` strings
+them together. Positions between recorded moments are estimates and are drawn
+faded.
 
-Uses Pillow, which matplotlib already brings. Blocking: run it on the replay
-worker thread.
+Uses Pillow, which matplotlib already brings. Blocking and busy: it runs in
+``replay_worker``.
 """
 
-import logging
 import math
 import os
 from functools import lru_cache
-from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from replay_ground import BG, EDGE, FLOOR, SITE, SIZE, Ground, Tracks, ground_for
+from replay_ground import BG, EDGE, SIZE, Ground, Tracks, ground_for
 from replay_magnifier import GLASS, WIDE, Magnifiers
 from replay_pace import Pace
 from round_replay import (ROUND_MS, SPIKE, SPIKE_MS, Beat, Cast, Story, add_kill, buy_type, clock)
@@ -200,7 +198,6 @@ class Painter:
         self.theirs = [i for i in order if not cast.ours(i)][:5]
         self.moments = moments(story, cast)
         self.pace = Pace(story)
-        self.over = self.pace.over
         self.magnifiers = Magnifiers(story, self.pace, self.tracks)
         self.view = WIDE                    # the map or a magnifier, whichever is being drawn
         self._last_close: Tuple = (None, None)
@@ -735,6 +732,7 @@ class Painter:
 
     def frame(self, video: float):
         """The picture ``video`` ms into the video."""
+        from PIL import ImageDraw
         t, n = self.pace.at(video)
         over = video >= self.pace.result
         # The clock stands still on a kill, so everyone is exactly in place.
@@ -744,62 +742,18 @@ class Painter:
         close, strength = self.magnifiers.at(video)
         if over or not strength:
             close = None
-        return self._draw(t, n, over, kill, grown, close, strength, video, self.pace.speed(video))
-
-    def still(self, step: int):
-        """The picture of one recorded moment, exactly as it was."""
-        beat = self.story.beats[step]
-        return self._draw(beat.t, step, beat.t >= self.over, beat if beat.kind == "kill" else None,
-                          1, self.magnifiers.of[step], 1, self.pace.beats[step], 1)
-
-    def _draw(self, t, n, over, kill, grown, close, strength, video, speed):
-        from PIL import ImageDraw
         image = self._scene(n, over).copy()
         image.paste(self._stage(t, n, over, kill, grown, close, strength), (SIDE, TOP))
         d = ImageDraw.Draw(image)
         if over:
             self._result(d, close)
-        self._clock(d, t, n, speed)
+        self._clock(d, t, n, self.pace.speed(video))
         self._ticks(d, video)
         return image
 
-
-# ---------------------------------------------------------------------------
-# One moment
-# ---------------------------------------------------------------------------
 
 def painter_for(replay, story, cast, assets) -> Optional[Painter]:
     if not story.beats:
         return None
     ground = ground_for(replay["map"], assets)
     return Painter(replay, story, cast, ground, assets) if ground else None
-
-
-def _palette(picture, colours: int = 200):
-    """The picture's palette, with every colour that carries meaning in it
-    exactly, so the spike or a team never drifts to another hue."""
-    from PIL import Image
-    exact = [US, THEM, SPIKE_INK, BG, FLOOR, SITE, EDGE, INK, INK2, CHIP, DOWN, *TONES.values()]
-    small = picture.resize((WIDTH // 2, HEIGHT // 2), 0)        # plenty for picking colours
-    mixed = small.quantize(colours - len(exact)).getpalette()[:3 * (colours - len(exact))]
-    palette = Image.new("P", (1, 1))
-    palette.putpalette([v for colour in exact for v in colour] + mixed)
-    return palette
-
-
-def render_moment(replay, story: Story, cast: Cast, step: int, assets) -> Optional[BytesIO]:
-    """One recorded moment as a PNG."""
-    try:
-        from PIL import Image
-        painter = painter_for(replay, story, cast, assets)
-        if painter is None:
-            return None
-        image = painter.still(step)
-        out = BytesIO()
-        image.quantize(palette=_palette(image), dither=Image.Dither.NONE).save(
-            out, "PNG", optimize=True)
-        out.seek(0)
-        return out
-    except Exception:
-        logging.exception("Drawing a replay moment failed")
-        return None

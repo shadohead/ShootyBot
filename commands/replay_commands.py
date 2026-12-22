@@ -12,6 +12,7 @@ import config
 import trends
 from base_commands import BaseCommandCog
 from replay_filler import Filler
+from replay_posts import finish
 from replay_studio import studio
 from replay_view import ReplayState, open_replay
 from round_replay import ROUND_MODES
@@ -26,8 +27,7 @@ class ReplayCommands(BaseCommandCog):
     async def cog_load(self) -> None:
         await super().cog_load()
         self.filler = Filler(self.bot)
-        if config.REPLAY_VIDEOS_GB > 0:
-            self.fill_library.start()
+        self.fill_library.start()
 
     async def cog_unload(self) -> None:
         self.fill_library.cancel()
@@ -38,9 +38,11 @@ class ReplayCommands(BaseCommandCog):
     async def fill_library(self) -> None:
         """Make what is missing: older matches, and any a restart cut short."""
         try:
-            await self.filler.fill()
+            await finish(self.bot)
+            if config.REPLAY_VIDEOS_GB > 0:
+                await self.filler.fill()
         except Exception as e:
-            self.logger.error(f"Error filling the video library: {e}")
+            self.logger.error(f"Error making missing videos: {e}")
 
     @fill_library.before_loop
     async def _before_fill(self) -> None:
