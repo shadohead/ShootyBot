@@ -423,27 +423,33 @@ class ShootyBot(commands.Bot):
         logging.info("ShootyBot shutdown complete")
 
 
-async def main() -> None:
-    """Main bot startup function."""
-    # Check for existing bot instances
+def other_instance() -> Optional[int]:
+    """The process id of another bot running from this folder, if there is one.
+
+    Other programs on the same computer can have a bot.py too, so the name
+    alone says nothing."""
     import psutil
-    current_pid = os.getpid()
-    
+    here = os.path.realpath(os.getcwd())
     for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
         try:
-            # Skip current process
-            if proc.info['pid'] == current_pid:
-                continue
-                
-            # Check if it's a Python process running bot.py
-            if proc.info['name'] and 'python' in proc.info['name'].lower():
-                if proc.info['cmdline'] and any('bot.py' in arg for arg in proc.info['cmdline']):
-                    print(f"\n⚠️  Another bot instance is already running (PID: {proc.info['pid']})")
-                    print("Run './run_python_script.sh --start' to restart the bot properly")
-                    sys.exit(1)
+            if (proc.info['pid'] != os.getpid()
+                    and 'python' in (proc.info['name'] or '').lower()
+                    and any(os.path.basename(arg) == 'bot.py' for arg in proc.info['cmdline'] or ())
+                    and os.path.realpath(proc.cwd()) == here):
+                return proc.info['pid']
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
-    
+    return None
+
+
+async def main() -> None:
+    """Main bot startup function."""
+    running = other_instance()
+    if running:
+        print(f"\n⚠️  Another bot instance is already running (PID: {running})")
+        print("Run './run_python_script.sh --start' to restart the bot properly")
+        sys.exit(1)
+
     bot = ShootyBot()
     bot.setup_logging()
 

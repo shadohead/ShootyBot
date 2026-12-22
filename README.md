@@ -78,7 +78,14 @@ cd site && pnpm run check && pnpm run test
 
 ## Deployment
 
-Production runs under systemd on a Raspberry Pi.
+Production runs under launchd on a Mac.
+With `.env` in place, this installs the bot and an update check every 15 minutes for the current user:
+
+```bash
+./setup_launchd.sh
+```
+
+It runs under systemd on a Linux host such as a Raspberry Pi.
 
 ```bash
 sudo ./setup_pi_env.sh
