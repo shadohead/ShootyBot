@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Dict, Set, Optional, List, Any
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from filelock import FileLock
 import discord
 from config import DEFAULT_SHOOTY_ROLE_CODE, DEFAULT_PARTY_SIZE, CHANNEL_DATA_FILE, DATA_DIR
@@ -78,6 +78,18 @@ class ShootyContext:
     def touch(self, user) -> None:
         """Note that a user just did something with the queue"""
         self.last_active[user.id] = int(time.time())
+
+    def last_used(self) -> float:
+        """When anyone last did something with the queue, in epoch seconds."""
+        times = list(self.last_active.values())
+        if self.current_st_message_id:      # queues saved before last_active existed
+            times.append(discord.utils.snowflake_time(self.current_st_message_id).timestamp())
+        return max(times, default=0)
+
+    @property
+    def users(self) -> set:
+        """Everyone in the queue"""
+        return self.bot_soloq_user_set | self.bot_fullstack_user_set
 
     def reset_users(self) -> None:
         """Clear all user sets"""
@@ -314,6 +326,14 @@ class ContextManager:
         
         return self.contexts[channel_id]
     
+    def open_queues(self, guild: discord.Guild) -> Iterator[Tuple[Any, ShootyContext]]:
+        """A server's channels with anyone in their queue. Only looks at what is
+        loaded, which every queue in use is."""
+        for channel_id, context in list(self.contexts.items()):
+            channel = guild.get_channel(channel_id) if context.users else None
+            if channel is not None:
+                yield channel, context
+
     def load_all_contexts(self) -> None:
         """Load all contexts from database (kept for compatibility)"""
         ensure_directory_exists(DATA_DIR)

@@ -1567,7 +1567,7 @@ class DatabaseManager:
                 conn.close()
 
     def get_linked_accounts(self, puuids: List[str]) -> List[Dict[str, Any]]:
-        """Who linked these PUUIDs: discord_id, username and puuid, oldest link first."""
+        """Who linked these PUUIDs: discord_id, username, tag and puuid, oldest link first."""
         if not puuids:
             return []
         with self._lock:
@@ -1575,7 +1575,7 @@ class DatabaseManager:
             try:
                 marks = ','.join('?' * len(puuids))
                 rows = conn.execute(
-                    f"SELECT discord_id, username, puuid FROM valorant_accounts "
+                    f"SELECT discord_id, username, tag, puuid FROM valorant_accounts "
                     f"WHERE puuid IN ({marks}) ORDER BY id", list(puuids)).fetchall()
                 return [dict(r) for r in rows]
             finally:
