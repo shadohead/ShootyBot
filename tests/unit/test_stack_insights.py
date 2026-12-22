@@ -847,6 +847,19 @@ class TestBuildStackMessage:
         assert 'Not enough stack games' in title and 'leads the stack' not in title
 
     @pytest.mark.asyncio
+    async def test_leading_a_lower_is_better_stat_is_said_as_the_lowest(self):
+        rows = {1: [row('p1', f't{i}', days_ago=i + 1, has_rich=1, first_deaths=1)
+                    for i in range(6)],
+                2: [row('p2', f't{i}', days_ago=i + 1, has_rich=1, first_deaths=4)
+                    for i in range(6)]}
+        state = stack_view.StackState(1, 'trend', stat='fdr')
+        with patch('stack_view.stack_chart.render_trend', return_value=None) as render:
+            await build(state, member_ids=(1, 2), datas=make_datas((1, 2), recent(rows)))
+        title = render.call_args.args[3]
+        assert title.endswith('has the lowest First death % with the stack')
+        assert title.startswith(NAMES[1].split()[0])
+
+    @pytest.mark.asyncio
     async def test_trend_from_two_single_game_weeks_names_no_rise(self):
         rows = {1: [row('p1', 'w1', days_ago=8, kills=1),
                     row('p1', 'w2', days_ago=1, kills=30)],

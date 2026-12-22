@@ -1,5 +1,6 @@
 """``/shootytrends``, ``/shootyinsights`` and ``/shootystack``: how a player's
-stats move over time, what goes with winning, and how a stack does together."""
+stats move over time, what goes with winning, and how a stack does together.
+Also runs the background jobs that keep the history behind them complete."""
 
 import asyncio
 from typing import List, Optional
@@ -39,9 +40,13 @@ class TrendCommands(BaseCommandCog):
         if TRENDS_SYNC_INTERVAL_HOURS > 0:
             self.sync_tracked_players.change_interval(hours=TRENDS_SYNC_INTERVAL_HOURS)
             self.sync_tracked_players.start()
+            # Past games are analysed whenever nobody is playing.
+            valorant_client.backfill.start(
+                busy=lambda: not self.bot.is_ready() or self.bot.count_active_sessions() > 0)
 
     async def cog_unload(self) -> None:
         self.sync_tracked_players.cancel()
+        valorant_client.backfill.stop()
         await super().cog_unload()
 
     @commands.hybrid_command(

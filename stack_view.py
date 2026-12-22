@@ -494,9 +494,13 @@ def _trend(scope: _Scope) -> _Finding:
                    if round(sign * t.overall, stat.decimals)
                    == round(best, stat.decimals)]
         if len(leaders) > 1:
-            title = f"Members are level at the top on {stat.label} with the stack"
+            title = (f"Members are level at the top on {stat.label} with the stack"
+                     if stat.higher_is_better
+                     else f"Members share the lowest {stat.label} with the stack")
         else:
-            title = f"{short[leaders[0].member_id]} leads the stack on {stat.label}"
+            leader = short[leaders[0].member_id]
+            title = (f"{leader} leads the stack on {stat.label}" if stat.higher_is_better
+                     else f"{leader} has the lowest {stat.label} with the stack")
     else:
         title = f"Not enough stack games to rank {stat.label} yet"
 
@@ -823,8 +827,8 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
                  else 'Attack/defense, KAST and other round stats')
         footer_bits.append(
             f"⏳ {needs} need full match analysis: "
-            f"{len(finding.pending)} of these games aren't analysed yet. A few are "
-            f"processed each time - press 🔄 in a minute")
+            f"{len(finding.pending)} of these games aren't analysed yet. The newest "
+            f"are being done now - press 🔄 in a minute")
     if any(d.sync_failed for d in datas) and finding is not None:
         footer_bits.append("⚠️ Couldn't refresh from the Valorant API - showing saved games")
     footer_bits.extend(_overlap_notes(usable))

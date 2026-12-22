@@ -567,10 +567,11 @@ export function breakdown(
   }
   if (order !== null) return order.map((label) => groups.get(label) as Group);
   // Best first, groups without a value last, ties by label.
+  const sign = stat.higher_is_better ? 1 : -1;
   return [...groups.values()].sort(
     (a, b) =>
       Number(a.value === null) - Number(b.value === null) ||
-      descending(a.value || 0, b.value || 0) ||
+      descending(sign * (a.value || 0), sign * (b.value || 0)) ||
       (a.label < b.label ? -1 : a.label > b.label ? 1 : 0)
   );
 }

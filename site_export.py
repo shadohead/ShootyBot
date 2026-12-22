@@ -29,11 +29,8 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 SCHEMA_VERSION = 1
-# Requests left in Henrik's per-minute window for the bot, which shares the key.
-RATE_RESERVE = 25
-# A full match that could not be fetched or analysed is retried this often.
-RETRY_DAYS = 7
-MAX_ATTEMPTS = 3
+# Matches in a row Henrik gives no answer for before a run stops asking.
+MAX_SILENT = 3
 
 # Per-match columns of a player file, in order. The first block is the trend
 # row every view computes from (see database._trend_row); the second holds the
@@ -43,21 +40,21 @@ ROW_COLUMNS = (
     'kills', 'deaths', 'assists', 'score', 'headshots', 'bodyshots', 'legshots',
     'damage_made', 'damage_received', 'won', 'rounds_played', 'team',
     'has_rich', 'kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-    'multikills_3k', 'multikills_4k', 'multikills_5k',
+    'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k',
     'pistol_rounds_won', 'pistol_rounds_played', 'practice_covered',
     'analysis_version', 'analysis_valid', 'observed_rounds', 'has_sides',
     'atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
     'def_rounds', 'def_wins', 'def_kills', 'def_deaths',
 )
 EXTRA_COLUMNS = (
-    'multikills_2k', 'eco_rounds_won', 'eco_rounds_played',
+    'eco_rounds_won', 'eco_rounds_played',
     'clutches_attempted', 'clutches_won', 'weapon_kills',
     'plants', 'defuses', 'ninja_defuses', 'money_spent', 'loadout_value_total',
     'rounds_with_economy', 'most_expensive_death', 'fastest_kill_ms',
     'longest_kill_distance', 'friendly_fire_damage', 'friendly_fire_received',
     'afk_rounds', 'ability_casts',
 )
-_EXTRA_FROM_ROW = ('multikills_2k', 'eco_rounds_won', 'eco_rounds_played')
+_EXTRA_FROM_ROW = ('eco_rounds_won', 'eco_rounds_played')
 _CLUTCH_KEYS = ('1v1', '1v2', '1v3', '1v4', '1v5')
 # Formation fact fields the site reads (see position_insights).
 FACT_COLUMNS = (
@@ -199,49 +196,6 @@ def save_state(path: Path) -> int:
     return path.stat().st_size
 
 
-def _init_export_tables(db) -> None:
-    with db._lock:
-        conn = db._get_connection()
-        try:
-            conn.execute("""CREATE TABLE IF NOT EXISTS site_fetch_failures (
-                match_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL,
-                last_attempt TEXT NOT NULL)""")
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def _blocked_matches(db, now: datetime) -> set:
-    """Matches not worth fetching again yet: failed recently or too often."""
-    with db._lock:
-        conn = db._get_connection()
-        try:
-            rows = conn.execute(
-                'SELECT match_id, attempts, last_attempt FROM site_fetch_failures').fetchall()
-        finally:
-            conn.close()
-    blocked = set()
-    for row in rows:
-        age = now - datetime.fromisoformat(row['last_attempt'])
-        if row['attempts'] >= MAX_ATTEMPTS or age.days < RETRY_DAYS:
-            blocked.add(row['match_id'])
-    return blocked
-
-
-def _record_failure(db, match_id: str, now: datetime) -> None:
-    with db._lock:
-        conn = db._get_connection()
-        try:
-            conn.execute(
-                """INSERT INTO site_fetch_failures VALUES (?, 1, ?)
-                   ON CONFLICT(match_id) DO UPDATE SET
-                       attempts = attempts + 1, last_attempt = excluded.last_attempt""",
-                (match_id, now.isoformat()))
-            conn.commit()
-        finally:
-            conn.close()
-
-
 # ---------------------------------------------------------------------------
 # Sync
 # ---------------------------------------------------------------------------
@@ -261,7 +215,9 @@ async def sync_roster(members: Sequence[Member], minutes: float) -> SyncReport:
     """Bring every roster account up to date, then analyse full matches until
     the time budget runs out. Progress is saved match by match, so a later run
     carries on where this one stopped."""
+    import match_failures
     import trends
+    from api_clients import RATE_RESERVE
     from database import database_manager as db
     from position_geometry import geometry_cache
     from position_store import unanalysed
@@ -269,7 +225,7 @@ async def sync_roster(members: Sequence[Member], minutes: float) -> SyncReport:
 
     deadline = time.monotonic() + minutes * 60
     client.follow_server_limit = True
-    client.rate_reserve = RATE_RESERVE
+    client.rate_reserve = RATE_RESERVE      # the bot shares the key
     requests = 0
     real_request = client._make_request
 
@@ -281,7 +237,6 @@ async def sync_roster(members: Sequence[Member], minutes: float) -> SyncReport:
         return response
     client._make_request = counted
 
-    _init_export_tables(db)
     try:
         await asyncio.to_thread(geometry_cache.refresh)
     except Exception as e:      # last-good geometry still serves
@@ -311,27 +266,28 @@ async def sync_roster(members: Sequence[Member], minutes: float) -> SyncReport:
             ranks[account.key] = {k: rank.get(k) for k in ('tier', 'rr', 'peak')}
 
     puuids = [a.puuid for a in accounts]
-    now = datetime.now(timezone.utc)
     queue = _analysis_queue(db, trends, unanalysed, geometry_cache, puuids,
-                            _blocked_matches(db, now))
+                            match_failures.blocked(db))
     analysed = failed = 0
+    silent = []         # matches Henrik gave no answer for, in a row
     for match_id in queue:
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or len(silent) == MAX_SILENT:
             break
-        ok = False
         try:
-            match = await client.get_match_details(match_id)
-            if match and client.record_match_stats_for_players(match, puuids):
-                ok = True
+            ok = await client.analyse_match(match_id, puuids)
         except Exception as e:
-            logging.warning(f"Analysing {match_id} failed: {e}")
-        if ok:
-            analysed += 1
-        else:
-            failed += 1
-            _record_failure(db, match_id, now)
+            logging.warning(f"No answer from Henrik for {match_id}: {e}")
+            silent.append(match_id)
+            continue
+        analysed += ok
+        failed += not ok
+        # Henrik does answer, so it was those matches and not an outage.
+        for unanswered in silent:
+            match_failures.record(db, unanswered)
+        failed += len(silent)
+        silent = []
     pending = len(_analysis_queue(db, trends, unanalysed, geometry_cache, puuids,
-                                  _blocked_matches(db, datetime.now(timezone.utc))))
+                                  match_failures.blocked(db)))
     return SyncReport(accounts, unresolved, sync_failed, ranks, analysed, failed,
                       pending, requests)
 

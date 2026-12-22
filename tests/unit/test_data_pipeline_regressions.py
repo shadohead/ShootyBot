@@ -163,12 +163,13 @@ async def test_old_analysis_reprocessed_with_or_without_raw_cache(client, db, ca
     if cached:
         db.store_match('match-1', match)
     client.get = AsyncMock(return_value=response(match))
-    with patch('valorant_client.database_manager', db):
+    with patch('valorant_client.database_manager', db), \
+            patch('match_backfill.database_manager', db):
         (before,) = db.get_trend_rows(['p1'])
         assert trends.needs_analysis(before)
         assert not before['has_rich']
-        assert client.schedule_rich_backfill([before])
-        await client._rich_backfill_task
+        client.schedule_rich_backfill([before])
+        await client.backfill._task
     (after,) = db.get_trend_rows(['p1'])
     assert after['has_rich'] and not after['has_sides']
     assert not trends.needs_analysis(after)  # no plant means unknown sides, not stale analysis
@@ -316,18 +317,6 @@ def test_recap_scoreboard_displays_missing_round_stats_as_unavailable(client):
         {'member': MagicMock(id=1, display_name='Player'), 'account': {'puuid': 'p1'},
          'player_data': match['players']['all_players'][0]}], {})
     assert 'FK' not in squad and '3/1/0' in squad
-
-
-@pytest.mark.asyncio
-async def test_backfill_skips_unavailable_round_payload_on_following_batch(client, db):
-    match = build_full_match('unavailable', 'p1')
-    match['rounds'] = []
-    client.get_match_details = AsyncMock(return_value=match)
-    candidates = [{'match_id': 'unavailable', 'puuid': 'p1'}]
-    with patch('valorant_client.database_manager', db):
-        assert client.schedule_rich_backfill(candidates)
-        await client._rich_backfill_task
-        assert not client.schedule_rich_backfill(candidates)
 
 
 @pytest.mark.asyncio

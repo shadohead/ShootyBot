@@ -3,16 +3,21 @@ import logging
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Collection, Optional, Dict, Any, List, Tuple
 import discord
+import match_failures
+import position_store
 import replay_store
 from data_manager import data_manager
 from config import (HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE,
                     HENRIK_FOLLOW_SERVER_LIMIT, TRENDS_SYNC_INTERVAL_HOURS)
-from utils import log_error, parse_henrik_timestamp
+from utils import log_error, parse_henrik_timestamp, played_rounds_only
 from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
-from trends import ANALYSIS_VERSION, ROUND_MODES, normalize_mode, parse_started_at
+from match_backfill import MatchBackfill
+from position_geometry import geometry_cache
+from trends import (ANALYSIS_VERSION, ROUND_MODES, needs_analysis, normalize_mode,
+                    parse_started_at)
 
 # Henrik/Valorant competitive tier numbers -> human readable names.
 # Tiers 1 and 2 are unused by Riot. 0 == Unrated.
@@ -112,8 +117,7 @@ class ValorantClient(BaseAPIClient):
         self._light_sync_at: Dict[str, float] = {}
         self._light_reconcile_at: Dict[str, float] = {}
         self._light_sync_locks: Dict[str, asyncio.Lock] = {}
-        self._rich_backfill_task: Optional[asyncio.Task] = None
-        self._rich_backfill_failed: set = set()
+        self.backfill = MatchBackfill(self)
 
         if HENRIK_API_KEY:
             pace = (f"{HENRIK_REQUESTS_PER_MINUTE} req/min until Henrik reports the key's limit"
@@ -344,7 +348,7 @@ class ValorantClient(BaseAPIClient):
             response = await self.get(endpoint, params=params, cache_ttl=180)
 
             if response.success:
-                match_history = self._unwrap(response)
+                match_history = [played_rounds_only(m) for m in self._unwrap(response) or []]
 
                 # Calculate stats and store both together
                 stats = self.calculate_player_stats(match_history, puuid, competitive_only=(mode == 'competitive'))
@@ -490,18 +494,30 @@ class ValorantClient(BaseAPIClient):
             if stored:
                 return stored
 
-            response = await self.get(f'v2/match/{match_id}', use_cache=False)
-            if not response.success:
-                logging.warning(f"Match details fetch failed for {match_id}: {response.status_code}")
-                return None
-
-            match_data = self._unwrap(response)
+            match_data = await self.fetch_match(match_id)
             if match_data:
                 database_manager.store_match(match_id, match_data)
             return match_data
         except Exception as e:
             log_error(f"fetching match details for {match_id}", e)
             return None
+
+    async def fetch_match(self, match_id: str) -> Optional[Dict[str, Any]]:
+        """One full match straight from Henrik, stored nowhere.
+
+        None when Henrik answers that it has no such match. Raises when it
+        gives no answer about the match: an outage, the rate limit, the key.
+        """
+        response = await self.get(f'v2/match/{match_id}', use_cache=False)
+        if response.success:
+            match_data = self._unwrap(response)
+            if isinstance(match_data, dict) and match_data.get('is_available', True):
+                return played_rounds_only(match_data) or None
+            return None
+        logging.warning(f"Match details fetch failed for {match_id}: {response.status_code}")
+        if response.status_code in (401, 403, 408, 429) or response.status_code >= 500:
+            raise RuntimeError(f"Henrik answered {response.status_code}")
+        return None
 
     async def get_mmr(self, username: str, tag: str, region: str = None,
                       force_refresh: bool = False, puuid: str = None) -> Optional[Dict[str, Any]]:
@@ -681,6 +697,7 @@ class ValorantClient(BaseAPIClient):
                 'analysis_version': ANALYSIS_VERSION,
                 'analysis_valid': False,
                 'observed_rounds': 0,
+                'only_played_rounds': True,     # see database._trend_row
                 'sides_analysed': False,
                 'plants': 0,
                 'defuses': 0,
@@ -1629,8 +1646,6 @@ class ValorantClient(BaseAPIClient):
     LIGHT_RECONCILE_SECONDS = 24 * 3600
     LIGHT_RECONCILE_PAGES = 3
     PRACTICE_MODES = ('deathmatch', 'teamdeathmatch')
-    # Full matches analysed per backfill run for round-analysis trend stats.
-    RICH_BACKFILL_BATCH = 5
 
     @staticmethod
     def light_row_from_stored_entry(entry: Dict[str, Any]) -> Optional[Tuple[str, Dict[str, Any]]]:
@@ -1863,63 +1878,48 @@ class ValorantClient(BaseAPIClient):
                 log_error(f"syncing match history for {username}#{tag}", e)
                 return None
 
-    def schedule_rich_backfill(self, rows: List[Dict[str, Any]]) -> bool:
-        """Analyse a few full matches in the background for trend stats that
-        need round data (KAST, first bloods, ...).
+    def schedule_rich_backfill(self, rows: List[Dict[str, Any]]) -> None:
+        """Have the background analysis of past games (``match_backfill``) take
+        the newest of these trend rows first: a card is waiting for them."""
+        self.backfill.ask(rows)
 
-        ``rows`` are trend rows lacking round analysis. The newest
-        ``RICH_BACKFILL_BATCH`` are fetched (using the bounded SQLite cache) and their stat
-        rows recorded; one run at a time, so repeated views can't pile up
-        heavy requests. Returns True when a run was started.
+    async def analyse_match(self, match_id: str, puuids: Collection[str]) -> bool:
+        """Analyse one past match for ``puuids``, keeping everything the stats
+        and replays need of it but not the raw payload.
+
+        False when the match can't give all of them a full analysis. That is
+        noted in ``match_failures``, so it isn't asked for again soon. Raises
+        when Henrik gave no answer, which says nothing about the match.
         """
-        if self._rich_backfill_task and not self._rich_backfill_task.done():
-            return False
-        candidates = [r for r in rows
-                      if r.get('match_id') and r.get('puuid')
-                      and r['match_id'] not in self._rich_backfill_failed]
-        candidates.sort(key=lambda r: r.get('started_at') or '', reverse=True)
-        batch = candidates[:self.RICH_BACKFILL_BATCH]
-        if not batch:
-            return False
-        try:
-            self._rich_backfill_task = asyncio.get_running_loop().create_task(
-                self._run_rich_backfill(batch))
-        except RuntimeError:
-            return False
-        return True
+        match = (await asyncio.to_thread(database_manager.get_stored_match, match_id, touch=False)
+                 or await self.fetch_match(match_id))
+        return await asyncio.to_thread(self._analyse_payload, match_id, match, puuids)
 
-    async def _run_rich_backfill(self, batch: List[Dict[str, Any]]) -> None:
-        linked = database_manager.get_linked_puuids()
-        for row in batch:
-            match_id = row['match_id']
+    def _analyse_payload(self, match_id: str, match: Optional[Dict[str, Any]],
+                         puuids: Collection[str]) -> bool:
+        complete = False
+        if match:
             try:
-                match = await self.get_match_details(match_id)
-                stored = 0
-                if match:
-                    # One fetched match fills in every linked player who was in it.
-                    stored = self.record_match_stats_for_players(
-                        match, list(linked | {row['puuid']}))
-                updated = (database_manager.get_player_match_stats_for_ids(
-                    row['puuid'], [match_id]) if stored else {})
-                analysis = (updated.get(match_id) or {}).get('extra') or {}
-                if (analysis.get('analysis_version') != ANALYSIS_VERSION
-                        or not analysis.get('analysis_valid')):
-                    # Missing rounds must not monopolize every bounded batch.
-                    self._rich_backfill_failed.add(match_id)
+                geometry_cache.refresh()    # the payload won't be there to do this again
+                self.record_match_stats_for_players(match, puuids)
+                # One player at a time, to never hold the database for long.
+                complete = not any(row['match_id'] == match_id and needs_analysis(row)
+                                   for puuid in puuids
+                                   for row in database_manager.get_trend_rows([puuid]))
             except Exception as e:
-                self._rich_backfill_failed.add(match_id)
-                log_error(f"backfilling match analysis for {match_id}", e)
+                log_error(f"analysing past match {match_id}", e)
+        if not complete:
+            match_failures.record(database_manager, match_id)
+        return complete
 
     def _record_positions(self, match_data):
         """Reuse full payloads; geometry refresh is asynchronous and optional."""
-        from position_geometry import geometry_cache
-        from position_store import record
         match_id = self._match_id_of(match_data)
         if match_id:
             try:
                 geometry_cache.schedule_refresh()
-                record(database_manager, match_id, match_data,
-                       side_resolver=self._attacking_team_by_round)
+                position_store.record(database_manager, match_id, match_data,
+                                      side_resolver=self._attacking_team_by_round)
             except Exception as e:
                 log_error(f"recording formations for {match_id}", e)
             try:
@@ -1942,7 +1942,7 @@ class ValorantClient(BaseAPIClient):
         return replay
 
     def record_match_stats_for_players(self, match_data: Dict[str, Any],
-                                       puuids: List[str]) -> int:
+                                       puuids: Collection[str]) -> int:
         """Compute and persist per-match stat rows for the given players.
 
         Used by the match tracker so one fetched match warms the stats rows of

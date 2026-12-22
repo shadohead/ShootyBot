@@ -71,7 +71,7 @@ ROW_FIELDS = (
     # The round-analysis columns come last: they are NULL without analysis,
     # and data.json leaves a row's trailing nulls out.
     'kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-    'multikills_3k', 'multikills_4k', 'multikills_5k',
+    'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k',
     'pistol_rounds_won', 'pistol_rounds_played',
     'atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
     'def_rounds', 'def_wins', 'def_kills', 'def_deaths',
@@ -86,10 +86,11 @@ FACT_FIELDS = (
 TOTAL_KEYS = (
     'games', 'kills', 'deaths', 'assists', 'score', 'headshots', 'bodyshots',
     'legshots', 'damage_made', 'damage_received', 'rounds', 'round_games',
-    'round_score', 'round_kills', 'round_damage_made', 'round_damage_received',
+    'round_score', 'round_kills', 'round_assists', 'round_damage_made',
+    'round_damage_received',
     'decided', 'wins', 'rich_games', 'rich_rounds', 'kast_rounds', 'first_bloods',
-    'first_deaths', 'rounds_survived', 'multikills_3k', 'multikills_4k',
-    'multikills_5k', 'pistol_rounds_won', 'pistol_rounds_played', 'atk_rounds',
+    'first_deaths', 'rounds_survived', 'multikills_2k', 'multikills_3k',
+    'multikills_4k', 'multikills_5k', 'pistol_rounds_won', 'pistol_rounds_played', 'atk_rounds',
     'atk_wins', 'atk_kills', 'atk_deaths', 'def_rounds', 'def_wins', 'def_kills',
     'def_deaths',
 )
@@ -247,7 +248,7 @@ def scoreboard(rng, skill, mode, rounds):
 
 
 RICH_FIELDS = ('kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-               'multikills_3k', 'multikills_4k', 'multikills_5k',
+               'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k',
                'pistol_rounds_won', 'pistol_rounds_played')
 SIDE_FIELDS = ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
                'def_rounds', 'def_wins', 'def_kills', 'def_deaths')
@@ -270,6 +271,7 @@ def analysis(rng, mode, rounds, line, rich):
                kast_rounds=int(rounds * rng.uniform(0.5, 0.92)),
                first_bloods=rng.randint(0, 5), first_deaths=rng.randint(0, 5),
                rounds_survived=int(rounds * rng.uniform(0.15, 0.6)),
+               multikills_2k=line['kills'] // 6,
                multikills_3k=pick(rng, [(0, 55), (1, 30), (2, 12), (3, 3)]),
                multikills_4k=pick(rng, [(0, 88), (1, 12)]),
                multikills_5k=pick(rng, [(0, 97), (1, 3)]))
@@ -555,7 +557,7 @@ def simple_row(world, dataset, start, mode='competitive', style='ms', started_at
     if over.pop('rich', False):
         row.update(has_rich=1, analysis_version=trends.ANALYSIS_VERSION, analysis_valid=True, observed_rounds=20,
                    kast_rounds=14, first_bloods=2, first_deaths=2, rounds_survived=8,
-                   multikills_3k=0, multikills_4k=0, multikills_5k=0,
+                   multikills_2k=2, multikills_3k=0, multikills_4k=0, multikills_5k=0,
                    pistol_rounds_won=1, pistol_rounds_played=2,
                    has_sides=1, atk_rounds=10, atk_wins=5, atk_kills=8, atk_deaths=7,
                    def_rounds=10, def_wins=5, def_kills=7, def_deaths=8)
@@ -1403,7 +1405,8 @@ def insight_cases(world, cases):
         [insights.correlation_label(v) for v in [None] + sizes[:-2]])
 
     for name, mode, key in product(MEMBERS, ('competitive', 'unrated'),
-                                   ('hs', 'kd', 'kills', 'acs', 'kast', 'atk', 'win', 'mk')):
+                                   ('hs', 'kd', 'kills', 'acs', 'kast', 'fdr', 'atk', 'win',
+                                    'mk')):
         spec = {'ds': name, 'mode': mode}
         add('win_rate_by_level', {'rows': spec, 'stat': key},
             insights.win_rate_by_level(resolve_rows(world, spec), key))
@@ -1482,7 +1485,7 @@ def insight_cases(world, cases):
 
     for name, mode, dimension, key in product(
             MEMBERS, ('competitive', 'unrated'), ('map', 'agent', 'session', 'weekday'),
-            ('kd', 'win', 'kast')):
+            ('kd', 'win', 'kast', 'fdr')):
         spec = {'ds': name, 'mode': mode, 'range': '90d'}
         if dimension == 'session':
             spec['prep'] = 'session'
