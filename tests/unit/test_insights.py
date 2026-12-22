@@ -401,6 +401,13 @@ class TestBreakdown:
         assert [(g.label, g.value, g.games) for g in groups] == [
             ('Ascent', 100, 1), ('Bind', 50, 2), ('Unknown', 0, 1)]
 
+    def test_the_best_map_for_a_lower_is_better_stat_is_the_lowest(self):
+        rows = [row(map=name, has_rich=1, first_deaths=deaths, days_ago=1 + i)
+                for i, (name, deaths) in enumerate((('Bind', 4), ('Ascent', 1), ('Split', 2)))]
+        groups = insights.breakdown(prepared(rows), 'map', 'fdr')
+        assert [(g.label, g.value) for g in groups] == [
+            ('Ascent', 5), ('Split', 10), ('Bind', 20)]
+
     def test_session_position_resets_after_a_long_break(self):
         hours = [0, 1, 2, 3, 4, 5, 20, 21]
         rows = [row(days_ago=5 - h / 24, match_id=f'm{h}') for h in hours]

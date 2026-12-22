@@ -7,12 +7,14 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import match_failures
 import site_export
 import trends
+from api_clients import RATE_RESERVE
 from database import DatabaseManager
 from position_geometry import geometry_cache
 from positions import RULES_VERSION
@@ -144,6 +146,20 @@ class TestSavedState:
             assert conn.execute('SELECT COUNT(*) FROM henrik_matches').fetchone()[0] == 0
         finally:
             conn.close()
+
+    def test_nobodys_goals_are_published(self, db, tmp_path):
+        with db._get_connection() as conn:
+            conn.execute("INSERT INTO player_goals (discord_id, stat, started_at, baseline_value,"
+                         " baseline_spread, baseline_bottom, baseline_games, block_games, status)"
+                         " VALUES (1, 'hs', '2026-01-01', 20, 30, 1000, 100, 20, 'slipped')")
+        conn.close()
+        state = tmp_path / 'state.db.gz'
+        site_export.save_state(state)
+        os.unlink(site_export._db_path())
+        site_export.load_state(state)
+        with sqlite3.connect(site_export._db_path()) as conn:
+            assert conn.execute('SELECT COUNT(*) FROM player_goals').fetchone()[0] == 0
+        conn.close()
 
     def test_saving_leaves_the_live_database_untouched(self, db, tmp_path):
         db.store_match('m1', {'metadata': {'matchid': 'm1'}})
@@ -310,7 +326,7 @@ class TestSync:
         client.get_account_info = AsyncMock(side_effect=account)
         client.sync_light_matches = AsyncMock(side_effect=sync)
         client.get_mmr = AsyncMock(side_effect=mmr)
-        client.get_match_details = AsyncMock(side_effect=lambda match_id: build_full_match(
+        client.fetch_match = AsyncMock(side_effect=lambda match_id: build_full_match(
             match_id, 'puuid-a', int((START + timedelta(days=match_id == 'new')).timestamp())))
         monkeypatch.setattr('valorant_client.valorant_client', client)
         return client
@@ -325,69 +341,96 @@ class TestSync:
         assert result.sync_failed == ['BO#NA1']
         assert result.ranks == {'ana.0': {'tier': 'Gold 2', 'rr': 40, 'peak': 'Platinum 1'}}
         # Round-based matches only, the most recent one first.
-        assert [c.args[0] for c in client.get_match_details.call_args_list] == ['new', 'old']
+        assert [c.args[0] for c in client.fetch_match.call_args_list] == ['new', 'old']
         assert (result.analysed, result.failed, result.pending) == (2, 0, 0)
         assert client.follow_server_limit is True
-        assert client.rate_reserve == site_export.RATE_RESERVE
+        assert client.rate_reserve == RATE_RESERVE
         client.sync_light_matches.assert_any_call(
             {'username': 'ANA', 'tag': 'NA1', 'puuid': 'puuid-a'}, force=True)
 
     @pytest.mark.asyncio
     async def test_a_second_run_has_nothing_left_to_fetch(self, client):
         await site_export.sync_roster(MEMBERS, minutes=5)
-        client.get_match_details.reset_mock()
+        client.fetch_match.reset_mock()
         result = await site_export.sync_roster(MEMBERS, minutes=5)
-        client.get_match_details.assert_not_called()
+        client.fetch_match.assert_not_called()
         assert (result.analysed, result.pending) == (0, 0)
 
     @pytest.mark.asyncio
     async def test_out_of_time_leaves_the_queue_for_the_next_run(self, client):
         result = await site_export.sync_roster(MEMBERS, minutes=0)
-        client.get_match_details.assert_not_called()
+        client.fetch_match.assert_not_called()
         assert (result.analysed, result.failed, result.pending) == (0, 0, 2)
 
     @pytest.mark.asyncio
     async def test_a_match_that_fails_waits_a_week_and_gives_up_after_three_tries(
             self, client, db):
-        client.get_match_details = AsyncMock(
+        client.fetch_match = AsyncMock(
             side_effect=lambda match_id: None if match_id == 'old' else
             build_full_match(match_id, 'puuid-a', int(START.timestamp())))
         first = await site_export.sync_roster(MEMBERS, minutes=5)
         assert (first.analysed, first.failed, first.pending) == (1, 1, 0)
 
-        client.get_match_details.reset_mock()
+        client.fetch_match.reset_mock()
         await site_export.sync_roster(MEMBERS, minutes=5)
-        client.get_match_details.assert_not_called()      # failed moments ago
+        client.fetch_match.assert_not_called()      # failed moments ago
 
         def age_failures(days):
             with db._lock:
                 conn = db._get_connection()
                 try:
-                    conn.execute('UPDATE site_fetch_failures SET last_attempt = ?', (
+                    conn.execute('UPDATE match_failures SET last_attempt = ?', (
                         (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(),))
                     conn.commit()
                 finally:
                     conn.close()
 
         for attempt in (2, 3):
-            age_failures(site_export.RETRY_DAYS + 1)
-            client.get_match_details.reset_mock()
+            age_failures(match_failures.RETRY_DAYS + 1)
+            client.fetch_match.reset_mock()
             retry = await site_export.sync_roster(MEMBERS, minutes=5)
-            assert [c.args[0] for c in client.get_match_details.call_args_list] == ['old']
+            assert [c.args[0] for c in client.fetch_match.call_args_list] == ['old']
             assert retry.failed == 1
-        assert site_export.MAX_ATTEMPTS == 3
+        assert match_failures.MAX_ATTEMPTS == 3
 
-        age_failures(site_export.RETRY_DAYS + 1)
-        client.get_match_details.reset_mock()
+        age_failures(match_failures.RETRY_DAYS + 1)
+        client.fetch_match.reset_mock()
         final = await site_export.sync_roster(MEMBERS, minutes=5)
-        client.get_match_details.assert_not_called()
+        client.fetch_match.assert_not_called()
         assert final.pending == 0
 
     @pytest.mark.asyncio
     async def test_an_error_while_analysing_counts_as_a_failure(self, client):
-        client.get_match_details = AsyncMock(side_effect=RuntimeError('boom'))
+        client.record_match_stats_for_players = MagicMock(side_effect=RuntimeError('boom'))
         result = await site_export.sync_roster(MEMBERS, minutes=5)
-        assert (result.analysed, result.failed) == (0, 2)
+        assert (result.analysed, result.failed, result.pending) == (0, 2, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_match_without_usable_rounds_is_not_fetched_every_run(self, client):
+        client.fetch_match = AsyncMock(side_effect=lambda match_id: dict(
+            build_full_match(match_id, 'puuid-a', int(START.timestamp())), rounds=[]))
+        result = await site_export.sync_roster(MEMBERS, minutes=5)
+        assert (result.analysed, result.failed, result.pending) == (0, 2, 0)
+
+    @pytest.mark.asyncio
+    async def test_an_outage_is_not_held_against_the_matches(self, client, db):
+        client.fetch_match = AsyncMock(side_effect=RuntimeError('Henrik answered 503'))
+        result = await site_export.sync_roster(MEMBERS, minutes=5)
+        assert (result.analysed, result.failed, result.pending) == (0, 0, 2)
+        assert match_failures.blocked(db) == set()
+
+    @pytest.mark.asyncio
+    async def test_a_match_that_errors_while_others_work_is_at_fault(self, client, db):
+        good = client.fetch_match.side_effect
+
+        def fetch(match_id):
+            if match_id == 'new':
+                raise RuntimeError('Henrik answered 500')
+            return good(match_id)
+        client.fetch_match = AsyncMock(side_effect=fetch)
+        result = await site_export.sync_roster(MEMBERS, minutes=5)
+        assert (result.analysed, result.failed, result.pending) == (1, 1, 0)
+        assert match_failures.blocked(db) == {'new'}
 
     @pytest.mark.asyncio
     async def test_only_requests_that_reached_henrik_are_counted(self, client):

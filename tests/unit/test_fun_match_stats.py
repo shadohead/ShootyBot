@@ -73,9 +73,9 @@ async def test_multikill_highlights(discord_member_factory):
     highlights = '\n'.join(stats['highlights'])
 
     assert 'ACE ALERT' in highlights
-    assert '1 ACE' in highlights
+    assert 'scored an ACE!' in highlights
     assert 'MULTIKILL MASTER' in highlights
-    assert '1 4K' in highlights
+    assert 'landed a 4K!' in highlights
     assert 'likely' not in highlights
     assert 'probably' not in highlights
 

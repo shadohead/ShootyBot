@@ -12,9 +12,10 @@ from config import BOT_TOKEN, COMMAND_PREFIX, LOG_LEVEL, MESSAGES, APP_VERSION, 
 from context_manager import context_manager
 from handlers.reaction_handler import restore_party_state_from_reactions
 from match_tracker import get_match_tracker
+from coach_view import DYNAMIC_ITEMS as COACH_DYNAMIC_ITEMS
 from help_view import DYNAMIC_ITEMS as HELP_DYNAMIC_ITEMS
-from match_stats_display import AdvancedStatsButton
-from economy_chart import warm_up as warm_up_charts
+from match_view import DYNAMIC_ITEMS as MATCH_DYNAMIC_ITEMS
+from chart_runtime import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
 from replay_view import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
@@ -155,9 +156,8 @@ class ShootyBot(commands.Bot):
         # The queue's buttons and settings, plus the help, setup and Valorant controls.
         self.add_dynamic_items(*QUEUE_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
                                *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
-        # Persistent recap button: lets "📊 Advanced Stats" keep working across
-        # restarts by reloading the match from the cache via its custom id.
-        self.add_dynamic_items(AdvancedStatsButton)
+        # The recap's stats button and the match page it opens.
+        self.add_dynamic_items(*MATCH_DYNAMIC_ITEMS)
         # Trend chart controls carry their whole state in their custom ids, so
         # every /shootytrends message stays interactive across restarts.
         self.add_dynamic_items(*TREND_DYNAMIC_ITEMS)
@@ -167,6 +167,8 @@ class ShootyBot(commands.Bot):
         self.add_dynamic_items(*STACK_DYNAMIC_ITEMS)
         # Same for the /shootyreplay card and the recap's Replay button.
         self.add_dynamic_items(*REPLAY_DYNAMIC_ITEMS)
+        # The coaching cards and the recap's My review button.
+        self.add_dynamic_items(*COACH_DYNAMIC_ITEMS)
         # Finish warming the shared Agg renderer before accepting interactions.
         try:
             await chart_runtime.render(warm_up_charts)
@@ -380,6 +382,7 @@ class ShootyBot(commands.Bot):
             "commands.valorant_commands",
             "commands.trend_commands",
             "commands.replay_commands",
+            "commands.coach_commands",
             "handlers.reaction_handler",
             "handlers.schedule",
             "handlers.queue_controls",

@@ -7,7 +7,7 @@ Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
 long the round is. The sound ``replay_sound`` mixes goes in as a file beside them.
 ``ffmpeg`` is a system package (``setup_pi_env.sh`` installs it); without it
 ``available`` is False and the card offers stills only.
-Blocking: run it on the replay worker thread.
+Blocking and busy: ``replay_worker`` runs it in a process of its own.
 """
 
 import logging
@@ -26,7 +26,7 @@ from round_replay import Cast, Story
 FPS = 24                        # sped-up players should glide, not jump
 KEYFRAME_SECONDS = 5            # most of the file is keyframes; players still seek exactly
 MAX_BYTES = 9_500_000           # Discord takes 10 MB from a bot
-MAX_SECONDS = 600               # give up rather than hold the worker for ever
+MAX_SECONDS = 240               # give up rather than hold the worker for ever
 
 
 def available() -> bool:
@@ -36,7 +36,7 @@ def available() -> bool:
 def command(path: str, sound: Optional[str] = None) -> List[str]:
     """H.264 and AAC in an MP4, which every Discord client plays inline."""
     return [
-        "nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS),
         "-i", "pipe:0", *(["-i", sound, "-c:a", "aac", "-b:a", "96k"] if sound else ["-an"]),
         "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p",
@@ -56,6 +56,7 @@ def _soundtrack(path: str, story: Story, cast: Cast, pace, seconds: float,
         return path
     except Exception:
         logging.exception("Making a round replay's sound failed")
+        assets.missed = True
         return None
 
 

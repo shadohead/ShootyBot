@@ -943,11 +943,16 @@ export function trendView(scope: StackScope, statKey: StatKey): TrendView {
     const leaders = solid.filter(
       (t) => pyRound(sign * (t.overall as number), stat.decimals) === pyRound(best, stat.decimals)
     );
-    title =
-      leaders.length > 1
+    if (leaders.length > 1) {
+      title = stat.higher_is_better
         ? `Members are level at the top on ${stat.label} with the stack`
-        : `${nameOf(scope, leaders[0].member_id)} leads the stack on ${stat.label}: ` +
-          `${formatValue(stat, leaders[0].overall)} over ${plural(leaders[0].games, 'stack game')}`;
+        : `Members share the lowest ${stat.label} with the stack`;
+    } else {
+      const lead = stat.higher_is_better ? `leads the stack on ${stat.label}` : `has the lowest ${stat.label} with the stack`;
+      title =
+        `${nameOf(scope, leaders[0].member_id)} ${lead}: ` +
+        `${formatValue(stat, leaders[0].overall)} over ${plural(leaders[0].games, 'stack game')}`;
+    }
   } else {
     title = `Not enough stack games to rank ${stat.label} yet`;
   }

@@ -1,9 +1,9 @@
-"""Minimap art, icons and sounds for replays.
+"""Minimap art, icons and sounds for replays, and what role an agent plays.
 
 Pictures come from valorant-api.com, and ``replay_sound`` says where each sound
 does. Everything is cached under ``DATA_DIR/replay_assets`` and read from there,
 so a replay needs the network only the first time something appears.
-Blocking: call it from the replay worker thread.
+Blocking: call it from the thread or process that draws.
 """
 
 import json
@@ -30,12 +30,15 @@ PREVIEW_HOST = "valorant.dyn.riotcdn.net"
 RETRY_SECONDS = 3_600           # between index refreshes, including failed ones
 IMAGE_RETRY_SECONDS = 300       # after an image fails, so an outage can't stall every draw
 MAX_INDEX_BYTES = 16_000_000    # the weapon list carries every skin
-MAX_IMAGE_BYTES = 4_000_000
+MAX_IMAGE_BYTES = 8_000_000     # the largest map painting is 7 MB
 MAX_SOUND_BYTES = 1_000_000
 SOUND_SECONDS = 30              # to fetch and cut one
 ICON_PIXELS = 128
 MAP_PIXELS = 1024
-INDEX_VERSION = 2               # what parse_index keeps
+SPLASH_PIXELS = (1080, 608)     # a map's painting, as wide as a match card
+PORTRAIT_PIXELS = (900, 900)    # an agent's full portrait fits in this
+LARGE = ("map", "splash", "portrait")   # read from the folder every time, not kept in memory
+INDEX_VERSION = 4               # what parse_index keeps
 SOUND_VERSION = 1               # bump when a recording's source or cut changes
 _UUID = re.compile(r"[0-9a-f-]{36}")
 _TRANSFORM = ("xMultiplier", "yMultiplier", "xScalarToAdd", "yScalarToAdd")
@@ -101,14 +104,17 @@ def parse_index(maps, agents, weapons, gear) -> dict:
                 and all(isinstance(m.get(k), (int, float)) and m[k] for k in _TRANSFORM[:2])):
             index["maps"][_key(m.get("displayName"))] = dict(
                 {k: m.get(k) or 0 for k in _TRANSFORM}, uuid=m["uuid"], url=m["displayIcon"],
-                spawns=_spawns(m.get("callouts")))
+                splash=m.get("splash"), spawns=_spawns(m.get("callouts")))
     for kind, source, icon in (("agents", agents, "displayIconSmall"),
                                ("weapons", weapons, "killStreamIcon"),
                                ("armour", gear, "displayIcon")):
         for item in source.get("data") or []:
             if _UUID.fullmatch(str(item.get("uuid"))) and item.get(icon):
-                index[kind][_key(item.get("displayName"))] = {
-                    "uuid": item["uuid"], "url": item[icon]}
+                entry = {"uuid": item["uuid"], "url": item[icon]}
+                if kind == "agents":
+                    entry["role"] = _key((item.get("role") or {}).get("displayName")) or None
+                    entry["portrait"] = item.get("fullPortrait")
+                index[kind][_key(item.get("displayName"))] = entry
     if not index["maps"] or not index["agents"]:
         raise ValueError("no usable maps or agents")
     return index
@@ -122,6 +128,7 @@ class Assets:
         self._tried = 0.0
         self._images = {}
         self._failed = {}
+        self.missed = False     # something could not be fetched since this was last cleared
 
     @property
     def folder(self) -> Path:
@@ -133,9 +140,28 @@ class Assets:
         return MapArt(image, {k: entry[k] for k in _TRANSFORM},
                       entry.get("spawns") or {}) if image else None
 
+    def map_splash(self, name):
+        """The painting of a map, for behind a title."""
+        return self._picture("maps", "splash", name, SPLASH_PIXELS)
+
+    def agent_portrait(self, name):
+        """An agent from head to toe, with nothing behind them."""
+        return self._picture("agents", "portrait", name, PORTRAIT_PIXELS)
+
+    def _picture(self, index, kind, name, pixels):
+        entry = self._find(index, name)
+        if not entry or not entry.get(kind):
+            return None
+        return self._image(kind, {"uuid": entry["uuid"], "url": entry[kind]}, pixels)
+
     def agent_icon(self, name):
         entry = self._find("agents", name)
         return entry and self._image("agent", entry, ICON_PIXELS)
+
+    def agent_role(self, name) -> Optional[str]:
+        """Lower case, such as "duelist". None for an agent nobody has listed yet."""
+        entry = self._find("agents", name)
+        return entry.get("role") if entry else None
 
     def weapon_icon(self, name):
         entry = self._find("weapons", name)
@@ -157,12 +183,14 @@ class Assets:
         source = ("previews" if _UUID.fullmatch(recording.source)
                   else urlparse(recording.source).hostname)
         if time.time() - self._failed.get(source, 0) < IMAGE_RETRY_SECONDS:
+            self.missed = True
             return None
         try:
             data = _cut(recording, self._get)
         except Exception as e:
             logging.warning("Could not fetch the sound %r: %s", name, e)
             self._failed[source] = time.time()
+            self.missed = True
             return None
         self._write(file, data)
         return data
@@ -186,12 +214,13 @@ class Assets:
                 self._write("index.json", json.dumps(self._index).encode())
             except Exception as e:
                 logging.warning("Could not refresh the replay art index: %s", e)
+                self.missed = True
             found = self._index.get(kind, {}).get(_key(name))
         return found
 
     def _image(self, kind, entry, pixels):
-        """The cached picture: ``pixels`` square, or cut to what is drawn on it
-        when ``pixels`` is None."""
+        """The cached picture: ``pixels`` square, shrunk to fit when ``pixels``
+        is a (width, height), or cut to what is drawn on it when it is None."""
         from PIL import Image
         name = f"{kind}-{entry['uuid']}.png"
         if name in self._images:
@@ -200,6 +229,7 @@ class Assets:
             image = Image.open(self.folder / name).convert("RGBA")
         except (OSError, ValueError):
             if time.time() - self._failed.get(name, 0) < IMAGE_RETRY_SECONDS:
+                self.missed = True
                 return None
             try:
                 url = urlparse(entry["url"])
@@ -207,16 +237,20 @@ class Assets:
                     raise ValueError(f"unexpected image host {url.hostname}")
                 image = Image.open(BytesIO(self._get(entry["url"], MAX_IMAGE_BYTES)))
                 image = image.convert("RGBA")
-                image = (image.resize((pixels, pixels), Image.LANCZOS) if pixels
-                         else image.crop(image.getbbox()))
+                if isinstance(pixels, tuple):
+                    image.thumbnail(pixels, Image.LANCZOS)
+                else:
+                    image = (image.resize((pixels, pixels), Image.LANCZOS) if pixels
+                             else image.crop(image.getbbox()))
                 buffer = BytesIO()
                 image.save(buffer, "PNG")
                 self._write(name, buffer.getvalue())
             except Exception as e:
                 logging.warning("Could not fetch %s: %s", name, e)
                 self._failed[name] = time.time()
+                self.missed = True
                 return None
-        if kind != "map":       # maps are large, and the ground keeps its own copy
+        if kind not in LARGE:   # the ground keeps its own copy of a map
             self._images[name] = image
         return image
 

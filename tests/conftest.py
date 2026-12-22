@@ -279,3 +279,31 @@ def no_formation_geometry_network(monkeypatch):
     """Full-match recorder tests must never schedule a real map download."""
     from position_geometry import geometry_cache
     monkeypatch.setattr(geometry_cache, 'schedule_refresh', lambda: None)
+    monkeypatch.setattr(geometry_cache, 'refresh', geometry_cache.snapshot)
+
+
+@pytest.fixture(autouse=True)
+def no_api_network(monkeypatch):
+    """A test that forgot to stub Henrik fails instead of calling the real API."""
+    import aiohttp
+    attempts = []
+    connect = aiohttp.TCPConnector.connect
+
+    async def local_only(self, req, *args, **kwargs):
+        if req.url.host == '127.0.0.1':     # the stand-in for Discord
+            return await connect(self, req, *args, **kwargs)
+        attempts.append(str(req.url))
+        raise aiohttp.ClientConnectionError('no network in tests')
+    monkeypatch.setattr(aiohttp.TCPConnector, 'connect', local_only)
+    yield
+    assert not attempts, f'the test tried to reach {attempts}'
+
+
+@pytest.fixture(autouse=True)
+def no_game_art_network(monkeypatch):
+    """Nor real game art, which a match card would fetch."""
+    from replay_assets import assets
+
+    def refuse(url, limit):
+        raise OSError(f"tests don't fetch {url}")
+    monkeypatch.setattr(assets, '_get', refuse)

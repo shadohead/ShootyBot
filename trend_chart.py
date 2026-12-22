@@ -5,7 +5,7 @@ is a faint dot and the line is the moving average over the last
 ``trends.ROLLING_WINDOW`` games, which is what makes a noisy stat like headshot
 percentage readable. Daily and weekly views plot one marker per bucket.
 
-matplotlib is imported lazily (see ``economy_chart``): if it is unavailable the
+matplotlib is imported lazily (see ``chart_runtime.warm_up``): if it is unavailable the
 renderer returns ``None`` and the view falls back to its text summary. Rendering
 is blocking, so callers run it in an executor.
 """

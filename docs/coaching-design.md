@@ -1,13 +1,59 @@
 # Coaching: post-game reviews, goals and VOD pointers
 
-Status: proposal, nothing built yet.
+Status: built, except for the parts under "Not built yet".
+This is the measured design behind it.
+"What was built differently" lists where the code departs from it and why, and `CLAUDE.md` ("Coaching") has the rules to keep when changing it.
 
 ## What it does
 
-After each game, a player can open a private review that says how the game compared with their own usual, names one strength and one thing to work on, and lists the rounds worth rewatching.
+After each game, the recap says who was far above or below their own usual and how each goal stands.
+A player can open a review that says how the game compared with their own usual, names one strength and one thing to work on, and lists the rounds worth rewatching.
 They can turn any suggested stat into a goal, and the bot tracks it after every game and says when they have really improved.
 
 Every number below marked "measured" comes from the six roster players on the stats site: 2,507 analysed competitive games, read on 2026-12-21.
+
+## What was built differently
+
+- **Luck rates, measured again on the finished code.**
+  On resampled real games with the goal on the weakest recent stat (2,100 goals), "Improved" came up 7% of the time at 20 games and 7% at 40.
+  A player who extends after a miss gets two tries, and 11% reach "Improved" at one of them.
+  "Slipped" came up about 5% of the time, and at least "Looking better" 18%.
+  Players are told that luck "rarely" gets that far, which stays true.
+- **Things to work on are public.**
+  The first design kept lows and goals private.
+  The owner decided there is no need to shy away from showing them, so the recap shows both and `/shootycoach` answers in the channel for anyone.
+  A review still opens privately, because five of them would flood the channel, with a button to post it.
+- **A line on the recap needs 1.64 spreads, not 1.28, both with and without allowing for the scoreline, whichever stat it is.**
+  Otherwise the recap would call "0.9 K/D" a high because the game was a crushing loss, and give a whole team a low for losing badly together.
+  Measured on 1,750 player-games: without allowing for the scoreline in every stat, 19% of games lost by eight rounds or more had a low, against 13% of close games.
+  With it, 12% and 14%.
+  On 47 real matches 37% of players have a line, 27% up and 13% down.
+  Only five of the nine stats could be compared in 109 of those 150 games.
+  For made-up players with all nine it is 49%, and for the 41 real games that had all nine it was 59%, so two or three players of five.
+- **Only games of 13 rounds or more count**, so remakes and early forfeits don't.
+  28 of about 2,900 competitive games were shorter.
+- **A goal needs 40 games behind its baseline.**
+  With fewer, the spread that sets the bars is a guess itself.
+  Headshot %, ADR and assists per round need no round analysis, so almost everyone can start at once.
+- **Verdicts compare the numbers as they are shown.**
+  Nobody reads "11.2%, goal 11.2%" next to a no.
+- **A game waiting for its round analysis holds its place in the block for seven days.**
+  After that the next game takes it.
+- **Rounds to rewatch are read from the saved replay, not from a table of moments.**
+  The replays already hold every kill, time and place, so better rules apply to old matches as well.
+- **The card says nothing when no condition stands out**, to keep the text short.
+  Stack size, weekday, agent, role and map are checked.
+  Game of the session, time of day and days since the last game are not, because they don't beat luck.
+- **When an improvement mostly comes from playing another role, the verdict says so.**
+- **The review shows the last eight Form scores, not five**, with the results under them.
+
+## Not built yet
+
+- The line per player in the `/stend` recap for what stood out across the night.
+- What was different about a single outlier game.
+- Thrown rounds, comebacks and upsets as rounds to rewatch.
+  The replay cards name them.
+- Trade stats, the death map, and a goals page on the site.
 
 ## Principles
 
@@ -15,14 +61,14 @@ Every number below marked "measured" comes from the six roster players on the st
    The reference is their own last 100 analysed competitive games, not the squad and not a rank average.
 2. **Never call luck improvement.**
    Praise only works if it is earned, so a goal has to clear a bar that luck rarely clears.
-3. **Highs in public, lows in private.**
-   The channel recap never names a weakness or a missed goal.
+3. **Say a low as something to work on.**
+   It is shown like a high, never as a joke at someone's expense, and one game is never called a trend.
 4. **One thing at a time.**
    One strength, one focus and one active goal.
 5. **Say what goes with a stat, not what caused it.**
    This keeps the wording rule the insights cards already follow.
 6. **Keep the recap small.**
-   The boxed 3.0.0 queue was undone because it was too much, so the review sits behind a button.
+   The boxed 3.0.0 queue was undone because it was too much, so a player gets at most three short lines and the review sits behind a button.
 
 ## Which stats are worth using
 
@@ -99,20 +145,22 @@ Below that, the review shows each stat against their usual and says how many gam
 
 ## The review
 
-**In the channel**, the recap gains at most one line, and only for real highs:
+**In the channel**, a player's row on the recap gains a line for each of these, when there is one:
 
-> 📈 Seleção hit 38% headshots, up from a usual 24%
+> ▲ 38% headshots, usually 24%
+> ▼ To work on: first to die in 24% of rounds, usually 11%
+> 🎯 Headshot %: 25.1% so far, goal 26.6% (8 of 20 games)
 
 It also gains a **My review** button beside Advanced Stats.
 Pressing it opens a private card for whoever pressed it, so one button serves the whole stack.
 
-**The private card** shows:
+**The review** shows:
 
 1. Form, the last five Form scores, and a line when Form and the result disagree.
 2. One strength and one focus, each with this game's value and the usual value.
 3. The active goal, if any.
 4. Up to three rounds to rewatch.
-5. Two buttons: **Work on this** and **Trends**.
+5. Buttons: **Work on this**, **My goal**, **My trend** and **Post**, which shows the review to everyone.
 
 A stat is named as a strength or focus only when it is at least 1.28 spreads from usual.
 Measured, before the adjustments below: 43% of games have a strength at that level, 40% have a focus, and 27% have neither.
@@ -128,7 +176,7 @@ Two adjustments keep this fair.
 - **Closeness.**
   K/D, damage delta, KAST and survival are compared with what the player usually does in games with that share of rounds won.
 
-`/stend` gains one line per player with a standout across the night, highs only.
+`/stend` gains one line per player with a standout across the night, up or down.
 
 ## Goals
 
@@ -170,7 +218,7 @@ Twenty games is about two to three weeks at the roster's current pace.
 
 ### A real example
 
-If spooky meme slam had set a first-death goal 20 competitive games ago:
+If one of the roster had set a first-death goal 20 competitive games ago:
 
 - Baseline 14.5% of rounds, "Improved" at 11.2% or lower.
 - Result 10.2%: 42 first deaths, where the old rate would have given about 60.
@@ -188,8 +236,9 @@ It gives no verdict early, because checking after every game and stopping on a g
 - The bot suggests up to three stats, starting with those furthest below the player's usual.
 - The player can pick any of the five goal stats instead.
 - One goal is active at a time, since tracking several multiplies lucky passes.
-- A goal is private.
-  When one is reached, the player can press **Share** to post it.
+- A goal is public.
+  Every recap of a game that counts says how it stands, and celebrates one that was reached.
+  Only its owner can change it.
 
 ### What each goal asks them to watch for
 
@@ -250,7 +299,7 @@ It also gave three upset wins (rounds 4, 17 and 22).
 - **Rounds with 3+ kills**, so players study what worked as well.
 - **Clutches**, won and lost.
 
-Real output for Seleção in that match:
+Real output for one player in that match:
 
 - Round 20, 0:11: died first, not traded, nearest teammate 18 m away. Lost.
 - Round 24, 0:48: 3 kills in 31 seconds, but the round was lost from 4v2.
@@ -410,8 +459,8 @@ The rule:
 - Otherwise say "Nothing stands out yet".
 
 Measured for headshot %, two of six players have a finding.
-Foil hits 23% on Killjoy and 28% on everything else (36 and 164 games).
-spooky meme slam hits 15% on duelists and 18% otherwise.
+One hits 23% on Killjoy and 28% on everything else (36 and 164 games).
+Another hits 15% on duelists and 18% otherwise.
 The other four would see "Nothing stands out yet", which is the honest answer.
 
 **Single outlier games** usually have no findable cause.
@@ -420,10 +469,13 @@ So for an outlier the card lists what was different (agent, weapons, stack, warm
 
 ## How it fits the code
 
+This was the plan.
+`CLAUDE.md` describes what was built.
+
 | Piece | Where |
 |---|---|
 | Form, strengths, goal verdicts, conditions | New `coach.py`: pure maths, no Discord, no numpy |
-| Private card and buttons | New `coach_view.py`, with `DynamicItem` controls that survive restarts |
+| Cards and buttons | New `coach_view.py`, with `DynamicItem` controls that survive restarts |
 | `/shootycoach` | `commands/trend_commands.py` |
 | New stats (first-death rate, assists per round, 2+ kill rounds) | `trends.STATS`, so trends, insights and the site get them too |
 | Goals, round pointers and snapshots | New tables in `database.py` |
@@ -457,7 +509,6 @@ CREATE TABLE match_moments (
 
 Things to watch:
 
-- `get_trend_rows` does not select `multikills_2k` yet.
 - Changing `trends.py` means regenerating the site's parity files.
 - Games played outside a stack arrive through the 3-hour sync and need round analysis before they count toward a goal.
   The card should say how many are pending.
@@ -466,7 +517,7 @@ Things to watch:
 
 ## Build order
 
-1. **Form and the private review.**
+1. **Form and the review.**
    `coach.py`, `/shootycoach` and the My review button.
 2. **Goals.**
    The table, the per-game line and the verdict.
@@ -486,12 +537,12 @@ The luck rates above should become tests: shuffle a fixture of real games and fa
 
 - Six players at Gold and Platinum, all from one friend group.
 - The history reaches back to 2022, so some "real movement" is years of change rather than weeks.
-- The closeness adjustment is designed from measured correlations but has not been tested as a formula.
+- The closeness adjustment holds up on 2,216 real player-games: K/D and damage delta stray from what it expects by 1.08 and 1.04 of the spread it states, where 1 is exact.
+  Survival strays by 1.16, measured on far fewer games.
 - Round replays have been run on eight real matches on eight maps, 173 rounds in all, but not yet on the Pi or in a real Discord channel.
 - `vrfkit` has not been run. What it can do is taken from its own README.
 
-## Open decision
+## Decided
 
-Is Form private, or shown beside each name in the channel recap?
-This design keeps it private.
-Showing it would add banter, but in the 21 December Sunset loss it would have posted a 5 next to someone's name.
+Form stays in the review, which a player can post.
+Showing it beside each name in every recap would add banter, but in the 21 December Sunset loss it would have posted a 5 next to someone's name.

@@ -60,12 +60,18 @@ def record(
     """Analyze once per version. Replace facts and status in one transaction."""
     geometry = geometry_cache.snapshot() if geometry is None else geometry
     version = (rules_version, geometry["hash"])
-    # Serialize the check and write, including across concurrent callers.
-    with db._lock:
+
+    def is_current():
         old = status(db, match_id)
-        if old and (old["rules_version"], old["geometry_hash"]) == version:
+        return old and (old["rules_version"], old["geometry_hash"]) == version
+
+    if is_current():
+        return False
+    # Not under the lock: this takes long enough to hold up the whole bot.
+    facts = analyze_positions(match, geometry, rules_version, side_resolver)
+    with db._lock:
+        if is_current():        # someone else was faster
             return False
-        facts = analyze_positions(match, geometry, rules_version, side_resolver)
         conn = db._get_connection()
         try:
             with conn:

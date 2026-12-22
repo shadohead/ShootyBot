@@ -520,8 +520,8 @@ async def build_insight_message(state: InsightState, guild: Optional[discord.Gui
             valorant_client.schedule_rich_backfill(list(finding.pending))
             footer_bits.append(
                 f"⏳ Attack/defense, KAST and other round stats need full match analysis: "
-                f"{len(finding.pending)} of these games aren't analysed yet. A few are "
-                f"processed each time - press 🔄 in a minute")
+                f"{len(finding.pending)} of these games aren't analysed yet. The newest "
+                f"are being done now - press 🔄 in a minute")
         if data.sync_failed:
             footer_bits.append("⚠️ Couldn't refresh from the Valorant API - showing saved games")
         if chart is not None:
