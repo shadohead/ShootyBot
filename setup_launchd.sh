@@ -16,10 +16,10 @@ if [ ! -f .env ]; then
     exit 1
 fi
 chmod 600 .env
-if [ ! -x venv/bin/python ]; then
-    echo "📦 Creating the virtual environment..."
-    python3 -m venv venv
-    venv/bin/python -m pip install --quiet -r requirements.txt
+echo "📦 Installing the packages, if they are not there yet..."
+if ! deploy/update_mac.sh --prepare; then
+    echo "❌ The packages could not be installed, see update.log"
+    exit 1
 fi
 command -v ffmpeg >/dev/null || echo "⚠️ ffmpeg not found: replays will be stills (brew install ffmpeg)"
 

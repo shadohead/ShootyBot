@@ -1,8 +1,8 @@
 # Builds the stats site (site/) and publishes it to GitHub Pages.
 #
 # Every run restores the saved match database, asks Henrik for the roster's new
-# matches within a time budget, exports the site's JSON, and deploys. The Pi
-# that runs the bot is not involved.
+# matches within a time budget, exports the site's JSON, and deploys. The
+# computer that runs the bot is not involved.
 #
 # One-time setup:
 #   1. Settings > Pages > Source: GitHub Actions.
