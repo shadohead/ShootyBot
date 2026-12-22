@@ -279,3 +279,13 @@ def no_formation_geometry_network(monkeypatch):
     """Full-match recorder tests must never schedule a real map download."""
     from position_geometry import geometry_cache
     monkeypatch.setattr(geometry_cache, 'schedule_refresh', lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_game_art_network(monkeypatch):
+    """Nor real game art, which a match card would fetch."""
+    from replay_assets import assets
+
+    def refuse(url, limit):
+        raise OSError(f"tests don't fetch {url}")
+    monkeypatch.setattr(assets, '_get', refuse)
