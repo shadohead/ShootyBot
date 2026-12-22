@@ -1,34 +1,35 @@
-"""``/shootycoach``: the stat you are working on, and whether it is moving."""
+"""``/shootycoach``: the stat a player works on, and whether it is moving."""
+
+from typing import Optional
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from base_commands import BaseCommandCog
-from coach_view import CoachButton, build_goal
+from coach_view import CHANNEL, POSTED, build_goal
 
 
 class CoachCommands(BaseCommandCog):
-    """Personal goals."""
+    """Players' goals."""
 
     @commands.hybrid_command(
         name="shootycoach",
-        description="Pick a stat to work on and see, privately, whether it's really improving"
+        description="Work on one stat and see whether it's really improving"
     )
-    async def coach(self, ctx: commands.Context) -> None:
-        """Open the player's own goal card."""
+    @app_commands.describe(member="Whose goal to show (default: yours)")
+    async def coach(self, ctx: commands.Context,
+                    member: Optional[discord.Member] = None) -> None:
+        """Show a player's goal, or let them pick one."""
         try:
-            if getattr(ctx, 'interaction', None) is None:
-                # A typed command can't be answered privately, but a button can.
-                view = discord.ui.LayoutView(timeout=None)
-                view.add_item(discord.ui.ActionRow(CoachButton('open')))
-                await ctx.send(view=view)
-                return
-            await ctx.defer(ephemeral=True)
-            view, files = await build_goal(ctx.author.id, ctx.guild, self.bot)
-            await ctx.send(view=view, ephemeral=True, **({'files': files} if files else {}))
+            await self.defer_if_slash(ctx)
+            target = member or ctx.author
+            place = CHANNEL if target.id == ctx.author.id else POSTED
+            view, files = await build_goal(target.id, ctx.guild, self.bot, place=place)
+            await ctx.send(view=view, **({'files': files} if files else {}))
         except Exception as e:
             self.logger.error(f"Error in shootycoach command: {e}")
-            await self.send_error_embed(ctx, "Error Opening Your Coach", str(e))
+            await self.send_error_embed(ctx, "Error Opening the Goal", str(e))
 
 
 async def setup(bot: commands.Bot) -> None:

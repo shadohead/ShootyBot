@@ -113,7 +113,7 @@ class RecapPosts:
             logging.info(f"No Valorant channel or queue in use for a recap in {guild.name}")
             return
         try:
-            recap = await match_recap.build(match, members, game_number)
+            recap = await match_recap.build(match, members, self.bot, game_number)
         except Exception as e:
             log_error("making a match recap", e)
             return

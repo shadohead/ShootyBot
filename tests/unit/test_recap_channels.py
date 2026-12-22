@@ -12,6 +12,7 @@ import discord
 import match_recap
 import rank_ups
 import recap_posts
+from coach_recap import Note
 from context_manager import ContextManager, ShootyContext
 from tests.matches import FakeArt, game
 
@@ -137,7 +138,8 @@ def post(monkeypatch):
     monkeypatch.setattr(recap_posts.replay_posts, 'follow', AsyncMock())
     monkeypatch.setattr(recap_posts, 'RECAP_ROUNDS', True)
     monkeypatch.setattr('match_view.assets', FakeArt())
-    monkeypatch.setattr('match_recap.coach_view.highs', lambda *_: {})
+    monkeypatch.setattr('match_recap.coach_recap.notes', AsyncMock(
+        return_value={'red0': (Note('up', '38% headshots, usually 24%'),)}))
     monkeypatch.setattr(match_recap, 'build', AsyncMock(side_effect=match_recap.build))
 
     async def _post(*channels):
@@ -196,10 +198,12 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, e
     await post(shut, words, whole)
     said = words.send.await_args.kwargs
     assert 'file' not in said and said['content'] == "🏆 **Victory 13-0** on Testmap"
-    assert [f.name for f in said['embed'].fields].count('👥 Squad') == 1
+    fields = {f.name: f.value for f in said['embed'].fields}
+    assert 'riot-red1' in fields['👥 Squad']
+    assert fields['📈 Against their usual'] == "**Ming** ▲ 38% headshots, usually 24%"
     whole = whole.send.await_args.kwargs
     assert whole['file'].filename == 'match.jpg'
-    assert '👥 Squad' not in [f.name for f in whole['embed'].fields]
+    assert [f.name for f in whole['embed'].fields] == ['🏆 GG']
     (posted, *_), _ = recap_posts.replay_posts.follow.await_args
     assert len(posted) == 2         # the rounds follow where there is a recap
 

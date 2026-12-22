@@ -116,32 +116,50 @@ def test_nothing_is_said_before_there_is_a_usual(pool):
     assert len(coach.review(pool[20], pool[:20]).all) == len(coach.REVIEW)
 
 
-def test_highs_are_rare_and_never_a_low(pool):
-    found = [coach.high(pool[i], pool[:i], role_of) for i in range(100, 400)]
-    assert 0.02 < sum(bool(h) for h in found) / 300 < 0.2
-    assert all(h.spreads >= coach.HIGH for h in found if h)
-    awful = dict(pool[100], headshots=0, assists=0, kills=1, damage_made=100, first_deaths=12,
-                 kast_rounds=1, rounds_survived=0, multikills_2k=0, multikills_3k=0)
-    assert coach.high(awful, pool[:100]) is None
+def test_the_recap_has_a_line_for_two_or_three_of_five(pool):
+    found = [coach.standouts(pool[i], pool[:i], role_of) for i in range(100, 400)]
+    assert 0.4 < sum(any(f) for f in found) / 300 < 0.6
+    ups, downs = zip(*found)
+    assert abs(sum(map(bool, ups)) - sum(map(bool, downs))) < 45        # neither is favoured
+    assert all(c.spreads >= coach.STANDOUT <= c.plain_spreads for c in ups if c)
+    assert all(c.spreads <= -coach.STANDOUT >= c.plain_spreads for c in downs if c)
 
 
-def test_a_high_reads_like_the_recap_prints_it(pool):
-    today = dict(pool[100], headshots=30, bodyshots=30, legshots=0)
-    high = coach.high(today, pool[:100])
-    assert high[:3] == ('hs', 'Headshot %', '50.0%')
-    assert high.usual == coach.text('hs', coach.baseline('hs', pool[:100]).value)
+def test_a_game_can_go_far_up_and_far_down(pool):
+    today = dict(pool[100], headshots=30, bodyshots=30, legshots=0, first_deaths=9)
+    best, worst = coach.standouts(today, pool[:100])
+    assert (best.stat, worst.stat) == ('hs', 'fdr')
+    assert best.plain == coach.baseline('hs', pool[:100]).value
 
 
-def test_a_high_has_to_look_like_one_next_to_the_plain_usual(pool):
-    """Great for a crushing loss is not something to tell the channel as "K/D 1.4, usual 1.0"."""
+def test_a_line_has_to_look_like_one_next_to_the_plain_usual(pool):
+    """Great for a crushing loss is not something to print as "1.4 K/D, usually 1.0"."""
     lost = dict(min(pool[100:200], key=coach.rounds_won))
     kd = coach.compare('kd', lost, pool[:100])
     error = (kd.value - kd.usual) / kd.spreads
-    lost['kills'] = math.ceil((kd.usual + coach.HIGH * error) * lost['deaths'])
+    lost['kills'] = math.ceil((kd.usual + coach.STANDOUT * error) * lost['deaths'])
     kd = coach.compare('kd', lost, pool[:100])
-    assert kd.spreads >= coach.HIGH > kd.plain_spreads > 0
-    high = coach.high(lost, pool[:100])
-    assert high is None or high.stat != 'kd'
+    assert kd.spreads >= coach.STANDOUT > kd.plain_spreads > 0
+    best, _ = coach.standouts(lost, pool[:100])
+    assert best is None or best.stat != 'kd'
+
+
+def test_losing_badly_is_not_something_to_work_on():
+    """When every stat follows the scoreline, a lost game has no low of its own."""
+    rnd = random.Random(4)
+    games = season(300, 9)
+    for row in games:
+        rate = 130 + 200 * (coach.rounds_won(row) - .5) + rnd.gauss(0, 10)
+        row['damage_made'] = round(row['rounds_played'] * rate)
+    lost = [i for i in range(100, 300) if coach.rounds_won(games[i]) < .35]
+    assert len(lost) > 15
+
+    def lows(level):
+        found = [coach.compare('adr', games[i], games[:i], level=level) for i in lost]
+        return sum(c.spreads <= -coach.STANDOUT for c in found) / len(found)
+    assert lows(()) > .2 > .1 > lows(coach.REVIEW)
+    low = [coach.standouts(games[i], games[:i])[1] for i in lost]
+    assert sum(bool(c) and c.stat == 'adr' for c in low) / len(low) < .1
 
 
 # --- Form --------------------------------------------------------------------

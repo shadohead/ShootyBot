@@ -718,7 +718,7 @@ def recap_goes_to(monkeypatch, client, match_id):
     monkeypatch.setattr(recap_posts, 'context_manager', client.contexts)
     monkeypatch.setattr(recap_posts, 'database_manager', client.db)
     monkeypatch.setattr(match_recap, 'build', AsyncMock(return_value=match_recap.Recap(
-        discord.Embed(title='Victory'), match_id, 'We won', [], {}, [])))
+        discord.Embed(title='Victory'), match_id, 'We won', [], {}, [], {})))
 
 
 async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, slow_video, finish):

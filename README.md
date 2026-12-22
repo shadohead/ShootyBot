@@ -9,8 +9,8 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
   `/shootylastmatch` posts the recap of the last match again.
 - **Coaching**: `/shootycoach` lets a player pick a stat to work on and says, after 20 ranked games, whether it really improved or was just luck.
-  Their review of a match scores it against their own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
-  Only they see any of it, unless they share a goal they reached.
+  **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
+  The recap itself says who was far above or below their usual, how each goal stands, and who reached one.
 - **Round replays**: `/shootyreplay` shows a match's rounds like a broadcast for the whole stack: a video of the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
   After each match the best round won and the most telling one lost are posted under the recap by themselves, and every round goes in a thread to scroll through.
   Videos of past matches are made in quiet times, so they open at once.
@@ -34,6 +34,8 @@ python3 bot.py
 
 `.env.example` documents every setting.
 The Henrik API key comes from [docs.henrikdev.xyz](https://docs.henrikdev.xyz).
+In the recap channel the bot needs **Attach Files** for pictures and videos, and **Create Public Threads** and **Send Messages in Threads** for the thread with every round.
+Without them the recap still comes, in words or without the thread.
 
 ## Stats site
 

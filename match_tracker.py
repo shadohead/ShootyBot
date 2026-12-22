@@ -489,7 +489,7 @@ class MatchTracker:
                         discord_members_in_match = members_in(guild, match)
 
                         if len(discord_members_in_match) >= 1:
-                            recap = await match_recap.build(match, discord_members_in_match)
+                            recap = await match_recap.build(match, discord_members_in_match, self.bot)
                             # Add manual check indicator
                             recap.embed.set_footer(
                                 text=f"🔍 Manual match lookup ({'cached' if was_stored else 'fresh'})"
