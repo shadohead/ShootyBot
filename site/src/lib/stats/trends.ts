@@ -54,6 +54,7 @@ export interface Row {
   first_bloods?: number | null;
   first_deaths?: number | null;
   rounds_survived?: number | null;
+  multikills_2k?: number | null;
   multikills_3k?: number | null;
   multikills_4k?: number | null;
   multikills_5k?: number | null;
@@ -173,6 +174,7 @@ export interface Totals {
   round_games: number;
   round_score: number;
   round_kills: number;
+  round_assists: number;
   round_damage_made: number;
   round_damage_received: number;
   decided: number;
@@ -183,6 +185,7 @@ export interface Totals {
   first_bloods: number;
   first_deaths: number;
   rounds_survived: number;
+  multikills_2k: number;
   multikills_3k: number;
   multikills_4k: number;
   multikills_5k: number;
@@ -202,9 +205,10 @@ export function emptyTotals(): Totals {
   return {
     games: 0, kills: 0, deaths: 0, assists: 0, score: 0, headshots: 0, bodyshots: 0,
     legshots: 0, damage_made: 0, damage_received: 0, rounds: 0, round_games: 0,
-    round_score: 0, round_kills: 0, round_damage_made: 0, round_damage_received: 0,
+    round_score: 0, round_kills: 0, round_assists: 0, round_damage_made: 0,
+    round_damage_received: 0,
     decided: 0, wins: 0, rich_games: 0, rich_rounds: 0, kast_rounds: 0, first_bloods: 0,
-    first_deaths: 0, rounds_survived: 0, multikills_3k: 0, multikills_4k: 0,
+    first_deaths: 0, rounds_survived: 0, multikills_2k: 0, multikills_3k: 0, multikills_4k: 0,
     multikills_5k: 0, pistol_rounds_won: 0, pistol_rounds_played: 0, atk_rounds: 0,
     atk_wins: 0, atk_kills: 0, atk_deaths: 0, def_rounds: 0, def_wins: 0, def_kills: 0,
     def_deaths: 0
@@ -219,7 +223,7 @@ const LIGHT_FIELDS = [
 // Round-analysis columns, present only for matches with processed full details.
 const RICH_FIELDS = [
   'kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-  'multikills_3k', 'multikills_4k', 'multikills_5k'
+  'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k'
 ] as const;
 // Attack/defense split, present only for matches analysed with side tracking.
 const SIDE_FIELDS = [
@@ -248,6 +252,7 @@ export function accumulate(rows: readonly Row[]): Totals {
       // has a round count to divide by.
       t.round_score += row.score || 0;
       t.round_kills += row.kills || 0;
+      t.round_assists += row.assists || 0;
       t.round_damage_made += row.damage_made || 0;
       t.round_damage_received += row.damage_received || 0;
     }
@@ -278,8 +283,8 @@ function shots(t: Totals): number {
 }
 
 export type StatKey =
-  | 'hs' | 'kd' | 'kda' | 'kills' | 'acs' | 'adr' | 'dd' | 'kpr' | 'win' | 'kast'
-  | 'fbd' | 'surv' | 'atk' | 'def' | 'atkkd' | 'defkd' | 'pistol' | 'mk';
+  | 'hs' | 'kd' | 'kda' | 'kills' | 'acs' | 'adr' | 'dd' | 'kpr' | 'apr' | 'win' | 'kast'
+  | 'fbd' | 'fdr' | 'surv' | 'atk' | 'def' | 'atkkd' | 'defkd' | 'pistol' | 'mk2' | 'mk';
 
 export interface Stat {
   key: StatKey;
@@ -325,6 +330,8 @@ const STAT_LIST: readonly Stat[] = [
     { decimals: 0, signed: true }),
   stat('kpr', 'Kills per round', 'Kills per round played',
     (t) => ratio(t.round_kills, t.rounds), { decimals: 2 }),
+  stat('apr', 'Assists per round', 'Assists per round played',
+    (t) => ratio(t.round_assists, t.rounds), { decimals: 2 }),
   stat('win', 'Win rate', 'Share of matches won',
     (t) => ratio(t.wins, t.decided, 100), { unit: '%', decimals: 0 }),
   stat('kast', 'KAST', 'Rounds with a kill, assist, survival or trade',
@@ -332,6 +339,9 @@ const STAT_LIST: readonly Stat[] = [
   stat('fbd', 'First blood diff', 'First kills minus first deaths, per game',
     (t) => ratio(t.first_bloods - t.first_deaths, t.rich_games),
     { decimals: 2, signed: true }),
+  stat('fdr', 'First death %', 'Share of rounds you were the first to die in (lower is better)',
+    (t) => ratio(t.first_deaths, t.rich_rounds, 100),
+    { unit: '%', higher_is_better: false }),
   stat('surv', 'Survival %', 'Share of rounds you were alive at the end',
     (t) => ratio(t.rounds_survived, t.rich_rounds, 100), { unit: '%', decimals: 0 }),
   stat('atk', 'Attack round win %', 'Share of attacking rounds your team won',
@@ -345,6 +355,11 @@ const STAT_LIST: readonly Stat[] = [
   stat('pistol', 'Pistol round win %', 'Share of pistol rounds your team won',
     (t) => ratio(t.pistol_rounds_won, t.pistol_rounds_played, 100),
     { unit: '%', decimals: 0 }),
+  // Each multikills_* column counts rounds with exactly that many kills
+  // (5k: five or more), so the four never overlap.
+  stat('mk2', '2+ kill rounds %', 'Share of rounds with two or more kills',
+    (t) => ratio(t.multikills_2k + t.multikills_3k + t.multikills_4k + t.multikills_5k,
+      t.rich_rounds, 100), { unit: '%' }),
   stat('mk', 'Multikills per game', 'Rounds with 3+ kills, per game',
     (t) => ratio(t.multikills_3k + t.multikills_4k + t.multikills_5k, t.rich_games),
     { decimals: 2 })
@@ -374,15 +389,18 @@ const STAT_PRESENCE: Readonly<Record<StatKey, readonly (keyof Totals)[]>> = {
   adr: ['rounds'],
   dd: ['rounds'],
   kpr: ['rounds'],
+  apr: ['rounds'],
   win: ['decided'],
   kast: ['rich_rounds'],
   fbd: ['rich_games'],
+  fdr: ['rich_rounds'],
   surv: ['rich_rounds'],
   atk: ['atk_rounds'],
   def: ['def_rounds'],
   atkkd: ['atk_kills', 'atk_deaths'],
   defkd: ['def_kills', 'def_deaths'],
   pistol: ['pistol_rounds_played'],
+  mk2: ['rich_rounds'],
   mk: ['rich_games']
 };
 
@@ -403,7 +421,7 @@ export function rowContributes(statKey: StatKey, row: Row): boolean {
  * only exist for matches the bot has fetched and processed in full.
  */
 export const RICH_STATS: ReadonlySet<StatKey> = new Set<StatKey>([
-  'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd', 'defkd', 'pistol'
+  'kast', 'fbd', 'fdr', 'surv', 'mk2', 'mk', 'atk', 'def', 'atkkd', 'defkd', 'pistol'
 ]);
 /** ...of which these also need the attack/defense split. */
 export const SIDE_STATS: ReadonlySet<StatKey> = new Set<StatKey>(['atk', 'def', 'atkkd', 'defkd']);
