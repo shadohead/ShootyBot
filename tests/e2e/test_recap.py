@@ -48,7 +48,7 @@ async def test_a_match_ends_and_everyone_can_look_into_it(server, played, recap)
         post = server.visible()[-1]
         assert post['content'] == "🏆 **Victory 13-3** on Testmap"
         assert [c['label'] for c in walk(post['components']) if c['type'] == 2] == [
-            'Match stats', 'My review', 'Replay']
+            'Match stats', 'My review', 'All rounds']
         before = str(post)
 
         # Two people look at different things at once, and the channel sees none of it.
@@ -79,7 +79,7 @@ async def test_a_page_survives_a_restart(server, played, recap, monkeypatch):  #
 
 
 async def test_a_recap_from_long_ago_without_a_replay_says_so(server, played):  # noqa: F811
-    from match_stats_display import recap_view
+    from replay_posts import recap_view
     async with played() as client:
         sent = await client.get_channel(CHANNEL).send('recap', view=recap_view('gone'))
         state = await server.click(SAM, server.messages[sent.id], 'advstats')

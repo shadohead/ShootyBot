@@ -10,7 +10,6 @@ Uses Pillow for the map's picture only. Blocking.
 
 import heapq
 import math
-import threading
 from collections import OrderedDict
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
@@ -156,21 +155,19 @@ def _along(path, fraction: float):
 
 
 _grounds: "OrderedDict[str, Ground]" = OrderedDict()
-_grounds_lock = threading.Lock()        # stills and videos have a thread each
 
 
 def ground_for(name: str, assets) -> Optional[Ground]:
     """The map's ground, keeping the last two maps in memory."""
-    with _grounds_lock:
-        if name not in _grounds:
-            art = assets.map_art(name)
-            if art is None:
-                return None
-            _grounds[name] = Ground(art)
-            while len(_grounds) > 2:
-                _grounds.popitem(last=False)
-        _grounds.move_to_end(name)
-        return _grounds[name]
+    if name not in _grounds:
+        art = assets.map_art(name)
+        if art is None:
+            return None
+        _grounds[name] = Ground(art)
+        while len(_grounds) > 2:
+            _grounds.popitem(last=False)
+    _grounds.move_to_end(name)
+    return _grounds[name]
 
 
 # ---------------------------------------------------------------------------

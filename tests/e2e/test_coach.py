@@ -11,12 +11,12 @@ import pytest
 import coach_store
 import coach_view
 import data_manager as dm_module
-from match_stats_display import recap_view
+from replay_posts import recap_view
 from round_replay import build
 from tests import seasons
 from tests.e2e.fake_discord import CHANNEL, text_of, walk
 from tests.e2e.test_queue import ALEX, MING, launch, server  # noqa: F401
-from tests.replays import FakeAssets, raw_match
+from tests.replays import raw_match
 from valorant_client import valorant_client
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -40,7 +40,6 @@ def coached(launch, monkeypatch):                            # noqa: F811
     monkeypatch.setattr(valorant_client, 'sync_light_matches', AsyncMock(return_value=0))
     monkeypatch.setattr(valorant_client, 'get_replay', AsyncMock(
         side_effect=lambda match_id: build(match) if match_id == 'm119' else None))
-    monkeypatch.setattr('replay_view.assets', FakeAssets())
     monkeypatch.setattr(coach_view.assets, 'agent_role', seasons.role_of)
     monkeypatch.setattr('replay_view.replay_video.available', lambda: False)
     monkeypatch.setattr(coach_view.chart_runtime, 'render_cached', AsyncMock(return_value=None))

@@ -225,7 +225,6 @@ class Beat(NamedTuple):
     kind: str
     actor: Optional[int]
     victim: Optional[int]
-    text: str                   # "Seleção (Hush) killed enemy Chamber with Vandal"
     good: Optional[bool]        # for the team the story is told from
     us: int
     them: int
@@ -249,7 +248,6 @@ class Story(NamedTuple):
     beats: Tuple[Beat, ...]
     headlines: Tuple[str, ...]  # most telling first, never empty
     weight: int                 # how much this round stands out in the match
-    best: int                   # the beat to open on
     end: int                    # ms at which the round was decided
     ending: str                 # "Spike defused", or "" when unknown
     score: Tuple[int, int]      # us and them, going into the round
@@ -293,20 +291,13 @@ class Cast:
         """For under a portrait, where the side is already clear."""
         return self.names.get(i) or self.agent[i]
 
-    def _side(self, i: int, ally: str, start: bool) -> str:
-        """What goes before a name to say whose player it is. A teammate's own
-        name needs nothing, but both teams can have the same agent."""
-        side = "" if i in self.linked or (self.ours(i) and i in self.names) else (
-            f"{ally} " if self.ours(i) else "enemy ")
-        return side.capitalize() if start else side
-
     def who(self, i: int, start: bool = False) -> str:
-        """In a phrase. ``start`` when it opens a sentence."""
-        return self._side(i, "our", start) + self.short(i)
-
-    def full(self, i: int, start: bool = False) -> str:
-        agent = f" ({self.agent[i]})" if i in self.names else ""
-        return self._side(i, "teammate", start) + self.short(i) + agent
+        """In a phrase, saying whose player it is. A teammate's own name needs
+        nothing, but both teams can have the same agent. ``start`` when it opens
+        a sentence."""
+        side = "" if i in self.linked or (self.ours(i) and i in self.names) else (
+            "our " if self.ours(i) else "enemy ")
+        return (side.capitalize() if start else side) + self.short(i)
 
 
 def nearest_teammate(event: Dict[str, Any], victim: int, team: List[str]
@@ -521,7 +512,6 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
         ordered = tuple(sorted(tags[i], key=lambda t: -t.weight))
         beats.append(Beat(
             t=e["t"], kind=e["k"], actor=e["a"], victim=e.get("v"),
-            text=_sentence(e, enemy_kill[i], cast),
             good=((not cast.ours(e["v"])) if e["k"] == "kill"
                   else cast.ours(e["a"]) if e["a"] is not None else None),
             us=counts[i][0], them=counts[i][1], tags=ordered, helper=helpers[i],
@@ -529,12 +519,10 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
             fallen=frozenset(range(len(team))) - frozenset(standing[i]),
             weapon=e.get("w"), headshot=bool(e.get("h") and e["h"][0]),
             assists=tuple(e.get("as", ()))))
-    best = max(range(len(beats)), default=0,
-               key=lambda i: (beats[i].tags[0].weight if beats[i].tags else 0, -i))
     before = [r["win"] for r in replay["rounds"][:number - 1]]
     return Story(
         number, won, side, tuple(beats), tuple(text for _, text in headlines),
-        headlines[0][0], best, _decided_at(rnd, planted, defused),
+        headlines[0][0], _decided_at(rnd, planted, defused),
         ENDINGS.get(rnd["end"], ""),
         (before.count(cast.us), sum(w in ("red", "blue") and w != cast.us for w in before)),
         tuple(rnd["buy"]) if rnd["buy"] else None, _tally(replay, number),
@@ -556,19 +544,6 @@ def _alive_after_each(events, players: int) -> List[List[int]]:
             died[e["v"]] = e["t"]
         result.append([p for p in range(players) if p not in died])
     return result
-
-
-def _sentence(e: Dict[str, Any], enemy_kill: bool, cast: Cast) -> str:
-    if e["k"] != "kill":
-        who = cast.full(e["a"], True) if e["a"] is not None else "Someone"
-        return f"{who} {'planted' if e['k'] == 'plant' else 'defused'} the spike"
-    if enemy_kill:
-        weapon = f" with {e['w']}" if e.get("w") else ""
-        head = ", headshot" if e.get("h") and e["h"][0] else ""
-        return f"{cast.full(e['a'], True)} killed {cast.full(e['v'])}{weapon}{head}"
-    if e["a"] is None or e["a"] == e["v"]:
-        return f"{cast.full(e['v'], True)} died" + (" to the spike" if e.get("w") == SPIKE else "")
-    return f"{cast.full(e['v'], True)} was killed by {cast.full(e['a'])}, on their own team"
 
 
 def stories(replay: Dict[str, Any], cast: Cast) -> List[Story]:

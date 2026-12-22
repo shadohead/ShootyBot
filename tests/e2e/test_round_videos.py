@@ -1,4 +1,5 @@
-"""A match's videos, end to end: made after a recap, posted in its thread, kept."""
+"""A match's videos, end to end: made after a recap, posted in the match's one
+thread, kept, and found again from wherever somebody asks for them."""
 
 import asyncio
 import contextlib
@@ -6,7 +7,10 @@ import json
 import os
 import shutil
 import subprocess
+from unittest.mock import AsyncMock
 
+import aiohttp
+import discord
 import pytest
 
 import replay_posts
@@ -14,7 +18,7 @@ from replay_filler import Filler
 from replay_library import title
 from replay_studio import Worker, studio
 from replay_view import cast_for
-from tests.e2e.fake_discord import CHANNEL, FITNESS, GUILD, text_of, walk
+from tests.e2e.fake_discord import BOT, CHANNEL, EPHEMERAL, FITNESS, GUILD, text_of, walk
 from tests.e2e.test_queue import (ALEX, MING, SAM, finish, launch, media,  # noqa: F401
                                   played, server, videos)
 from tests.replays import raw_match, save_art, tiny_video
@@ -44,6 +48,25 @@ def thread_rounds(server, recap):                                           # no
             for m in server.in_thread(recap)]
 
 
+def rounds_button(message):
+    return next(c for c in walk(message['components']) if c.get('label') == 'All rounds')
+
+
+def link_to(message):
+    """The end of a link to the thread on ``message``."""
+    return f"/channels/{GUILD}/{message['id']}"
+
+
+async def old_recap(client, match_id='match-2', channel=CHANNEL):
+    return await client.get_channel(channel).send('recap', view=replay_posts.recap_view(match_id))
+
+
+async def idle(match_id='match-2'):
+    """Until nothing is being posted any more."""
+    while (match_id, GUILD) in replay_posts._posting:
+        await asyncio.sleep(.02)
+
+
 async def settle(tracker):
     await asyncio.wait_for(asyncio.gather(*tracker._background_tasks), 60)
 
@@ -67,28 +90,131 @@ async def test_all_rounds_are_posted_in_the_recaps_thread(server, long_match, vi
         assert text.startswith('### First half\n🟩 **Round 1: ')
         assert '🟥 **Round 2: ' in text and text.count('\n') == len(server.uploads[int(posts[0]['id'])])
 
-        # The rounds to watch come first, and point to it. They were made first.
+        # The rounds to watch come first. They were made first.
         card = server.visible()[-1]
         assert 'Rounds to watch' in text_of(card) and int(card['id']) < int(posts[0]['id'])
-        link, = (c for c in walk(card['components']) if c.get('url'))
-        assert link['url'].endswith(f"/channels/{GUILD}/{thread['id']}")
+        # From the card as from the recap it is one tap to all of them.
+        for message in (card, recap):
+            assert rounds_button(message)['url'].endswith(link_to(recap))
+        assert recap['embeds'][0]['title'] == 'Victory' and len(list(walk(recap['components']))) == 4
         watched = [int(name[6:-4]) for name in server.uploads[int(card['id'])]]
         assert watched and videos.made[:len(watched)] == watched
         assert sorted(videos.made) == [n for n in range(1, 27) if n != 5]   # each once
 
-        # From now on whatever anyone opens is there at once.
-        state = await server.click(SAM, card, 'replay-any', ['7'])
-        await server.until(lambda: state['followups'], "round 7")
-        assert 'round-7.mp4' in media(state['followups'][0]) and len(videos.made) == 25
 
-
-async def test_two_channels_get_a_thread_each_from_the_same_videos(server, long_match, videos):
+async def test_two_channels_share_one_thread(server, long_match, videos):
     async with long_match() as client:
-        recaps = [await client.get_channel(c).send('recap') for c in (CHANNEL, FITNESS)]
+        recaps = [await old_recap(client, channel=c) for c in (CHANNEL, FITNESS)]
         await replay_posts.follow(recaps, 'match-2', recaps[0].guild, client)
-        first, second = (thread_rounds(server, server.messages[r.id]) for r in recaps)
-        assert first == second and len(sum(first, [])) == 25
-        assert len(videos.made) == 25
+        first, second = (server.messages[r.id] for r in recaps)
+        assert list(server.threads) == [recaps[0].id] and len(videos.made) == 25
+        assert len(sum(thread_rounds(server, first), [])) == 25
+        cards = [m for m in server.visible() if 'Rounds to watch' in text_of(m)]
+        assert [int(c['channel_id']) for c in cards] == [CHANNEL, FITNESS]
+        for message in (first, second, *cards):
+            assert rounds_button(message)['url'].endswith(link_to(first))
+
+
+async def test_an_old_recaps_button_opens_the_thread_and_then_leads_there(server, long_match, videos):
+    gate = asyncio.Event()
+
+    async def render(replay, story, cast):
+        if story.number > 12:
+            await gate.wait()
+        return tiny_video(MB)
+    videos.render = staticmethod(render)
+    async with long_match() as client:
+        recap = server.messages[(await old_recap(client)).id]
+        again = server.messages[(await old_recap(client)).id]
+        # Two people press at once, on two recaps of the match.
+        states = await asyncio.gather(server.click(SAM, recap, 'shooty:replay'),
+                                      server.click(ALEX, again, 'shooty:replay'))
+        for state in states:
+            await server.until(lambda: state['followups'], "the way there")
+            answer = state['followups'][0]
+            assert answer['flags'] & 64 and rounds_button(answer)['url'].endswith(link_to(recap))
+        gate.set()
+        await idle()
+        assert list(server.threads) == [int(recap['id'])]
+        assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
+        # Nothing else was posted, and the next one gets there with one tap.
+        assert server.visible() == [recap, again]
+        for message in (recap, again):
+            assert rounds_button(message)['url'].endswith(link_to(recap))
+    async with long_match() as client:              # also after a restart
+        late = server.messages[(await old_recap(client)).id]
+        state = await server.click(MING, late, 'shooty:replay')
+        await server.until(lambda: state['followups'], "the way there")
+        assert rounds_button(state['followups'][0])['url'].endswith(link_to(recap))
+        assert len(server.threads) == 1 and len(videos.made) == 25
+        guild = client.get_guild(GUILD)
+        assert replay_posts.rounds_link('match-2', guild).endswith(link_to(recap))
+        assert replay_posts.rounds_link('match-1', guild) is None
+
+
+@pytest.mark.parametrize('owner, posts, expected', [
+    (MING, 1, 25), (BOT, 1, 0), (BOT, 0, 25)],
+    ids=['where people talk about it', 'ours from before it was saved', 'ours but empty'])
+async def test_a_recap_that_has_a_thread_already(server, long_match, videos, owner, posts, expected):
+    async with long_match() as client:
+        sent = await old_recap(client)
+        recap = server.messages[sent.id]
+        server.open_thread(CHANNEL, sent.id, {'name': 'gg'}, owner=owner)
+        server.threads[sent.id]['message_count'] = posts
+        state = await server.click(SAM, recap, 'shooty:replay')
+        await server.until(lambda: state['followups'], "the way there")
+        await idle()
+        assert rounds_button(state['followups'][0])['url'].endswith(link_to(recap))
+        assert len(sum(thread_rounds(server, recap), [])) == expected
+
+
+@pytest.mark.parametrize('private', [False, True])
+async def test_a_card_about_several_matches_is_left_as_it_is(server, long_match, videos, private):
+    """Its buttons all do the same: show a round there, or lead to a thread there is."""
+    async with long_match() as client:
+        view = discord.ui.LayoutView(timeout=None)
+        view.add_item(discord.ui.ActionRow(*(
+            replay_posts.rounds_button(f'match-{n}', None, f"{n}. Testmap") for n in (1, 2))))
+        post = server.messages[(await client.get_channel(CHANNEL).send(view=view)).id]
+        post['flags'] |= EPHEMERAL * private
+        before = json.dumps(post)
+        for n in (1, 2):
+            state = await server.click(SAM, post, f'shooty:replay:match-{n}')
+            await server.until(lambda: state['followups'] if private else state['deleted'], "a card")
+            card = state['followups'][0] if private else server.visible()[-1]
+            assert '.mp4' in media(card) and bool(card['flags'] & EPHEMERAL) == private
+            assert not private or len(state['followups']) == 1
+        assert not server.threads and json.dumps(post) == before and len(videos.made) == 2
+
+        await replay_posts.follow([await old_recap(client)], 'match-1', client.get_guild(GUILD), client)
+        state = await server.click(SAM, post, 'shooty:replay:match-1')
+        await server.until(lambda: state['followups'], "the way there")
+        assert rounds_button(state['followups'][0])['url']
+        assert json.dumps(post) == before
+
+
+async def test_a_match_without_a_replay_says_so_to_who_asked(server, long_match):
+    async with long_match() as client:
+        recap = server.messages[(await old_recap(client, 'gone')).id]
+        state = await server.click(SAM, recap, 'shooty:replay')
+        await server.until(lambda: state['followups'], "the answer")
+        assert 'No rounds to watch' in text_of(state['followups'][0])
+        assert state['followups'][0]['flags'] & 64 and server.visible() == [recap]
+
+
+async def test_without_ffmpeg_the_button_still_leads_to_a_thread(server, long_match, monkeypatch):
+    async with long_match() as client:
+        guild = client.get_guild(GUILD)
+        recap = server.messages[(await old_recap(client)).id]
+        await replay_posts.follow([await client.get_channel(CHANNEL).fetch_message(int(recap['id']))],
+                                  'match-2', guild, client)
+        monkeypatch.setattr('replay_video.available', lambda: False)
+        for match_id, expected in (('match-2', 'is in its thread'), ('match-1', "can't be made")):
+            other = server.messages[(await old_recap(client, match_id)).id]
+            state = await server.click(SAM, other, 'shooty:replay')
+            await server.until(lambda: state['followups'], "the answer")
+            assert expected in text_of(state['followups'][0])
+            assert state['followups'][0]['flags'] & 64
 
 
 @pytest.mark.parametrize('bit', [35, 38], ids=['create threads', 'write in threads'])
@@ -100,8 +226,27 @@ async def test_without_permission_the_videos_are_still_made(server, long_match, 
         await settle(await finish(client, 'match-2'))
         card = server.visible()[-1]
         assert not server.threads and 'Rounds to watch' in text_of(card)
-        assert not any(c.get('url') for c in walk(card['components']))
         assert len(videos.made) == 25
+
+        # The button brings a card for everyone, with the way to every round.
+        state = await server.click(SAM, card, 'shooty:replay')
+        await server.until(lambda: state['deleted'], "the card")
+        opened = server.visible()[-1]
+        assert str(opened['message_reference']['message_id']) == card['id'] and not state['followups']
+        await server.click(ALEX, opened, 'rep:round', ['7'])
+        await server.until(lambda: 'round-7.mp4' in media(opened), "round 7")
+        assert len(videos.made) == 25 and not server.threads
+
+
+async def test_a_card_that_cannot_open_is_only_said_to_who_asked(server, long_match, monkeypatch):
+    monkeypatch.setattr('replay_view.build_replay_message', AsyncMock(side_effect=OSError('disk')))
+    server.denied = 1 << 35
+    async with long_match() as client:
+        recap = server.messages[(await old_recap(client)).id]
+        state = await server.click(SAM, recap, 'shooty:replay')
+        await server.until(lambda: state['followups'], "the apology")
+        assert state['followups'][0]['flags'] & 64 and server.visible() == [recap]
+        assert "Couldn't open the rounds" in text_of(state['followups'][0])
 
 
 async def test_a_round_that_fails_is_left_out(server, long_match, videos, finish):
@@ -123,18 +268,53 @@ async def test_a_deleted_thread_does_not_stop_the_videos(server, long_match, vid
         server.fail_next.append(('POST', 404))
         await settle(tracker)
         assert 0 < len(server.in_thread(recap)) < 4 and len(videos.made) == 25
+        assert replay_posts.rounds_link('match-2', client.get_guild(GUILD)) is None
 
 
-async def test_nothing_is_posted_when_nothing_can_be_made(server, long_match, videos, finish,
-                                                          monkeypatch):
+async def test_a_lost_message_is_made_up_for(server, long_match, videos, finish, monkeypatch):
+    """The connection breaks once. The rest follows later, nothing twice."""
+    videos.render = staticmethod(lambda replay, story, cast: tiny_video(MB))
+    send, calls = discord.Thread.send, []
+
+    async def flaky(thread, **message):
+        calls.append(thread)
+        if len(calls) == 2:
+            raise aiohttp.ServerDisconnectedError()
+        return await send(thread, **message)
+    monkeypatch.setattr(discord.Thread, 'send', flaky)
+    async with long_match() as client:
+        await settle(await finish(client, 'match-2'))
+        recap = next(m for m in server.visible() if m['embeds'])
+        assert len(server.in_thread(recap)) == 1 and len(videos.made) == 25
+        await replay_posts.finish(client)
+        assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
+        assert len(videos.made) == 25
+        posts = len(server.messages)
+        await replay_posts.finish(client)
+        assert len(server.messages) == posts
+
+
+async def test_a_thread_that_takes_no_more_is_left_alone(server, long_match, videos, finish):
+    videos.render = staticmethod(lambda replay, story, cast: tiny_video(MB))
+    async with long_match() as client:
+        tracker = await finish(client, 'match-2')
+        recap = server.visible()[-1]
+        await server.until(lambda: server.in_thread(recap), "the first rounds")
+        server.fail_next.append(('POST', 403))
+        await settle(tracker)
+        posts = len(server.messages)
+        await replay_posts.finish(client)
+        assert len(server.messages) == posts and len(videos.made) == 25
+
+
+async def test_nothing_is_posted_when_nothing_can_be_made(server, long_match, videos, finish):
     videos.render = staticmethod(lambda *_: None)
-    monkeypatch.setattr('replay_view.replay_chart.render_moment', lambda *_: None)
     async with long_match() as client:
         await settle(await finish(client, 'match-2'))
         assert not server.threads and server.visible()[-1]['embeds']
 
 
-async def test_a_restart_finishes_the_videos_but_not_the_thread(server, long_match, videos, finish):
+async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, videos, finish):
     gate = asyncio.Event()
 
     async def render(replay, story, cast):
@@ -148,18 +328,23 @@ async def test_a_restart_finishes_the_videos_but_not_the_thread(server, long_mat
         await server.until(lambda: server.in_thread(recap), "the first rounds")
         await asyncio.sleep(.2)
     await asyncio.gather(*tracker._background_tasks, return_exceptions=True)
-    posts, before = len(server.in_thread(recap)), len(server.messages)
-    assert not studio._running and not studio._free
+    posted, others = sum(thread_rounds(server, recap), []), server.visible()
+    assert posted and posted[-1] < 15 and not studio._running and not studio._free
     gate.set()
     videos.made.clear()
     async with long_match() as client:
+        await replay_posts.finish(client)
+        assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
+        headings = [t for t in map(text_of, server.in_thread(recap)) if t.startswith('### ')]
+        assert [t.split('\n')[0] for t in headings] == ['### First half', '### Second half',
+                                                        '### Overtime']
+        assert server.visible() == others
         await Filler(client).fill()
         replay = await valorant_client.get_replay('match-2')
         cast = cast_for(replay, client.guilds[0], client)
         assert all(videos.library.has('match-2', title(n, cast)) for n in range(1, 27) if n != 5)
         # Only what was missing, and the two rounds of the other match.
         assert sorted(videos.made) == [1, 2, *range(15, ROUNDS)]
-        assert len(server.in_thread(recap)) == posts and len(server.messages) == before
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'),

@@ -29,17 +29,3 @@ def test_player_display_stats_includes_agent():
              'damage_made': 3000}
     s = msd.player_display_stats(match, pdata, puuid=None)
     assert s['agent'] == 'Jett'
-
-
-# --- views ------------------------------------------------------------------
-
-def test_recap_view_none_without_match_id():
-    assert msd.recap_view(None) is None
-    assert msd.recap_view("") is None
-
-
-def test_recap_view_encodes_match_id_in_button():
-    view = msd.recap_view('match-xyz')
-    assert view is not None
-    assert [button.custom_id for button in view.children] == [
-        'shooty:advstats:match-xyz', 'shooty:review:match-xyz', 'shooty:replay:match-xyz']

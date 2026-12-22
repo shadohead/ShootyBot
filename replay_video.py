@@ -6,7 +6,7 @@ a pause on every kill, faster in between.
 Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
 long the round is. The sound ``replay_sound`` mixes goes in as a file beside them.
 ``ffmpeg`` is a system package (``setup_pi_env.sh`` installs it); without it
-``available`` is False and the card offers stills only.
+``available`` is False and nobody is offered any.
 Blocking and busy: ``replay_worker`` runs it in a process of its own.
 """
 

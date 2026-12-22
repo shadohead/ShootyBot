@@ -65,7 +65,7 @@ async def test_the_recap_is_a_headline_a_picture_and_what_it_does_not_say(tracke
     # The card has these
     assert not re.search(r'13.3|VICTORY|Testmap|Squad|Top Fragger|KDA|CLEAN SWEEP', text)
     assert [b.label for b in map(lambda i: getattr(i, 'item', i), parts['view'].children)] == [
-        'Match stats', 'My review', 'Replay']
+        'Match stats', 'My review', 'All rounds']
 
 
 async def test_every_send_gets_its_own_view_and_file(tracker):
