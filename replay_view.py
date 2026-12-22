@@ -10,8 +10,8 @@ parts, so beside it the card lists the video's times, the ones to scrub to,
 and beside a still the round's.
 
 It follows the trend card's rules: a Components V2 layout whose whole state
-lives in its components' custom ids, so it survives restarts, and a control
-used by someone other than the command's author answers with a private copy.
+lives in its components' custom ids, so it survives restarts. Unlike a stats
+card it belongs to the channel: whoever uses a control moves it for everyone.
 """
 
 import asyncio
@@ -37,6 +37,9 @@ from valorant_client import valorant_client
 AUTO = 99                       # "the most telling one" for a step
 STARRED = 5                     # standout rounds marked in the menu
 _MAX_OPTIONS = 25               # Discord's limit for one select menu
+_MISSING = ("**No replay for this match.**\n"
+            "-# Replays need the round data of a competitive, unrated, premier, swiftplay or "
+            "spike rush match, and this one's isn't available.")
 _PICTURE_ONLY = ('help', 'plant', 'defuse')     # tags the sentence beside them already says
 
 # Replays get their own workers, so they never hold up a stats chart and a
@@ -93,7 +96,7 @@ def _draw(key: Tuple, fn, args) -> Optional[bytes]:
 async def picture(match_id: str, replay: dict, story: Story, cast: Cast,
                   step: Optional[int]) -> Optional[bytes]:
     """One of the round's moments as a PNG, or with no ``step`` its video."""
-    key = (match_id, story.number, step, cast.us, tuple(sorted(cast.linked.items())))
+    key = (match_id, story.number, step, cast.us, tuple(sorted(cast.names.items())))
     if step is None:
         worker, fn, args = _videos, replay_video.render_round, (replay, story, cast, assets)
     else:
@@ -163,10 +166,6 @@ def _card(*items) -> discord.ui.LayoutView:
     return view
 
 
-def _notice(text: str) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
-    return _card(discord.ui.TextDisplay(text)), []
-
-
 async def _tell(match_id: str, guild: Optional[discord.Guild], client: discord.Client
                 ) -> Optional[Tuple[dict, Cast, List[Story]]]:
     """A match's replay, who is in it and its rounds, or None without one."""
@@ -175,7 +174,8 @@ async def _tell(match_id: str, guild: Optional[discord.Guild], client: discord.C
         return None
     linked = {a['puuid'] for a in database_manager.get_linked_accounts(
         [p[0] for p in replay['players']])}
-    cast = Cast(replay, squad_names(replay, guild, client), linked)
+    ingame = {p[0]: p[3].strip() for p in replay['players'] if p[3] and replay_chart.drawable(p[3])}
+    cast = Cast(replay, squad_names(replay, guild, client), linked, ingame)
     return replay, cast, stories(replay, cast)
 
 
@@ -187,9 +187,7 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     ``making`` is the card to show while ``state``'s video is being made."""
     found = await _tell(state.match_id, guild, client)
     if found is None:
-        return _notice("**No replay for this match.**\n"
-                       "-# Replays need the round data of a competitive, unrated, premier, "
-                       "swiftplay or spike rush match, and this one's isn't available.")
+        return _card(discord.ui.TextDisplay(_MISSING)), []
 
     replay, cast, told = found
     stars = {s.number for s in key_rounds(told, STARRED)}
@@ -322,7 +320,8 @@ def _buttons(state: ReplayState, rounds: int, last: int,
 async def apply_state(interaction: discord.Interaction, state: ReplayState) -> None:
     def build(making=False):
         return build_replay_message(state, interaction.guild, interaction.client, making)
-    await show(interaction, build, (lambda: build(making=True)) if state.play else None)
+    await show(interaction, build, (lambda: build(making=True)) if state.play else None,
+               shared=True)
 
 
 class RoundSelect(discord.ui.DynamicItem[discord.ui.Select],
@@ -362,21 +361,27 @@ class ReplayControl(discord.ui.DynamicItem[discord.ui.Button],
         await apply_state(interaction, self.state)
 
 
-async def _open_privately(interaction: discord.Interaction, state: ReplayState) -> None:
-    await interaction.response.defer(ephemeral=True, thinking=True)
+async def _post(interaction: discord.Interaction, state: ReplayState) -> None:
+    """Answer with a card for the whole channel. Only whoever asked hears why
+    there is none."""
+    await interaction.response.defer(thinking=True)
     try:
-        view, files = await build_replay_message(state, interaction.guild, interaction.client)
-        await interaction.followup.send(
-            view=view, ephemeral=True, **({'files': files} if files else {}))
+        if await valorant_client.get_replay(state.match_id) is None:
+            problem = _MISSING
+        else:
+            view, files = await build_replay_message(state, interaction.guild, interaction.client)
+            await interaction.followup.send(view=view, **({'files': files} if files else {}))
+            return
     except Exception as e:
         log_error("opening a round replay", e)
-        await interaction.followup.send(
-            "Couldn't open the replay. Try again in a moment.", ephemeral=True)
+        problem = "Couldn't open the replay. Try again in a moment."
+    await interaction.delete_original_response()        # the public "thinking"
+    await interaction.followup.send(problem, ephemeral=True)
 
 
 class AnyRoundSelect(discord.ui.DynamicItem[discord.ui.Select],
                      template=r'shooty:replay-any:(?P<match_id>[\w-]{1,48})'):
-    """Sits under a recap's rounds and opens whichever one is picked, privately."""
+    """Sits under a recap's rounds and posts whichever one is picked."""
 
     def __init__(self, match_id: str,
                  options: Optional[List[discord.SelectOption]] = None) -> None:
@@ -392,12 +397,12 @@ class AnyRoundSelect(discord.ui.DynamicItem[discord.ui.Select],
     async def callback(self, interaction: discord.Interaction) -> None:
         values = (interaction.data or {}).get('values') or []
         number = int(values[0]) if values and str(values[0]).isdigit() else 0
-        await _open_privately(interaction, ReplayState(self.match_id, number))
+        await _post(interaction, ReplayState(self.match_id, number))
 
 
 class ReplayButton(discord.ui.DynamicItem[discord.ui.Button],
                    template=r'shooty:replay:(?P<match_id>[\w-]{1,48})'):
-    """Sits under a match recap and opens its replay privately."""
+    """Sits under a match recap and posts its replay."""
 
     def __init__(self, match_id: str) -> None:
         self.match_id = match_id
@@ -410,7 +415,7 @@ class ReplayButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(match['match_id'])
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await _open_privately(interaction, ReplayState(self.match_id))
+        await _post(interaction, ReplayState(self.match_id))
 
 
 DYNAMIC_ITEMS = (RoundSelect, ReplayControl, AnyRoundSelect, ReplayButton)

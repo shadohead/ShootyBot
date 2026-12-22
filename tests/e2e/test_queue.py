@@ -500,10 +500,10 @@ async def test_a_replay_steps_plays_and_changes_round(server, played):
         await server.until(lambda: state['followups'], "the replay card")
         card = state['followups'][0]
         # It opens on the most telling moment of the most telling round, and
-        # names both linked players without picking either.
+        # names everyone: linked players as here, the rest as in the game.
         assert 'Testmap, won 2-1' in text_of(card)
         assert 'Round 2, attack: Lost from 5v3' in text_of(card)
-        assert '▸ `0:06` `5v3` Alex\\_ (Omen) killed enemy Omen' in text_of(card)
+        assert '▸ `0:06` `5v3` Alex\\_ (Omen) killed enemy riot-blue1 (Omen)' in text_of(card)
         assert 'Ming (Jett)' in text_of(card) and 'Traded Ming in 1.0s' in text_of(card)
         assert 'Not traded' in text_of(card)
         await server.click(MING, card, 'go-ns')
@@ -525,16 +525,17 @@ async def test_a_replay_steps_plays_and_changes_round(server, played):
         await server.until(lambda: 'Round 2' in text_of(card), "back to round 2")
 
 
-async def test_someone_else_exploring_a_replay_gets_their_own(server, played):
+async def test_a_replay_is_one_card_that_anyone_can_steer(server, played):
     async with played():
         state = await server.slash(MING, 'shootyreplay')
         await server.until(lambda: state['followups'], "the replay card")
-        card = state['followups'][0]
-        before = text_of(card)
+        card, posts = state['followups'][0], len(server.messages)
+        assert not card['flags'] & 64
         theirs = await server.click(ALEX, card, 'go-ns')
-        await server.until(lambda: theirs['followups'], "a private copy")
-        assert theirs['followups'][0]['flags'] & 64 and '▸ `0:20`' in text_of(theirs['followups'][0])
-        assert text_of(card) == before
+        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment, for everyone")
+        await server.click(SAM, card, 'rep:round', ['1'])
+        await server.until(lambda: 'Round 1' in text_of(card), "round 1, for everyone")
+        assert not theirs['followups'] and len(server.messages) == posts
 
 
 async def test_a_slow_video_says_so_and_stills_keep_working(server, played, slow_video):
@@ -569,19 +570,18 @@ async def test_moving_on_while_a_video_is_made_wins_over_it(server, played, slow
         await server.until(lambda: '.mp4' in media(card), "the finished video")
 
 
-async def test_someone_elses_video_arrives_in_their_own_copy(server, played, slow_video):
+async def test_a_progress_note_never_covers_what_someone_else_opened(server, played, slow_video,
+                                                                     monkeypatch):
+    monkeypatch.setattr(sys.modules['trend_view'], 'PATIENCE', 0.4)
     async with played():
         state = await server.slash(MING, 'shootyreplay')
         await server.until(lambda: state['followups'], "the replay card")
         card = state['followups'][0]
-        before = text_of(card)
-        theirs = await server.click(ALEX, card, 'go-pl')
-        await server.until(lambda: theirs['followups'], "a private copy")
-        copy = theirs['followups'][0]
-        assert copy['flags'] & 64 and 'Making the video' in text_of(copy)
-        slow_video.set()
-        await server.until(lambda: '.mp4' in media(copy), "their video")
-        assert text_of(card) == before and '.png' in media(card) and len(theirs['followups']) == 1
+        await server.click(MING, card, 'go-pl')
+        await server.click(ALEX, card, 'go-ns')
+        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment")
+        await asyncio.sleep(.8)
+        assert '▸ `0:20`' in text_of(card) and 'Making the video' not in text_of(card)
 
 
 async def test_a_video_that_fails_leaves_the_still(server, played, monkeypatch):
@@ -617,8 +617,23 @@ async def test_the_recap_button_and_missing_replays(server, played):
             recap = server.messages[sent.id]
             state = await server.click(SAM, recap, 'shooty:replay')
             await server.until(lambda: state['followups'], match_id)
-            assert state['followups'][0]['flags'] & 64 and expected in text_of(state['followups'][0])
-            assert recap['content'] == 'recap'
+            answer = state['followups'][0]
+            assert expected in text_of(answer) and recap['content'] == 'recap'
+            # The replay is for the channel, that there is none only for who asked.
+            assert bool(answer['flags'] & 64) == (match_id == 'gone')
+            assert state['deleted'] == (match_id == 'gone')
+
+
+async def test_a_replay_that_cannot_open_is_only_said_to_who_asked(server, played, monkeypatch):
+    import replay_view
+    from match_stats_display import recap_view
+    monkeypatch.setattr(replay_view, 'build_replay_message', AsyncMock(side_effect=OSError('disk')))
+    async with played() as client:
+        sent = await client.get_channel(CHANNEL).send('recap', view=recap_view('match-1'))
+        state = await server.click(SAM, server.messages[sent.id], 'shooty:replay')
+        await server.until(lambda: state['followups'], "the apology")
+        assert state['deleted'] and state['followups'][0]['flags'] & 64
+        assert "Couldn't open the replay" in text_of(state['followups'][0])
 
 
 @pytest.fixture
@@ -654,13 +669,13 @@ async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, 
         assert post['flags'] & 4096                                         # no notification
         assert str(post['message_reference']['message_id']) == recap['id']
 
-        # Anyone can open any other round, for their eyes only.
+        # Anyone can open any other round for everyone, and anyone can take it on.
+        assert not post['flags'] & 64
         before = json.dumps(post)
-        for uid in (ALEX, SAM):
-            state = await server.click(uid, post, 'replay-any', ['1'])
-            await server.until(lambda: state['followups'], "round 1")
-            card = state['followups'][0]
-            assert card['flags'] & 64 and 'Round 1' in text_of(card)
+        state = await server.click(ALEX, post, 'replay-any', ['1'])
+        await server.until(lambda: state['followups'], "round 1")
+        card = state['followups'][0]
+        assert not card['flags'] & 64 and 'Round 1' in text_of(card)
         await server.click(SAM, card, 'go-nr')
         await server.until(lambda: 'Round 2' in text_of(card), "the next round")
         assert json.dumps(post) == before

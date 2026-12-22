@@ -13,8 +13,8 @@ import replay_assets
 import replay_video
 from replay_assets import Assets
 from replay_pace import Pace
-from replay_sound import (BEEPS, CHIME_MS, GUNS, LINES, RATE, RECORDINGS, Cue, Recording, cues,
-                          made, save)
+from replay_sound import (BEEPS, CEILING, CHIME_MS, GUNS, LINES, RATE, RECORDINGS, Cue, Recording,
+                          _loudness, cues, made, save)
 from round_replay import SPIKE_MS, Cast, build, tell
 from tests.replays import raw_match
 
@@ -125,16 +125,33 @@ def test_sounds_land_where_they_happen_and_never_clip(tmp_path):
     click = np.zeros(RATE, np.int16)
     click[RATE // 2:RATE // 2 + 4800] = 20_000
     lead = RECORDINGS['plant'].lead
-    save(str(tmp_path / 'a.wav'), [Cue(3_000, 'plant', .3)], 5, lambda name: click.tobytes())
+    save(str(tmp_path / 'a.wav'), [Cue(3_000, 'plant', -20)], 5, lambda name: click.tobytes())
     track = read(tmp_path / 'a.wav')
     assert len(track) == 5 * RATE
     assert np.flatnonzero(track)[0] == pytest.approx((3 - lead + .5) * RATE, abs=2)
 
-    many = [Cue(1_000, name, .5) for name in GUNS] + [Cue(-200, 'shot', .5), Cue(9e9, 'beep', .5)]
+    many = [Cue(1_000, name, -6) for name in GUNS] + [Cue(-200, 'shot', -6), Cue(9e9, 'beep', -6)]
     save(str(tmp_path / 'b.wav'), many, 3, lambda name: None)
-    assert .6 < np.abs(read(tmp_path / 'b.wav')).max() < .99
+    assert .5 < np.abs(read(tmp_path / 'b.wav')).max() <= CEILING
     save(str(tmp_path / 'c.wav'), [], 1, lambda name: None)
     assert not read(tmp_path / 'c.wav').any()
+
+
+def test_a_long_heavy_gun_is_no_louder_than_a_short_sharp_one(tmp_path):
+    def burst(seconds, decay, spike):
+        t = np.arange(int(seconds * RATE)) / RATE
+        sound = np.random.default_rng(1).normal(0, .1, len(t)) * np.exp(-t / decay)
+        sound[:200] *= spike
+        return (np.clip(sound, -1, 1) * 32767).astype(np.int16).tobytes()
+    guns = {'operator': burst(1, .5, 1), 'spectre': burst(.3, .08, 3)}
+    level, peak = {}, {}
+    for name in guns:
+        save(str(tmp_path / 'a.wav'), [Cue(500, name, -20)], 3, guns.get)
+        track = read(tmp_path / 'a.wav')
+        level[name], peak[name] = _loudness(track), np.abs(track).max()
+    assert level['operator'] == pytest.approx(-20, abs=1)
+    assert level['spectre'] == pytest.approx(level['operator'], abs=2)
+    assert max(peak.values()) < CEILING
 
 
 def test_what_cannot_be_fetched_is_made_or_left_out(tmp_path):
@@ -144,7 +161,7 @@ def test_what_cannot_be_fetched_is_made_or_left_out(tmp_path):
     pitch = [np.abs(np.fft.rfft(made(f'kill {n}'))).argmax() for n in range(1, 6)]
     assert pitch == sorted(set(pitch))
     assert made('ace') is None and made('plant') is None
-    save(str(tmp_path / 'a.wav'), [Cue(0, 'ace', .5)], 1, lambda name: None)
+    save(str(tmp_path / 'a.wav'), [Cue(0, 'ace', -20)], 1, lambda name: None)
     assert not read(tmp_path / 'a.wav').any()
 
 
