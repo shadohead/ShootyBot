@@ -101,23 +101,21 @@ def _totals(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "casts": sum(casts) if all(_time(c) for c in casts) else None}
 
 
-def _gave_up(rounds: List[Dict[str, Any]]) -> Optional[str]:
-    """The team that surrendered: the rounds nobody played go to the other."""
-    winner = next((str(r.get("winning_team") or "").lower() for r in rounds
-                   if str(r.get("end_type") or "").lower() == SURRENDERED), None)
-    return {"red": "blue", "blue": "red"}.get(winner)
+def played_rounds(match: Any) -> Any:
+    """A full match without the rounds nobody played after a surrender.
 
-
-def played_rounds(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """The match without the rounds nobody played after a surrender. Henrik
-    lists those too, counts them as rounds played and gives them to the winner,
-    but the team scores in ``teams`` leave them out."""
-    rounds = raw.get("rounds") or []
+    Henrik lists those too, gives them all to the winner and counts them in
+    ``rounds_played``, which would water down every per-round stat. Who gave up
+    can only be told from them, so ``metadata`` keeps it as ``surrendered``.
+    """
+    rounds = (match.get("rounds") if isinstance(match, dict) else None) or []
     kept = [r for r in rounds if str(r.get("end_type") or "").lower() != SURRENDERED]
     if len(kept) == len(rounds):
-        return raw
-    return {**raw, "rounds": kept,
-            "metadata": {**(raw.get("metadata") or {}), "rounds_played": len(kept)}}
+        return match
+    winner = next(r.get("winning_team") for r in rounds if r not in kept)
+    return {**match, "rounds": kept, "metadata": {
+        **(match.get("metadata") or {}), "rounds_played": len(kept),
+        "surrendered": {"red": "blue", "blue": "red"}.get(str(winner or "").lower())}}
 
 
 def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
@@ -203,7 +201,7 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
         "players": players,
         "totals": [totals.get(p[0]) for p in players],
         "score": score,
-        "surrendered": _gave_up(whole["rounds"]),
+        "surrendered": metadata.get("surrendered"),
         "half": HALF.get(n["mode"]),
         "rounds": rounds,
     }

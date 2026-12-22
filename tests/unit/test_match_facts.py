@@ -188,7 +188,7 @@ def test_a_surrender_leaves_out_the_rounds_nobody_played():
     assert Facts(replay).lines == plain.lines
     kept = played_rounds(raw)
     assert kept['metadata']['rounds_played'] == 7 and raw['metadata']['rounds_played'] == 14
-    assert played_rounds(kept) is kept
+    assert played_rounds(kept) is kept and build(kept) == replay
 
 
 def test_whoever_gave_up_at_a_tie_lost():
