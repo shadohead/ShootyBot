@@ -35,7 +35,12 @@ pip install -r requirements.txt
 python3 bot.py  # Linux/Mac
 py -3 .\bot.py  # Windows
 
-# Production: systemd (preferred) — installs the bot service + every-15-min update timer
+# Production on a Mac: installs the bot + every-15-min update check as launchd agents
+./setup_launchd.sh
+launchctl kickstart -k gui/$(id -u)/com.shootybot.bot   # restart it by hand
+tail -f bot.log update.log
+
+# On a Linux host: systemd, installs the bot service + every-15-min update timer
 sudo ./setup_systemd.sh           # (re)install units; also activates a new update cadence
 
 # Run in production (legacy screen path)
@@ -136,9 +141,28 @@ LOG_LEVEL=INFO
 
 The bot will check for configuration in this order: `.env` file → environment variables → `DiscordConfig.py`
 
-## Raspberry Pi Host Environment (Production)
+## Production Host (a Mac)
 
-Production runs on a low-RAM Raspberry Pi (~921 MiB) on **Raspberry Pi OS Bullseye (glibc 2.31)**. Provision the host with **`setup_pi_env.sh`** (idempotent): `sudo ./setup_pi_env.sh`, then `sudo systemctl restart shootybot.service`.
+Production runs on an always-on Mac from a clone of its own that nobody edits; development happens in other checkouts.
+It moved there from a Raspberry Pi 3 B+ on 2026-12-22, because a round video took 47 s on the Pi at best and takes 2 s here.
+
+- **`setup_launchd.sh`** installs two agents of the logged-in user from `deploy/`: `com.shootybot.bot` and `com.shootybot.update`.
+  Run it again by hand after either plist changed; the updater only logs that it is needed, because it can't replace itself.
+- **launchd relaunches a bot that exits, and the updater restarts one that is stuck** (`.bot_health` older than 15 minutes).
+- **The bot holds a `caffeinate` assertion**, so the Mac doesn't fall asleep under it.
+- **Agents start at login, not at boot.**
+  After a restart or a power cut the bot is down until somebody logs in.
+- **This computer runs other things.**
+  Never stop a process by name here, and never assume a `bot.py` is ours: `bot.other_instance` and `under_launchd` both compare folders.
+- **Only one machine may run the bot.**
+  Two with the same token both answer everything.
+- **The Pi is a switched-off standby**: its services are disabled and its cron jobs removed, but its folder, `.env` and an older database are still there.
+  To go back, `launchctl bootout` both agents, copy `data/` to the Pi, then run `sudo ./setup_systemd.sh pi` there.
+  So keep the code working on it: Python 3.9, `ffmpeg` 4.3 and little memory.
+
+## Raspberry Pi Host Environment (Standby)
+
+The standby is a low-RAM Raspberry Pi (~921 MiB) on **Raspberry Pi OS Bullseye (glibc 2.31)**. Provision the host with **`setup_pi_env.sh`** (idempotent): `sudo ./setup_pi_env.sh`, then `sudo systemctl restart shootybot.service`.
 
 **The non-negotiable rule: the Pi must NEVER compile a Python dependency from source.** Building a native package (numpy/matplotlib/contourpy) exhausts memory → kernel OOM-killer hangs the entire box → it needs a physical power-cycle. This took the bot fully down on 2026-06-15 (an auto-update pulled `matplotlib`/`numpy` and the source build OOM-froze the Pi).
 
@@ -155,6 +179,12 @@ Also: numpy's piwheels wheel links system OpenBLAS — `setup_pi_env.sh` install
 
 ShootyBot self-updates from GitHub and survives restarts without losing an
 in-progress session. Two cooperating mechanisms:
+
+### Update cadence (launchd on the Mac)
+- `com.shootybot.update` runs the same `run_python_script.sh --force-update` at minute 0, 15, 30 and 45, with the same session guard.
+  It restarts the bot with `launchctl kickstart -k`, and only when launchd runs the bot from the script's own folder.
+- A pull that fails leaves the running bot alone.
+- It also cuts `bot.log` and `update.log` back when they pass 20 MB, since launchd never rotates them.
 
 ### Update cadence (systemd)
 - **`deploy/shootybot-update.timer`** fires **every 15 minutes** (`OnCalendar=*:0/15`)
@@ -394,7 +424,7 @@ python3 test_database_fast.py
 - **Command callback testing**: Test hybrid command callbacks directly using `.callback(cog, ctx)`
 
 ### Production Deployment:
-- **Process management**: systemd (`shootybot.service`) is the production path; screen/tmux is the legacy fallback
+- **Process management**: launchd on a Mac is the production path, systemd (`shootybot.service`) the one for Linux hosts; screen/tmux is the legacy fallback
 - **Auto-update**: every 15 minutes, session-aware and self-deploying — see "Auto-Update & Crash-Safe Sessions" above
 - **Log rotation**: Implement log rotation to prevent disk space issues
 - **Environment isolation**: Use virtual environments in production
@@ -838,7 +868,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 **Pipeline**
 
 - `.github/workflows/site.yml` runs on a schedule (every 3 hours), on demand, and on pushes to main that touch the site, the exporter or the maths.
-  It never runs on the Pi.
+  It never runs on the bot's own machine.
 - Each run restores the saved database, runs `site_export.py`, saves the database again, builds the site and deploys it.
 - `site_export.py` syncs every roster account into the same SQLite tables the bot uses (`sync_light_matches`, `get_mmr`), then analyses full matches newest first until its time budget (`--minutes`) runs out.
   Progress is saved per match, so the next run carries on; `meta.json` reports how many are still pending.

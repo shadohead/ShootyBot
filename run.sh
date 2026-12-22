@@ -4,8 +4,13 @@
 echo "🤖 Starting ShootyBot..."
 echo "📂 Working directory: $(pwd)"
 
-# Check for existing bot instances
-existing_pids=$(pgrep -f "python.*bot.py" 2>/dev/null)
+# Check for existing bot instances. Not on a Mac, where the live bot may run
+# from another folder and other programs may have a bot.py: there bot.py itself
+# refuses to start twice from the same folder.
+existing_pids=""
+if [ "$(uname)" != "Darwin" ]; then
+    existing_pids=$(pgrep -f "python.*bot.py" 2>/dev/null)
+fi
 if [ ! -z "$existing_pids" ]; then
     echo "⚠️  Found existing bot instance(s) with PID(s): $existing_pids"
     echo "🛑 Stopping existing instances..."
