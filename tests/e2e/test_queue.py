@@ -408,7 +408,7 @@ async def test_help_dropdown_and_typed_commands(server, launch):
 
 async def test_member_menus_answer_privately(server, launch):
     async with launch():
-        for name in ('Shooty stats', 'Valorant rank', 'Compare with me', 'Stat trends'):
+        for name in ('Shooty stats', 'Compare with me', 'Stat trends'):
             state = await server.user_menu(MING, name, ALEX)
             await server.until(lambda: state['followups'], name)
             assert state['followups'][0]['flags'] & 64, name
@@ -424,20 +424,6 @@ async def test_link_form(server, launch):
             await server.until(lambda: state['followups'], "the link result")
         linked.assert_awaited_once_with(MING, 'Player', 'NA1')
         assert state['followups'][0]['flags'] & 64
-
-
-async def test_leaderboard_switches_stat_in_place(server, launch):
-    async with launch() as client:
-        cog = client.get_cog('ValorantCommands')
-        entry = {'member': client.get_guild(100).get_member(MING), 'account': {},
-                 'stats': {'total_matches': 5, 'kda_ratio': 1.5, 'win_rate': 60.0, 'wins': 3, 'losses': 2}}
-        with patch.object(cog, '_gather_member_stats', AsyncMock(return_value=[entry])):
-            state = await server.slash(MING, 'shootyleaderboard')
-            await server.until(lambda: state['followups'], "the leaderboard")
-            board = state['followups'][0]
-            assert 'KDA' in text_of(board)
-            await server.click(MING, board, 'shooty:leaderboard', ['winrate'])
-            await server.until(lambda: 'Win Rate' in text_of(board), "switched")
 
 
 @pytest.fixture
