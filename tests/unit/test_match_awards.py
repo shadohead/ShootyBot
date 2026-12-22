@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from match_awards import GUNS, RULES, awards
+from match_awards import GUNS, RULES, awards, more, upset
 from match_facts import Facts
 from round_replay import build
 from tests.matches import game, scored, wipe
@@ -111,3 +111,46 @@ def test_without_every_kill_only_the_scoreboard_counts():
     assert not facts.complete
     assert {a.key for a in given.values()} <= {'damage', 'casts', 'taken', 'spent'}
     assert given and len(given) < 5         # and nobody gets a made-up one
+
+
+# ---------------------------------------------------------------------------
+# What else stood out
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('results', ['r', 'b' * 13, 'rb' * 15 + 'rr', 'bbrbrrbrbrbrrrrrbbr'])
+def test_more_never_repeats_the_awards_or_itself(results):
+    for squad in (RED, list(range(5, 10)), [3]):
+        facts, given = give(game(results), squad)
+        lines = more(facts, squad, named, given)
+        assert len(lines) <= 3
+        assert len({i for i, _ in lines}) == len({a.key for _, a in lines}) == len(lines)
+        assert not {(i, a.text) for i, a in lines} & {(i, a.text) for i, a in given.items()}
+
+
+def test_a_second_clutch_is_told_too():
+    """Only one of the two can have the award, and both won one."""
+    def clutch(who, *others):
+        return ('red', *((5 + k, 'blue0', p) for k, p in enumerate(others)),
+                *((20 + 10 * k, who, f'blue{k}') for k in range(5)))
+    raw = scored(raw_match(clutch('red4', 'red0', 'red1', 'red2', 'red3'),
+                           clutch('red3', 'red0', 'red1', 'red2', 'red4')))
+    facts, given = give(raw)
+    told = {(i, a.text) for i, a in [*given.items(), *more(facts, RED, named, given)]}
+    for i, number in ((4, 1), (3, 2)):
+        assert {(i, f'won a 1v5 in round {number}'), (i, f'5 kills in round {number}')} & told
+
+
+def test_an_ordinary_match_has_nothing_more_to_tell():
+    facts, given = give(game('r'))
+    assert more(facts, RED, named, given) == []
+    assert more(Facts({**build(game('r')), 'rounds': []}), RED, named, {}) == []
+
+
+def test_an_upset_is_the_round_won_against_the_most_gear():
+    replay = build(game('rrb'))
+    for rnd, (ours, theirs) in zip(replay['rounds'], ((1000, 3000), (800, 4000), (500, 5000))):
+        rnd['buy'] = [(ours, 0)] * 5 + [(theirs, 0)] * 5
+    assert upset(Facts(replay), 'red') == "won round 2 with 16,000 credits less gear"
+    assert upset(Facts(replay), 'blue') is None     # they had more in the round they won
+    replay['rounds'][1]['buy'] = None               # and round 1 wasn't unusual
+    assert upset(Facts(replay), 'red') is None
