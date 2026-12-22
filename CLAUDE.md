@@ -540,6 +540,9 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 - **Work nobody waits for leaves `api_clients.RATE_RESERVE` requests of the minute to the rest.**
   Ask `client.seconds_until_room(RATE_RESERVE)` before each request.
   `client.rate_reserve` does the same for every request of a process and is only for the site's exporter: in the bot it would slow the live tracker.
+- **After a surrender Henrik pads `rounds` with rounds nobody played** (`end_type` "Surrendered") and counts them in `rounds_played`.
+  `utils.played_rounds_only` drops them where payloads enter the bot: `fetch_match`, `get_match_history` and `get_stored_match`.
+  Rows analysed before that lack `only_played_rounds` in `extra`, and `_trend_row` treats them as not analysed when they cover more rounds than the scoreboard.
 - **Adding new statlines**: extend the row dict in `build_match_stats_row()` (and the
   `player_match_stats` schema / `extra` JSON column), then fold it in `aggregate_match_rows()`.
   Historical rows are recomputed from cached match payloads without API calls when present.
