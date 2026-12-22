@@ -47,8 +47,8 @@ async def test_a_match_ends_and_everyone_can_look_into_it(server, played, recap)
         await recap(client, game('rrbrrbrrrrbrrrrr', match_id='match-9'))
         post = server.visible()[-1]
         assert post['content'] == "🏆 **Victory 13-3** on Testmap"
-        assert [c['label'] for c in walk(post['components']) if c['type'] == 2][:2] == [
-            'Match stats', 'Replay']
+        assert [c['label'] for c in walk(post['components']) if c['type'] == 2] == [
+            'Match stats', 'My review', 'Replay']
         before = str(post)
 
         # Two people look at different things at once, and the channel sees none of it.

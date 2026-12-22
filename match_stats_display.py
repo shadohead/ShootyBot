@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 import discord
 
+from coach_view import ReviewButton
 from match_view import AdvancedStatsButton
 from replay_view import ReplayButton
 from valorant_client import valorant_client
@@ -71,10 +72,11 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
 
 
 def recap_view(match_id: Optional[str]) -> Optional[discord.ui.View]:
-    """A view carrying the stats and Replay buttons, or None without a match id."""
+    """The buttons under a recap, or None without a match id."""
     if not match_id:
         return None
     view = discord.ui.View(timeout=None)
     view.add_item(AdvancedStatsButton(match_id))
+    view.add_item(ReviewButton(match_id))
     view.add_item(ReplayButton(match_id))
     return view

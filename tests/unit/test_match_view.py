@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 import match_view
+from coach import High
 from match_tracker import MatchTracker
 from match_view import AdvancedStatsButton, MatchViewButton, build_page, headline
 from match_facts import Stand, flow
@@ -30,7 +31,8 @@ def art(monkeypatch):
 
 
 @pytest.fixture
-def tracker():
+def tracker(monkeypatch):
+    monkeypatch.setattr('match_tracker.coach_view.highs', lambda match_id, puuids: {})
     it = MatchTracker(MagicMock(spec=discord.Client))
     it._check_rank_ups = AsyncMock(return_value=({}, []))
     return it
@@ -62,7 +64,8 @@ async def test_the_recap_is_a_headline_a_picture_and_what_it_does_not_say(tracke
     assert 'tracker.gg/valorant/match/m1' in text and '26m 40s' in text
     # The card has these
     assert not re.search(r'13.3|VICTORY|Testmap|Squad|Top Fragger|KDA|CLEAN SWEEP', text)
-    assert len(parts['view'].children) == 2
+    assert [b.label for b in map(lambda i: getattr(i, 'item', i), parts['view'].children)] == [
+        'Match stats', 'My review', 'Replay']
 
 
 async def test_every_send_gets_its_own_view_and_file(tracker):
@@ -128,18 +131,34 @@ async def test_names_cannot_break_the_words(tracker):
     assert '**\\*\\*\\_oops\\_\\*\\***: ' in ranks        # without the tag, like the card
 
 
-async def test_a_coachs_line_reaches_the_right_player(tracker):
-    match, drawn = game('rrb'), {}
+async def test_a_coachs_line_reaches_the_right_player(tracker, monkeypatch):
+    match, drawn, asked = game('rrb'), {}, []
 
     def draw(facts, played, squad, names, given, highs, art):
         drawn.update(highs)
         return BytesIO(b'picture')
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(match_view, 'render_card', draw)
-        high = ('hs', 'Headshot %', '38%', '24%', 2.1)
-        await tracker._build_recap(match, squad(match, ('red0', 'Ming')),
-                                   highs={'red2': high, 'blue1': high, 'someone else': high})
-    assert drawn == {2: high}
+
+    def highs(match_id, puuids):
+        asked.append((match_id, puuids))
+        return {'red2': high, 'blue1': high, 'someone else': high}
+    monkeypatch.setattr(match_view, 'render_card', draw)
+    monkeypatch.setattr('match_tracker.coach_view.highs', highs)
+    high = High('hs', 'Headshot %', '38%', '24%', 2.4)
+    await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert drawn == {2: high} and asked == [('m1', ['red0'])]
+
+
+@pytest.mark.parametrize('problem', ['slow', 'broken'])
+async def test_a_recap_goes_out_without_the_coach(tracker, monkeypatch, problem):
+    def highs(match_id, puuids):
+        if problem == 'broken':
+            raise OSError('disk')
+        time.sleep(0.3)
+    monkeypatch.setattr('match_tracker.coach_view.highs', highs)
+    monkeypatch.setattr(tracker, 'HIGHS_SECONDS', 0.05)
+    match = game('rrb')
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert recap.card and recap.message()['content'] == "🏆 **Victory 2-1** on Testmap"
 
 
 @pytest.mark.parametrize('what', ['drawing', 'replay', 'no rounds', 'slow', 'words'])

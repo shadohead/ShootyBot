@@ -366,6 +366,7 @@ def api(calls, image_host=HOST):
                 {'uuid': UUID, 'displayName': 'The Range', 'displayIcon': None}]}).encode()
         if 'agents' in url and 'v1' in url:
             return json.dumps({'data': [{'uuid': UUID, 'displayName': 'KAY/O',
+                                         'role': {'displayName': 'Initiator'},
                                          'displayIconSmall': image_host + 'a.png'}]}).encode()
         if 'weapons' in url and 'v1' in url:
             return json.dumps({'data': [{'uuid': UUID, 'displayName': 'Vandal',
@@ -393,6 +394,17 @@ def test_art_is_fetched_once_and_then_read_from_disk(tmp_path):
     assert again.weapon_icon('Vandal') and again.weapon_icon(None) is None
     assert again.map_art('Newmap') is None and again.agent_icon(None) is None
     assert again.map_art('Sunset')                          # a failed refresh keeps the old index
+
+
+def test_an_agents_role_is_known_without_a_picture(tmp_path):
+    calls = []
+    art = Assets(tmp_path, api(calls))
+    assert art.agent_role('kay/o') == 'initiator' and len(calls) == 4
+    assert art.agent_role('Newcomer') is None and art.agent_role(None) is None
+    no_role = [{'data': [{'uuid': UUID, 'displayName': 'New', 'displayIconSmall': HOST + 'a.png'}]},
+               {'data': []}, {'data': []}]
+    maps = json.loads(api([])('v1/maps', 0))
+    assert parse_index(maps, *no_role)['agents']['new']['role'] is None
 
 
 def test_an_unknown_map_asks_again_only_once_an_hour(tmp_path):

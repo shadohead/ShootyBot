@@ -10,6 +10,7 @@ from operator import itemgetter
 from types import MappingProxyType
 from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Tuple
 from threading import RLock
+import coach_store
 import match_failures
 import position_store
 import replay_store
@@ -91,6 +92,7 @@ class DatabaseManager:
                 position_store.init_schema(conn)
                 replay_store.init_schema(conn)
                 match_failures.init_schema(conn)
+                coach_store.init_schema(conn)
 
                 # Users table
                 conn.execute("""
