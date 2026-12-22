@@ -20,9 +20,10 @@ import data_manager as dm_module
 import handlers.reaction_handler as reaction_handler
 import setup_view
 from database import DatabaseManager
+from match_tracker import MatchTracker
 from valorant_client import valorant_client
 from tests.replays import FakeAssets, raw_match
-from tests.e2e.fake_discord import CHANNEL, ROLE, VOICE, FakeDiscord, text_of, walk
+from tests.e2e.fake_discord import CHANNEL, FITNESS, ROLE, VOICE, FakeDiscord, text_of, walk
 
 MING, ALEX, SAM, JO, KIT, LEE = 1, 2, 3, 4, 5, 6
 PEOPLE = {MING: 'Ming', ALEX: 'Alex_', SAM: 'Sam', JO: 'Jo', KIT: 'Kit', LEE: 'Lee'}
@@ -630,3 +631,25 @@ async def test_a_replay_without_map_art_still_tells_the_round(server, played, mo
         state = await server.slash(MING, 'shootyreplay', games_ago=4)
         await server.until(lambda: state['followups'], "no such match")
         assert 'has 1 saved match' in text_of(state['followups'][0])
+
+
+@pytest.mark.parametrize('name, where', [('valorant', CHANNEL), ('gaming', None)])
+async def test_an_old_fitness_queue_gets_no_match_recaps(server, launch, monkeypatch, name, where):
+    """Queues outlive the evening they were for. One left open in #fitness must
+    not collect every match its players finish from then on."""
+    server.channel_name = name
+    async with launch() as client:
+        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
+        monkeypatch.setattr('match_tracker.database_manager', client.db)
+        guild = client.get_channel(CHANNEL).guild
+        players = [guild.get_member(MING), guild.get_member(ALEX)]
+        old = client.contexts.get_context(FITNESS)
+        old.bot_soloq_user_set = set(players)
+        old.last_active = {p.id: int(time.time()) - 3 * 86400 for p in players}
+
+        tracker = MatchTracker(client)
+        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
+        tracker._create_match_embed = AsyncMock(return_value=discord.Embed(title='Victory'))
+        await tracker._send_match_results(guild, {}, [{'member': p} for p in players])
+        posts = [path for method, path in server.requests if method == 'POST' and path.endswith('/messages')]
+        assert [f'/channels/{where}/messages' in path for path in posts] == [True] * (where is not None)

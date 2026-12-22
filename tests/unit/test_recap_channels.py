@@ -1,5 +1,7 @@
 """Match recaps belong in the Valorant channel, never in an unrelated one."""
 
+import time
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,10 +18,13 @@ def make_channel(channel_id, name):
     return channel
 
 
-def make_context(members):
+def make_context(members, hours_ago=0):
+    """A queue holding ``members`` that was last used ``hours_ago``."""
     context = MagicMock()
     context.bot_soloq_user_set = set(members)
     context.bot_fullstack_user_set = set()
+    context.current_st_message_id = None
+    context.last_active = {m.id: time.time() - hours_ago * 3600 for m in members}
     return context
 
 
@@ -46,7 +51,7 @@ def route():
         guild.text_channels = channels
         guild.get_channel.side_effect = by_id.get
         contexts = MagicMock()
-        contexts.contexts = {c.id: make_context(m) for c, m in (queues or [])}
+        contexts.contexts = {c.id: make_context(*queue) for c, *queue in (queues or [])}
         database = MagicMock()
         database.get_all_channel_settings.return_value = [
             {'channel_id': c.id, 'game_name': game} for c, game in (games or [])]
@@ -85,6 +90,33 @@ def test_queued_valorant_channel_beats_other_valorant_channels(route):
 @pytest.mark.parametrize('queued', [[A], [A, B]])
 def test_without_a_valorant_channel_the_recap_follows_the_queue(route, queued):
     assert route([FITNESS, LFG], [(LFG, queued)]) == ['lfg']
+
+
+def test_without_a_valorant_channel_an_old_queue_gets_nothing(route):
+    """Queues stay open until ended, so a forgotten one must not attract recaps."""
+    old, recent = (FITNESS, [A, B], 72), (LFG, [A], 5)
+    assert route([FITNESS, LFG], [old]) == []
+    assert route([FITNESS, LFG], [old, recent]) == ['lfg']
+
+
+def test_without_a_valorant_channel_only_one_queue_gets_the_recap(route):
+    assert route([FITNESS, LFG], [(FITNESS, [A], 0), (LFG, [A, B], 2)]) == ['lfg']
+    assert route([FITNESS, LFG], [(FITNESS, [A, B], 6), (LFG, [A, B], 2)]) == ['lfg']
+
+
+def test_a_channel_set_to_another_game_never_gets_a_recap(route):
+    fitness = [(FITNESS, 'Workout')]
+    assert route([FITNESS, LFG], [(FITNESS, [A, B])], fitness) == []
+    assert route([CLIPS, SHOOTY], games=[(SHOOTY, 'Rocket League')]) == ['valorant-clips']
+
+
+def test_a_queue_without_activity_times_is_as_old_as_its_post():
+    context = make_context([])
+    assert MatchTracker._queue_last_used(context) == 0
+    now = time.time()
+    context.current_st_message_id = discord.utils.time_snowflake(
+        discord.utils.utcnow())
+    assert abs(MatchTracker._queue_last_used(context) - now) < 5
 
 
 def test_no_valorant_channel_and_no_queue_posts_nowhere(route):
