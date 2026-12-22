@@ -209,7 +209,15 @@ def test_the_video_is_as_long_as_its_pace_and_starts_before_it_has_loaded():
     scale, length = struct.unpack('>II', parts['moov'][header + 12:header + 20])
     assert length / scale == pytest.approx(Pace(story).length / 1000, abs=.1)
     assert length / scale < 40                              # a 60 second round
-    assert b'avc1' in parts['moov']
+    assert b'avc1' in parts['moov'] and b'mp4a' in parts['moov']
+
+
+@needs_ffmpeg
+def test_a_video_without_its_sound_is_better_than_none(monkeypatch, caplog):
+    monkeypatch.setattr(FakeAssets, 'sound', lambda self, name: 1 / 0)
+    parts = boxes(replay_video.render_round(*told(), FakeAssets()).getvalue())
+    assert b'avc1' in parts['moov'] and b'mp4a' not in parts['moov']
+    assert 'sound failed' in caplog.text
 
 
 def test_without_ffmpeg_there_is_no_video(monkeypatch):
@@ -222,7 +230,7 @@ def test_without_ffmpeg_there_is_no_video(monkeypatch):
     ['sh', '-c', 'cat > /dev/null; echo broke at the end >&2; exit 1']])
 def test_an_encoder_that_fails_leaves_nothing_behind(monkeypatch, tmp_path, caplog, command):
     monkeypatch.setattr(replay_video, 'available', lambda: True)
-    monkeypatch.setattr(replay_video, 'command', lambda path: command)
+    monkeypatch.setattr(replay_video, 'command', lambda *_: command)
     monkeypatch.setattr(replay_video.tempfile, 'tempdir', str(tmp_path))
     assert replay_video.render_round(*told(), FakeAssets()) is None
     assert command[-1].split('echo ')[1].split(' >&2')[0] in caplog.text

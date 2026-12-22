@@ -751,12 +751,13 @@ It opens on a still of one recorded moment, and Play turns it into a video to pa
 
 - **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
 - **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches.
-- **`replay_assets.py`** - map art and agent icons from valorant-api.com, cached under `DATA_DIR/replay_assets`.
+- **`replay_assets.py`** - map art, icons and sounds, fetched when first needed and cached under `DATA_DIR/replay_assets`.
 - **`replay_ground.py`** - the map cropped to where people can walk, routes on it, and where everyone is at any instant.
 - **`replay_chart.py`** - `Painter`, which draws any instant of a round at 1280x720 with Pillow; a still is one frame of the video.
 - **`replay_pace.py`** - pure: how fast the video runs at each point, and the conversion between video and round time.
 - **`replay_magnifier.py`** - pure: which fights are too tight to read on the map, and where their magnifier goes.
-- **`replay_video.py`** - pipes the frames through the system `ffmpeg` into an H.264 MP4.
+- **`replay_sound.py`** - what is heard when (`cues`), where each recording comes from, the sounds made here, and the mix.
+- **`replay_video.py`** - pipes the frames through the system `ffmpeg` into an H.264 MP4 with the sound beside them.
 - **`replay_view.py`** - the card, its state (`ReplayState`) and controls.
 
 Rules that are easy to break:
@@ -799,6 +800,16 @@ Rules that are easy to break:
   Henrik reports both as a self-kill; `_details` tells them apart by the time since the plant.
 - **`ffmpeg` is a system package** (`setup_pi_env.sh`), and Bullseye has 4.3, so check flags against that version.
   Without it Play is disabled and stills keep working.
+- **The sounds are Riot's, so never commit one: this repository is public.**
+  `replay_sound.RECORDINGS` holds only addresses and cut points, and each bot fetches its own copy.
+  Guns are cut from Riot's skin previews, using skins that have no sounds of their own and so fire the standard gun; `ffmpeg` downloads only the part it needs.
+  Kill chimes and announcer lines come from the Valorant fan wiki, and the plant and defuse from a soundboard site.
+  No recording was found for the headshot ping, the spike's beeps, its explosion or a knife, so those are made in `made`.
+- **A missing sound never costs anyone a video.**
+  Without a recording a gun or chime falls back to one made here and anything else is silent, and if mixing fails the video is silent.
+- **The kill chime steps up with each kill by the same player in the round**, for both teams, with the other team's quieter.
+  The announcer speaks for whoever won, one line at a time, and a late line is dropped rather than talking over the next.
+- Bump `replay_assets.SOUND_VERSION` when a source or cut in `RECORDINGS` changes, or bots keep playing the old one.
 - Frames are piped one at a time and encoded without look-ahead on two threads, because the Pi has little memory.
 - Stills and videos each have their own worker thread and share their own cache, so a video never blocks a still or a stats chart.
 - A slow video shows a note first (`trend_view.show(..., meanwhile=...)`), and a control used in the meantime wins over the finished video.
