@@ -475,7 +475,10 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 - **Match recaps only go to a Valorant channel** (`MatchTracker._recap_channels`).
   Channels registered with `/shootysetgame valorant` win; without one, channels with "shooty" or "valorant" in their name.
   A queue in any other channel does not redirect the recap there while the guild has a Valorant channel.
-  With neither, it goes where the players queued, and otherwise nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
+  With neither, it goes to the one queue holding the most of the match's players, and only if someone used that queue in the last `RECAP_QUEUE_HOURS`.
+  Queues stay open until ended, so a forgotten one in another channel would otherwise keep attracting recaps.
+  A channel set to another game with `/shootysetgame` never gets one.
+  Otherwise it goes nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
 - **Sessions persist until explicitly ended**: idle time, offline presence and
   queue age never end a session or clear its players. Startup recovery accepts open
   sessions of any age, including their saved guests. `/stend` still
