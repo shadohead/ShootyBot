@@ -5,9 +5,8 @@ round from their team's side and marks the moments that mattered. Because
 nobody is singled out, each picture is drawn once and shared by all viewers.
 
 It opens on a still of the round's biggest moment, which is quick to draw, and
-turns into the video on request. The video skips quickly through the quiet
-parts, so beside it the card lists the video's times, the ones to scrub to,
-and beside a still the round's.
+turns into the video on request. The picture holds everything there is to say
+about the round, so the card adds only a title and the controls.
 
 It follows the trend card's rules: a Components V2 layout whose whole state
 lives in its components' custom ids, so it survives restarts. Unlike a stats
@@ -26,7 +25,6 @@ import discord
 
 import replay_chart
 import replay_video
-from replay_pace import Pace
 from database import database_manager
 from replay_assets import assets
 from round_replay import Cast, Story, clock, key_rounds, recap_rounds, stories
@@ -40,7 +38,6 @@ _MAX_OPTIONS = 25               # Discord's limit for one select menu
 _MISSING = ("**No replay for this match.**\n"
             "-# Replays need the round data of a competitive, unrated, premier, swiftplay or "
             "spike rush match, and this one's isn't available.")
-_PICTURE_ONLY = ('help', 'plant', 'defuse')     # tags the sentence beside them already says
 
 # Replays get their own workers, so they never hold up a stats chart and a
 # video being made never holds up a still, and their own small cache, so
@@ -140,23 +137,6 @@ def _title(story: Story) -> str:
     return f"Round {story.number}" + (f", {story.side}" if story.side else "")
 
 
-def _events(story: Story, step: Optional[int]) -> str:
-    """The round in words, with key moments in bold and ``step`` pointed at.
-
-    With no ``step`` it stands beside the video and gives the video's times."""
-    times = Pace(story).beats if step is None else [beat.t for beat in story.beats]
-    lines = []
-    for i, beat in enumerate(story.beats):
-        tags = ', '.join(tag.text for tag in beat.tags if tag.key not in _PICTURE_ONLY)
-        tags = f" · {_plain(tags)}" if tags else ''
-        if beat.key:
-            tags = f" · **{tags[3:]}**"
-        pointer = '▸ ' if i == step else ''
-        lines.append(f"{pointer}`{clock(times[i])}` `{beat.us}v{beat.them}` "
-                     f"{_plain(beat.text)}{tags}")
-    return '\n'.join(lines)
-
-
 def _card(*items) -> discord.ui.LayoutView:
     view = discord.ui.LayoutView(timeout=None)
     container = discord.ui.Container(accent_colour=_ACCENT)
@@ -199,14 +179,12 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     step = max(0, story.best if state.step == AUTO else min(state.step, last))
     play = state.play and not making and last >= 0
 
+    # The picture tells the round by itself, so words under it are only for trouble.
     data, note = None, ''
     if story.beats:
         try:
             if play:
                 data = await picture(state.match_id, replay, story, cast, None)
-                big = clock(Pace(story).beats[story.best])
-                note = f"These are the video's times, so scrub to {big} for the big moment. " \
-                       "The clock in the picture is the round's."
                 if data is None:
                     play, note = False, "The video couldn't be made just now."
             if not play:
@@ -214,9 +192,9 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         except Exception as e:
             log_error("drawing a round replay", e)
         if data is None:
-            note = "The map couldn't be drawn just now, so here is the round in words."
+            note = "The map couldn't be drawn just now."
         elif making:
-            note = "🎬 Making the video. It can take a minute."
+            note = "🎬 Making the video."
     state = ReplayState(state.match_id, story.number, step, play)
 
     more = ' · '.join(_plain(h) for h in story.headlines[1:4])
@@ -232,11 +210,10 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
                 else f"{clock(story.beats[step].t)}: {story.beats[step].text}")
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
             f"attachment://{filename}", description=what[:1024])))
-    if story.beats:
-        items.append(discord.ui.TextDisplay(
-            _events(story, None if play else step) + (f"\n-# {note}" if note else '')))
     else:
-        items.append(discord.ui.TextDisplay("-# This round has no kill times to replay."))
+        note = note or "This round has no kill times to replay."
+    if note:
+        items.append(discord.ui.TextDisplay(f"-# {note}"))
     items.append(discord.ui.ActionRow(RoundSelect(state, _options(told, story, stars))))
     items.append(discord.ui.ActionRow(*_buttons(state, len(told), last, making)))
     return _card(*items), files
