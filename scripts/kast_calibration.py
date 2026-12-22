@@ -3,10 +3,7 @@
 KAST calibration to understand exact differences
 """
 
-import json
-import requests
 import os
-from collections import defaultdict
 from calculate_match_stats import get_match_data, calculate_stats
 
 def analyze_kast_differences():
@@ -71,8 +68,6 @@ def analyze_kast_differences():
             continue
             
         # Analyze each round for this player
-        players = {player["puuid"]: player for player in match_data["players"]["all_players"]}
-        
         for round_num, round_data in enumerate(match_data["rounds"]):
             round_events = round_data.get("player_stats", [])
             

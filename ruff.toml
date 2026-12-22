@@ -1,0 +1,10 @@
+# Lint only for likely mistakes: syntax errors and unused or undefined names.
+target-version = "py39"
+
+[lint]
+select = ["E9", "F"]
+
+[lint.per-file-ignores]
+# A test that uses a fixture from another file imports it and then takes an
+# argument of the same name.
+"tests/**" = ["F811"]

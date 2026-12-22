@@ -3,7 +3,6 @@
 Analyze multi-kill patterns to understand tracker.gg's definition
 """
 
-import json
 import requests
 import os
 from collections import defaultdict
