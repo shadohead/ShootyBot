@@ -26,6 +26,7 @@ The bot follows a clean, modular architecture:
 - **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them after a match (see "Every Round's Video")
+- **coach.py / coach_view.py**: Private match reviews and goals, `/shootycoach` (see "Coaching")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -858,7 +859,7 @@ Rules that are easy to break:
 - **Names are drawn through `match_card.printable`**, which drops what the font can't draw and falls back to the agent.
   A name inside an award goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
-- `highs` (what a player did better than usual) is passed in as an argument and the card works without it.
+- **What a player did far better than usual** comes from `coach_view.highs` (see "Coaching"); the card goes out without it when that is slow or fails.
 
 ### Round Replays (`/shootyreplay`)
 
@@ -1008,6 +1009,38 @@ In quiet times the same is done for past matches.
   It uses saved replays and full matches still in the raw cache (`replay_store.newest` and `saved`), and only for servers with two linked players from the match.
   A match that can't be made is left alone for a day.
 - On a machine with one worker it waits while a session is running.
+
+### Coaching (`/shootycoach`)
+
+`/shootycoach` opens a player's goal: one stat, twenty ranked games, one honest answer.
+**My review** (`coach_view.ReviewButton(match_id)`) shows one match against the player's own usual: Form, what went best and worst, the goal so far, and up to three rounds to watch again.
+`coach.py` is the pure maths, `coach_moments.py` picks the rounds, `coach_store.py` keeps goals, `coach_chart.py` draws and `coach_view.py` builds the cards.
+The measurements behind the rules are in `docs/coaching-design.md`.
+
+- **Everyone is compared with themselves**, in competitive games of 13 rounds or more: their last 100 games, or those in the same role once there are 20 (`Assets.agent_role`).
+  K/D, damage delta, KAST and survival are mostly the scoreline, so they are compared with what the player usually does when their team wins that share of the rounds, and can't be goals.
+- **A stat is always `top / bottom` summed over games** (`coach.parts`), and luck is one number per player and stat, `Usual.spread`.
+  `usual.error(bottom)` is how far a game or a block strays by luck alone.
+- **Never call luck improvement.**
+  A goal freezes the usual it started from, counts the next 20 games as one block and gives one verdict at the end, and one that wasn't reached can be extended once to 40.
+  Nothing is said about a block before it is complete, because stopping on a good day brings the luck back.
+  `tests/unit/test_coach.py` holds the rates to what players are told; change a bar only together with them.
+- **Progress is worked out from the rows on every look** (`coach.progress`), so it doesn't matter how or when games arrive.
+  Only a final verdict is stored, by whichever look comes first, and never while the match history couldn't be refreshed.
+  A game waiting for its round analysis holds its place in the block for `GIVE_UP`.
+- **Form is a percentile** of the last 100 analysed games and needs 60.
+  Headshot %, ADR and assists per round need no analysis, so goals on those work from the first day.
+- **Lows are private.**
+  Every card is ephemeral and always about whoever pressed, so custom ids (`shooty:review:...`, `shooty:coach:...`) name no player.
+  The public recap only gets `coach_view.highs(match_id, puuids)`: a stat 2.25 spreads above usual both with and without allowing for the scoreline, about one game in ten.
+  `player_goals` is emptied from the public site state (`site_export._STATE_DROP`).
+- `coach.finding` names one condition that goes with the goal's stat, and only if it beats 95% of shuffles of the same games.
+  Say "goes with", never "because of".
+- `coach_moments` reads the saved replay (`round_replay`), says what happened and asks one question.
+  It can't see aim or utility, so it never judges them.
+- The practice cues are `coach_view.CUES`, one line per goal stat.
+- Pictures are 300 points wide, about a card on a phone, with no text under 12.
+  Use `tests/seasons.py` for made-up players whose luck behaves like the real ones'.
 
 ### Stats Site (`site/`, `site_export.py`)
 

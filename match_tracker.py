@@ -5,7 +5,7 @@ import discord
 from collections import Counter
 from datetime import datetime, timezone, timedelta
 from io import BytesIO
-from typing import Dict, List, NamedTuple, Optional, Any
+from typing import Dict, Iterable, List, NamedTuple, Optional, Any
 from valorant_client import valorant_client, ValorantClient, get_player_rank, rank_emoji
 import random
 from utils import log_error, format_time_ago, parse_henrik_timestamp
@@ -17,7 +17,9 @@ from match_stats_display import (
 )
 from match_awards import GUNS
 from match_view import MatchCard, headline, match_card
+from coach import High
 from config import RECAP_ROUNDS
+import coach_view
 import replay_posts
 
 
@@ -96,6 +98,7 @@ class MatchTracker:
     # that the card tells already: in its columns, in its line about the match
     # or in the award of the same player.
     CARD_HIGHLIGHTS = 3
+    HIGHS_SECONDS = 5  # the most a recap waits for what stood out in it
     CARD_HIGHLIGHT_SCORE = 50
     ON_CARD = frozenset({
         'top_fragger', 'feeder', 'survivor', 'assists', 'kda', 'kd', 'acs', 'headshots',
@@ -561,18 +564,19 @@ class MatchTracker:
         except Exception as e:
             log_error("posting a recap's rounds", e)
 
-    async def _build_recap(self, match: dict, discord_members: List[Dict], game_number: int = 1,
-                           highs: Optional[Dict[str, Any]] = None) -> Recap:
+    async def _build_recap(self, match: dict, discord_members: List[Dict],
+                           game_number: int = 1) -> Recap:
         """The recap of a match: its card with a few words under it, or all of
-        it in words when the card can't be made.
-
-        ``highs`` are the coach's lines about the squad, by PUUID."""
+        it in words when the card can't be made."""
         match_id = match.get('metadata', {}).get('matchid')
         squad = discord_members + self._unlinked_teammates(match, discord_members)
         names = {self._puuid_of(dm): dm['member'].display_name for dm in discord_members}
+
+        async def drawn() -> Optional[MatchCard]:
+            return await match_card(match, names, await self._highs(match_id, names))
         # Both can wait for the network, so neither waits for the other.
         card, (rank_ups, pending) = await asyncio.gather(
-            match_card(match, names, highs), self._check_rank_ups(squad, match_id))
+            drawn(), self._check_rank_ups(squad, match_id))
         if card:
             try:
                 return Recap(self._card_embed(match, squad, card, game_number, rank_ups), match_id,
@@ -583,6 +587,16 @@ class MatchTracker:
         embed = await self._create_match_embed(match, discord_members, game_number,
                                                rank_ups=rank_ups)
         return Recap(embed, match_id, rank_ups, pending)
+
+    async def _highs(self, match_id: Optional[str], puuids: Iterable[str]) -> Dict[str, High]:
+        """What each player did far better than they usually do, by PUUID. The
+        recap goes out without it when that takes long or goes wrong."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(
+                coach_view.highs, match_id, [p for p in puuids if p]), self.HIGHS_SECONDS)
+        except Exception as e:
+            log_error("looking for highs to put on a recap", e)
+            return {}
 
     @staticmethod
     def _puuid_of(dm: Dict) -> Optional[str]:

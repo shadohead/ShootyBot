@@ -147,6 +147,20 @@ class TestSavedState:
         finally:
             conn.close()
 
+    def test_nobodys_goals_are_published(self, db, tmp_path):
+        with db._get_connection() as conn:
+            conn.execute("INSERT INTO player_goals (discord_id, stat, started_at, baseline_value,"
+                         " baseline_spread, baseline_bottom, baseline_games, block_games, status)"
+                         " VALUES (1, 'hs', '2026-01-01', 20, 30, 1000, 100, 20, 'slipped')")
+        conn.close()
+        state = tmp_path / 'state.db.gz'
+        site_export.save_state(state)
+        os.unlink(site_export._db_path())
+        site_export.load_state(state)
+        with sqlite3.connect(site_export._db_path()) as conn:
+            assert conn.execute('SELECT COUNT(*) FROM player_goals').fetchone()[0] == 0
+        conn.close()
+
     def test_saving_leaves_the_live_database_untouched(self, db, tmp_path):
         db.store_match('m1', {'metadata': {'matchid': 'm1'}})
         site_export.save_state(tmp_path / 'state.db.gz')

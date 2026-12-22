@@ -1,6 +1,8 @@
 # Coaching: post-game reviews, goals and VOD pointers
 
-Status: proposal, nothing built yet.
+Status: built, except for the parts under "Not built yet".
+This is the measured design behind it.
+"What was built differently" lists where the code departs from it and why, and `CLAUDE.md` ("Coaching") has the rules to keep when changing it.
 
 ## What it does
 
@@ -8,6 +10,41 @@ After each game, a player can open a private review that says how the game compa
 They can turn any suggested stat into a goal, and the bot tracks it after every game and says when they have really improved.
 
 Every number below marked "measured" comes from the six roster players on the stats site: 2,507 analysed competitive games, read on 2026-12-21.
+
+## What was built differently
+
+- **Luck rates, measured again on the finished code.**
+  On resampled real games with the goal on the weakest recent stat (2,100 goals), "Improved" came up 7% of the time at 20 games and 7% at 40.
+  A player who extends after a miss gets two tries, and 11% reach "Improved" at one of them.
+  "Slipped" came up about 5% of the time, and at least "Looking better" 18%.
+  Players are told that luck "rarely" gets that far, which stays true.
+- **A high for the channel needs 2.25 spreads, not 1.28, and has to be one both with and without allowing for the scoreline.**
+  Otherwise the recap would say "K/D 0.9" is a high because the game was a crushing loss.
+  Measured on 200 player-games: 23 highs, about one game in ten.
+- **Only games of 13 rounds or more count**, so remakes and early forfeits don't.
+  28 of about 2,900 competitive games were shorter.
+- **A goal needs 40 games behind its baseline.**
+  With fewer, the spread that sets the bars is a guess itself.
+  Headshot %, ADR and assists per round need no round analysis, so almost everyone can start at once.
+- **Verdicts compare the numbers as they are shown.**
+  Nobody reads "11.2%, goal 11.2%" next to a no.
+- **A game waiting for its round analysis holds its place in the block for seven days.**
+  After that the next game takes it.
+- **Rounds to rewatch are read from the saved replay, not from a table of moments.**
+  The replays already hold every kill, time and place, so better rules apply to old matches as well.
+- **The card says nothing when no condition stands out**, to keep the text short.
+  Stack size, weekday, agent, role and map are checked.
+  Game of the session, time of day and days since the last game are not, because they don't beat luck.
+- **When an improvement mostly comes from playing another role, the verdict says so.**
+- **The review shows the last eight Form scores, not five**, with the results under them.
+
+## Not built yet
+
+- The line per player in the `/stend` recap for a standout across the night.
+- What was different about a single outlier game.
+- Thrown rounds, comebacks and upsets as rounds to rewatch.
+  The replay cards name them.
+- Trade stats, the death map, and a goals page on the site.
 
 ## Principles
 
@@ -101,7 +138,7 @@ Below that, the review shows each stat against their usual and says how many gam
 
 **In the channel**, the recap gains at most one line, and only for real highs:
 
-> 📈 Seleção hit 38% headshots, up from a usual 24%
+> 📈 Nova hit 38% headshots, up from a usual 24%
 
 It also gains a **My review** button beside Advanced Stats.
 Pressing it opens a private card for whoever pressed it, so one button serves the whole stack.
@@ -170,7 +207,7 @@ Twenty games is about two to three weeks at the roster's current pace.
 
 ### A real example
 
-If spooky meme slam had set a first-death goal 20 competitive games ago:
+If one of the roster had set a first-death goal 20 competitive games ago:
 
 - Baseline 14.5% of rounds, "Improved" at 11.2% or lower.
 - Result 10.2%: 42 first deaths, where the old rate would have given about 60.
@@ -250,7 +287,7 @@ It also gave three upset wins (rounds 4, 17 and 22).
 - **Rounds with 3+ kills**, so players study what worked as well.
 - **Clutches**, won and lost.
 
-Real output for Seleção in that match:
+Real output for one player in that match:
 
 - Round 20, 0:11: died first, not traded, nearest teammate 18 m away. Lost.
 - Round 24, 0:48: 3 kills in 31 seconds, but the round was lost from 4v2.
@@ -410,8 +447,8 @@ The rule:
 - Otherwise say "Nothing stands out yet".
 
 Measured for headshot %, two of six players have a finding.
-Foil hits 23% on Killjoy and 28% on everything else (36 and 164 games).
-spooky meme slam hits 15% on duelists and 18% otherwise.
+One hits 23% on Killjoy and 28% on everything else (36 and 164 games).
+Another hits 15% on duelists and 18% otherwise.
 The other four would see "Nothing stands out yet", which is the honest answer.
 
 **Single outlier games** usually have no findable cause.
@@ -419,6 +456,9 @@ Weapon choice, the obvious suspect for headshot %, explains only 3% to 12% of it
 So for an outlier the card lists what was different (agent, weapons, stack, warm-up) as things to check in the replay, and claims nothing.
 
 ## How it fits the code
+
+This was the plan.
+`CLAUDE.md` describes what was built.
 
 | Piece | Where |
 |---|---|
@@ -485,12 +525,12 @@ The luck rates above should become tests: shuffle a fixture of real games and fa
 
 - Six players at Gold and Platinum, all from one friend group.
 - The history reaches back to 2022, so some "real movement" is years of change rather than weeks.
-- The closeness adjustment is designed from measured correlations but has not been tested as a formula.
+- The closeness adjustment holds up on 2,216 real player-games: K/D and damage delta stray from what it expects by 1.08 and 1.04 of the spread it states, where 1 is exact.
+  Survival strays by 1.16, measured on far fewer games.
 - Round replays have been run on eight real matches on eight maps, 173 rounds in all, but not yet on the Pi or in a real Discord channel.
 - `vrfkit` has not been run. What it can do is taken from its own README.
 
-## Open decision
+## Decided
 
-Is Form private, or shown beside each name in the channel recap?
-This design keeps it private.
-Showing it would add banter, but in the 21 December Sunset loss it would have posted a 5 next to someone's name.
+Form is private.
+Showing it beside each name in the recap would add banter, but in the 21 December Sunset loss it would have posted a 5 next to someone's name.
