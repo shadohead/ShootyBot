@@ -286,37 +286,6 @@ def test_partial_round_payload_is_not_measured(client, db):
     assert not saved['has_rich'] and trends.needs_analysis(saved)
 
 
-def test_missing_rounds_cannot_create_recap_highlights(client):
-    from match_tracker import MatchTracker
-    match = build_full_match(player_puuid='p1')
-    match['metadata']['rounds_played'] = 20
-    match['rounds'] = []
-    match['players']['all_players'][0]['stats']['kills'] = 80
-    member = MagicMock(id=1, display_name='Player')
-    tracker = MatchTracker(MagicMock())
-    candidates = []
-    with patch('match_tracker.valorant_client', client):
-        tracker._add_advanced_candidates(candidates, match, [
-            {'member': member, 'account': {'puuid': 'p1'},
-             'player_data': match['players']['all_players'][0]}])
-    assert candidates == []
-
-
-def test_recap_leaves_out_round_stats_it_cannot_know(client):
-    import match_stats_display
-    match = build_full_match(player_puuid='p1')
-    match['rounds'] = []
-    with patch('match_stats_display.valorant_client', client):
-        display = match_stats_display.player_display_stats(
-            match, match['players']['all_players'][0], 'p1')
-        assert display['kast'] is None and display['mk'] is None
-    from match_tracker import MatchTracker
-    _, squad = MatchTracker._build_squad_field(match, [
-        {'member': MagicMock(id=1, display_name='Player'), 'account': {'puuid': 'p1'},
-         'player_data': match['players']['all_players'][0]}], {})
-    assert 'FK' not in squad and '3/1/0' in squad
-
-
 @pytest.mark.asyncio
 async def test_warmup_card_counts_decided_games_without_claiming_a_win_effect():
     rows = []

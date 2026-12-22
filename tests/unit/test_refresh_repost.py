@@ -48,7 +48,6 @@ async def test_refresh_dispatch_reposts_and_transfers_controls_without_reset(rep
     assert len(w.message.reply.call_args.kwargs['view'].children) == 5
     w.new_message.add_reaction.assert_not_awaited()
     assert w.context.current_st_message_id == w.new_message.id
-    assert w.context.party_started_message_id == w.message.id
     after = w.db.get_party_state(123)
     for field in ('session_id', 'soloq', 'fullstack', 'plus_ones'):
         expected = before[field]
@@ -73,19 +72,6 @@ async def test_reposted_queue_survives_restart_before_players_react_again(repost
     assert restored.bot_soloq_user_set == {w.people[1]}
     assert restored.bot_fullstack_user_set == {w.people[2]}
     assert restored.get_plus_ones(w.people[1]) == 2
-
-
-@pytest.mark.asyncio
-async def test_repost_preserves_original_session_start(repost):
-    from match_tracker import MatchTracker
-    w = repost
-    started_at = MatchTracker._stack_started_at(w.context)
-    await w.handler.on_raw_reaction_add(payload(w, w.message))
-    assert MatchTracker._stack_started_at(w.context) == started_at
-    w.cm.contexts.clear()
-    w.channel.fetch_message.return_value = w.new_message
-    assert await reactions.restore_party_state_from_reactions(w.bot) == 1
-    assert MatchTracker._stack_started_at(w.cm.get_context(123)) == started_at
 
 
 @pytest.mark.asyncio

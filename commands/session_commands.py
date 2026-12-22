@@ -111,7 +111,6 @@ class SessionCommands(BaseCommandCog):
         shooty_context.add_soloq_user(ctx.author)
         shooty_context.last_active = draft.last_active
         shooty_context.current_st_message_id = message.id
-        shooty_context.party_started_message_id = message.id
         shooty_context.scheduled_for = scheduled_for
         context_manager.save_context(channel_id)
         data_manager.save_session(session.session_id)

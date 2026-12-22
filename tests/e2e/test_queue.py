@@ -16,9 +16,10 @@ import bot as bot_module
 import context_manager as cm_module
 import data_manager as dm_module
 import handlers.reaction_handler as reaction_handler
+import match_recap
+import recap_posts
 import setup_view
 from database import DatabaseManager
-from match_tracker import MatchTracker
 from valorant_client import valorant_client
 from tests.replays import FakeAssets, FakeWorker, raw_match, tiny_video
 from tests.e2e.fake_discord import CHANNEL, FITNESS, ROLE, VOICE, FakeDiscord, text_of, walk
@@ -704,17 +705,20 @@ async def test_a_replay_that_cannot_open_is_only_said_to_who_asked(server, playe
 def finish(monkeypatch):
     """Post the recap of the ``played`` match, as the tracker does when it ends."""
     async def run(client, match_id='match-1'):
-        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
-        monkeypatch.setattr('match_tracker.database_manager', client.db)
+        recap_goes_to(monkeypatch, client, match_id)
         guild = client.get_channel(CHANNEL).guild
-        tracker = MatchTracker(client)
-        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
-        tracker._create_match_embed = AsyncMock(return_value=discord.Embed(title='Victory'))
-        await tracker._send_match_results(
-            guild, {'metadata': {'matchid': match_id}},
-            [{'member': guild.get_member(uid)} for uid in (MING, ALEX)])
-        return tracker
+        posts = recap_posts.RecapPosts(client)
+        await posts.post(guild, {}, [{'member': guild.get_member(uid)} for uid in (MING, ALEX)])
+        return posts
     return run
+
+
+def recap_goes_to(monkeypatch, client, match_id):
+    """Post from this bot's queues and settings, with a recap that is made already."""
+    monkeypatch.setattr(recap_posts, 'context_manager', client.contexts)
+    monkeypatch.setattr(recap_posts, 'database_manager', client.db)
+    monkeypatch.setattr(match_recap, 'build', AsyncMock(return_value=match_recap.Recap(
+        discord.Embed(title='Victory'), match_id, 'We won', [], {}, [])))
 
 
 async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, slow_video, finish):
@@ -777,17 +781,13 @@ async def test_an_old_fitness_queue_gets_no_match_recaps(server, launch, monkeyp
     not collect every match its players finish from then on."""
     server.channel_name = name
     async with launch() as client:
-        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
-        monkeypatch.setattr('match_tracker.database_manager', client.db)
+        recap_goes_to(monkeypatch, client, None)
         guild = client.get_channel(CHANNEL).guild
         players = [guild.get_member(MING), guild.get_member(ALEX)]
         old = client.contexts.get_context(FITNESS)
         old.bot_soloq_user_set = set(players)
         old.last_active = {p.id: int(time.time()) - 3 * 86400 for p in players}
 
-        tracker = MatchTracker(client)
-        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
-        tracker._create_match_embed = AsyncMock(return_value=discord.Embed(title='Victory'))
-        await tracker._send_match_results(guild, {}, [{'member': p} for p in players])
+        await recap_posts.RecapPosts(client).post(guild, {}, [{'member': p} for p in players])
         posts = [path for method, path in server.requests if method == 'POST' and path.endswith('/messages')]
         assert [f'/channels/{where}/messages' in path for path in posts] == [True] * (where is not None)

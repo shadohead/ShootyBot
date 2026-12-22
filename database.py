@@ -32,7 +32,7 @@ class DatabaseManager:
     Provides ACID compliance and better concurrency than JSON files.
     """
     
-    _MAX_TREND_PLAYERS = 16
+    _MAX_TREND_PLAYERS = 16     # or as many as are linked, when that is more
 
     def __init__(self, db_path: str = None):
         if db_path is None:
@@ -1390,8 +1390,12 @@ class DatabaseManager:
                     self._trend_cache.move_to_end(puuid)
                     histories.append(history)
                     generations.append(generation)
-                while len(self._trend_cache) > self._MAX_TREND_PLAYERS:
-                    self._trend_cache.popitem(last=False)
+                if missing and len(self._trend_cache) > self._MAX_TREND_PLAYERS:
+                    # With fewer than there are linked accounts, reading them in
+                    # turn would push each one out before it is needed again.
+                    room = max(self._MAX_TREND_PLAYERS, len(self.get_linked_puuids()))
+                    while len(self._trend_cache) > room:
+                        self._trend_cache.popitem(last=False)
                 if len(histories) == 1 and not since:
                     rows, dated = histories[0]
                     return TrendRows(rows, tuple(generations), dated)
@@ -1404,7 +1408,13 @@ class DatabaseManager:
                 logging.error(f"Error getting trend rows: {e}")
                 return []
 
-    def _read_trend_rows(self, puuids):
+    def is_analysed(self, puuid: str, match_id: str) -> bool:
+        """Whether a player's match has all of its round analysis, or needs none."""
+        with self._lock:
+            rows = self._read_trend_rows([puuid], match_id)[puuid]
+        return not any(map(needs_analysis, rows))
+
+    def _read_trend_rows(self, puuids, match_id=None):
         conn = self._get_connection()
         try:
             placeholders = ', '.join('?' for _ in puuids)
@@ -1434,9 +1444,9 @@ class DatabaseManager:
                     FROM player_match_light l
                     LEFT JOIN player_match_stats s
                            ON s.puuid = l.puuid AND s.match_id = l.match_id
-                    WHERE l.puuid IN ({placeholders})
+                    WHERE l.puuid IN ({placeholders}) {'AND l.match_id = ?' if match_id else ''}
                     ORDER BY l.started_at ASC
-                """, puuids)
+                """, [*puuids, match_id] if match_id else puuids)
             columns = [column[0] for column in cursor.description]
             for row in cursor:
                 result = dict(zip(columns, row))
