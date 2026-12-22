@@ -501,22 +501,20 @@ async def test_a_replay_steps_plays_and_changes_round(server, played):
         card = state['followups'][0]
         # It opens on the most telling moment of the most telling round, and
         # names everyone: linked players as here, the rest as in the game.
+        # The picture says the rest, so no kill is spelled out under it.
         assert 'Testmap, won 2-1' in text_of(card)
         assert 'Round 2, attack: Lost from 5v3' in text_of(card)
-        assert '▸ `0:06` `5v3` Alex\\_ (Omen) killed enemy riot-blue1 (Omen)' in text_of(card)
-        assert 'Ming (Jett)' in text_of(card) and 'Traded Ming in 1.0s' in text_of(card)
-        assert 'Not traded' in text_of(card)
+        assert '0:06: Alex_ (Omen) killed enemy riot-blue1 (Omen)' in media(card)
+        assert 'killed' not in text_of(card)
         await server.click(MING, card, 'go-ns')
-        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment")
+        await server.until(lambda: '0:20: ' in media(card), "the next moment")
         await server.click(MING, card, 'go-ps')
-        await server.until(lambda: '▸ `0:06`' in text_of(card), "one moment back")
+        await server.until(lambda: '0:06: ' in media(card), "one moment back")
         await server.click(MING, card, 'go-pl', timeout=20)
         await server.until(lambda: 'round-2.mp4' in media(card), "the video")
-        # Beside the video the times are the video's: 0:06 of the round is 0:04 of it.
-        assert 'scrub to 0:04' in text_of(card) and '▸' not in text_of(card)
-        assert '`0:04` `5v3`' in text_of(card) and '`0:06`' not in text_of(card)
+        assert 'killed' not in text_of(card) and 'scrub' not in text_of(card)
         await server.click(MING, card, 'go-pl')
-        await server.until(lambda: '▸' in text_of(card), "back to stepping")
+        await server.until(lambda: '0:06: ' in media(card), "back to stepping")
         await server.click(MING, card, 'rep:round', ['1'])
         await server.until(lambda: 'Round 1' in text_of(card), "round 1")
         await server.click(MING, card, 'rep:round', ['3'])
@@ -532,7 +530,7 @@ async def test_a_replay_is_one_card_that_anyone_can_steer(server, played):
         card, posts = state['followups'][0], len(server.messages)
         assert not card['flags'] & 64
         theirs = await server.click(ALEX, card, 'go-ns')
-        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment, for everyone")
+        await server.until(lambda: '0:20: ' in media(card), "the next moment, for everyone")
         await server.click(SAM, card, 'rep:round', ['1'])
         await server.until(lambda: 'Round 1' in text_of(card), "round 1, for everyone")
         assert not theirs['followups'] and len(server.messages) == posts
@@ -561,10 +559,10 @@ async def test_moving_on_while_a_video_is_made_wins_over_it(server, played, slow
         await server.click(MING, card, 'go-pl')
         await server.until(lambda: 'Making the video' in text_of(card), "a progress note")
         await server.click(MING, card, 'go-ns')
-        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment")
+        await server.until(lambda: '0:20: ' in media(card), "the next moment")
         slow_video.set()
         await asyncio.sleep(.3)
-        assert '▸ `0:20`' in text_of(card) and '.png' in media(card)
+        assert '0:20: ' in media(card) and '.png' in media(card)
         # It was still made, so asking again is immediate.
         await server.click(MING, card, 'go-pl')
         await server.until(lambda: '.mp4' in media(card), "the finished video")
@@ -579,9 +577,9 @@ async def test_a_progress_note_never_covers_what_someone_else_opened(server, pla
         card = state['followups'][0]
         await server.click(MING, card, 'go-pl')
         await server.click(ALEX, card, 'go-ns')
-        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment")
+        await server.until(lambda: '0:20: ' in media(card), "the next moment")
         await asyncio.sleep(.8)
-        assert '▸ `0:20`' in text_of(card) and 'Making the video' not in text_of(card)
+        assert '0:20: ' in media(card) and 'Making the video' not in text_of(card)
 
 
 async def test_a_video_that_fails_leaves_the_still(server, played, monkeypatch):
@@ -594,7 +592,7 @@ async def test_a_video_that_fails_leaves_the_still(server, played, monkeypatch):
         card = state['followups'][0]
         await server.click(MING, card, 'go-pl')
         await server.until(lambda: "video couldn't be made" in text_of(card), "a reason")
-        assert '.png' in media(card) and '▸' in text_of(card)
+        assert '.png' in media(card)
 
 
 async def test_without_ffmpeg_the_video_button_is_off(server, played, monkeypatch):
