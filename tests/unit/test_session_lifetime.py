@@ -21,7 +21,6 @@ async def test_idle_polling_preserves_session_and_queue(world, monkeypatch, has_
     w = world
     if has_users:
         w.context.add_soloq_user(w.people[1])
-        w.context.bot_ready_user_set.add(w.people[1])
         w.context.set_plus_ones(w.people[1], 2)
     assert w.cm.save_context(123)
     before = w.context.party_snapshot()
@@ -64,7 +63,6 @@ async def test_old_open_session_survives_restart(world, monkeypatch, recent_mess
     w = world
     w.context.add_soloq_user(w.people[1])
     w.context.bot_fullstack_user_set.add(w.people[2])
-    w.context.bot_ready_user_set.add(w.people[2])
     w.context.set_plus_ones(w.people[1], 2)
     assert w.cm.save_context(123)
     saved_session = w.db.get_session('live')
@@ -86,6 +84,5 @@ async def test_old_open_session_survives_restart(world, monkeypatch, recent_mess
         assert restored.current_st_message_id == w.message.id
         assert restored.bot_soloq_user_set == {w.people[1]}
         assert restored.bot_fullstack_user_set == {w.people[2]}
-        assert restored.bot_ready_user_set == {w.people[2]}
         assert restored.get_plus_ones(w.people[1]) == 2
         assert db.get_session('live') == saved_session

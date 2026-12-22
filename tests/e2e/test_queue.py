@@ -1,0 +1,436 @@
+"""The bot, end to end: real discord.py client, real cogs, real SQLite, fake Discord."""
+
+import asyncio
+import contextlib
+import re
+import sys
+import time
+from unittest.mock import AsyncMock, patch
+
+import discord
+import pytest
+from discord.ext import tasks
+
+import bot as bot_module
+import context_manager as cm_module
+import data_manager as dm_module
+import handlers.reaction_handler as reaction_handler
+import setup_view
+from database import DatabaseManager
+from valorant_client import valorant_client
+from tests.e2e.fake_discord import CHANNEL, ROLE, VOICE, FakeDiscord, text_of, walk
+
+MING, ALEX, SAM, JO, KIT, LEE = 1, 2, 3, 4, 5, 6
+PEOPLE = {MING: 'Ming', ALEX: 'Alex_', SAM: 'Sam', JO: 'Jo', KIT: 'Kit', LEE: 'Lee'}
+
+
+@pytest.fixture
+async def server():
+    fake = await FakeDiscord(PEOPLE).start()
+    yield fake
+    await fake.stop()
+    assert fake.rejections == []
+
+
+def stop_loops(client):
+    """A real exit takes the background loops with it; here the process lives on."""
+    for owner in (client, *client.cogs.values()):
+        for name in dir(type(owner)):
+            if isinstance(getattr(type(owner), name, None), tasks.Loop):
+                getattr(owner, name).cancel()
+
+
+@pytest.fixture
+def launch(server, tmp_path, monkeypatch):
+    """Start the bot against the fake. Leaving the block is a process exit;
+    launching again with the same database is a restart."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(discord.http.Route, 'BASE', f'http://127.0.0.1:{server.port}/api/v10')
+    monkeypatch.setattr(discord.webhook.async_.Route, 'BASE', f'http://127.0.0.1:{server.port}/api/v10')
+    monkeypatch.setattr(discord.gateway.DiscordWebSocket, 'DEFAULT_GATEWAY',
+                        discord.gateway.yarl.URL(f'ws://127.0.0.1:{server.port}/gateway/'))
+    monkeypatch.setattr(bot_module.ShootyBot, 'start_match_tracker', AsyncMock())
+    monkeypatch.setattr(bot_module.chart_runtime, 'render', AsyncMock())
+    monkeypatch.setattr('commands.trend_commands.TRENDS_SYNC_INTERVAL_HOURS', 0)
+
+    @contextlib.asynccontextmanager
+    async def run():
+        db = DatabaseManager(str(tmp_path / 'e2e.db'))
+        for module in (cm_module, dm_module, reaction_handler):
+            monkeypatch.setattr(module, 'database_manager', db)
+        contexts, data = cm_module.ContextManager(), dm_module.DataManager()
+        for module in (cm_module, bot_module, reaction_handler, setup_view):
+            monkeypatch.setattr(module, 'context_manager', contexts)
+        # Extensions are executed afresh when the bot loads them, so they pick
+        # these up from the modules that own them.
+        for module in (dm_module, reaction_handler):
+            monkeypatch.setattr(module, 'data_manager', data)
+        settings = db.get_channel_settings(CHANNEL)
+        if not settings:
+            db.save_channel_settings(CHANNEL, role_code=f'<@&{ROLE}>')
+        client = bot_module.ShootyBot()
+        client._connection.guild_ready_timeout = 0.05  # no more guilds are coming
+        async with client:
+            task = asyncio.create_task(client.start('token'))
+            try:
+                for _ in range(200):
+                    if client._party_state_ready is not None and client._party_state_ready.is_set():
+                        break
+                    if task.done():
+                        task.result()
+                    await asyncio.sleep(0.02)
+                else:
+                    raise AssertionError("the bot never became ready")
+                client.contexts, client.db = contexts, db
+                yield client
+            finally:
+                await client.close()
+                stop_loops(client)
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+    ours = {name: module for name, module in sys.modules.items() if name.startswith(('commands', 'handlers'))}
+    yield run
+    # Loading and unloading extensions swaps these modules out; other tests
+    # hold on to the originals.
+    for name in [n for n in sys.modules if n.startswith(('commands', 'handlers'))]:
+        del sys.modules[name]
+    sys.modules.update(ours)
+    for name, module in ours.items():
+        package, _, child = name.rpartition('.')
+        if package:
+            setattr(sys.modules[package], child, module)
+
+
+def lines(message):
+    """The queue's text without the invisible mark, role and blank line."""
+    return text_of(message).replace('\u200e', '').split('\n')
+
+
+def last_active(panel, name):
+    """When the settings panel says ``name`` last touched the queue."""
+    return int(re.search(rf'^{name}\S* - <t:(\d+):R>$', text_of(panel), re.M).group(1))
+
+
+async def open_queue(server, uid=MING):
+    state = await server.slash(uid, 'st')
+    await server.until(lambda: state['followups'], "the queue was posted")
+    queue = state['followups'][0]
+    return queue
+
+
+async def settled(client):
+    """Let anything still holding the queue finish."""
+    context = client.contexts.get_context(CHANNEL)
+    async with reaction_handler.party_lock(context):
+        pass
+    await asyncio.sleep(0.05)
+
+
+async def open_panel(server, queue, uid=MING):
+    panel = (await server.click(uid, queue, 'queue:settings'))['original']
+    assert panel['flags'] & 64
+    return panel
+
+
+async def test_the_queue_is_a_plain_message(server, launch):
+    async with launch():
+        before = len(server.requests)
+        queue = await open_queue(server)
+        # Deferral and one finished post. No edits, no reactions.
+        assert server.count(before) == {'POST': 2}
+        assert not queue['flags'] and not queue['embeds'] and server.pings[-1] == {ROLE}
+        role, blank, count, name = lines(queue)
+        assert (role, blank, count) == (f'<@&{ROLE}>', '', '**1/5**')
+        assert name == 'ming'
+        buttons = [c for c in walk(queue['components']) if c['type'] == 2]
+        assert [b['emoji']['name'] for b in buttons] == ['👍', '5️⃣', '🔄', '📣', '⚙️']
+        assert len(queue['components']) == 1 and not any(b.get('label') for b in buttons)
+
+
+async def test_buttons_run_the_queue(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await settled(client)
+        before = len(server.requests)
+        await server.click(ALEX, queue, 'queue:join')
+        assert lines(queue)[-2:] == ['**2/5**', 'alex\\_, ming']
+        await settled(client)
+        assert server.count(before) == {'POST': 1}               # the press itself is the edit
+        await server.click(SAM, queue, 'queue:fullstack')
+        assert lines(queue)[-2:] == ['**2**(3)**/5**', 'alex\\_, ming, *sam*']
+        await server.join_voice(ALEX)
+        await server.until(lambda: '**alex\\_**, ming' in text_of(queue), "bold in voice")
+        await server.click(JO, queue, 'queue:mention')
+        assert server.pings[-1] == {MING, ALEX, SAM}
+        await server.click(ALEX, queue, 'queue:join')            # again leaves
+        assert 'alex' not in text_of(queue)
+        await settled(client)
+        assert client.db.get_party_state(CHANNEL)['soloq'] == [MING]
+        session = client.contexts.get_context(CHANNEL).current_session_id
+        assert set(client.db.get_session(session)['participants']) >= {ALEX, SAM}
+
+
+async def test_reactions_still_work(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.react(ALEX, queue, '👍')
+        await server.until(lambda: '**2/5**' in lines(queue), "a reaction joins")
+        await server.react(SAM, queue, '5️⃣')
+        await server.until(lambda: '**2**(3)**/5**' in lines(queue), "full stack only")
+        await server.react(ALEX, queue, '👍', added=False)
+        await server.until(lambda: 'alex' not in text_of(queue), "removing it leaves")
+        await server.react(JO, queue, '📣')
+        await server.until(lambda: {MING, SAM} in server.pings, "📣 mentions the party")
+        await settled(client)
+        assert client.db.get_party_state(CHANNEL)['soloq'] == [MING]
+        session = client.contexts.get_context(CHANNEL).current_session_id
+        assert set(client.db.get_session(session)['participants']) >= {ALEX, SAM}
+
+
+async def test_last_active_follows_each_person(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.react(ALEX, queue, '👍')
+        await server.until(lambda: 'alex' in text_of(queue), "joined")
+        await settled(client)
+        long_ago = int(time.time()) - 7200
+        client.contexts.get_context(CHANNEL).last_active = {MING: long_ago, ALEX: long_ago}
+        await server.click(ALEX, queue, 'queue:fullstack')
+        assert lines(queue)[-1] == '*alex\\_*, ming'             # one line, no times
+        panel = await open_panel(server, queue, SAM)             # looking changes nothing
+        assert last_active(panel, 'Ming') == long_ago            # untouched, so stale
+        assert last_active(panel, 'Alex') > time.time() - 10
+        await server.click(MING, queue, 'queue:mention')
+        assert server.pings[-1] == {MING, ALEX}
+        await settled(client)
+        assert last_active(await open_panel(server, queue), 'Ming') > time.time() - 10
+
+
+async def test_repost_moves_the_queue_and_its_buttons(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.click(MING, queue, 'queue:repost')
+        await server.until(lambda: len(server.visible()) == 2, "posted again")
+        await settled(client)
+        again = server.visible()[-1]
+        assert server.pings[-1] == set() and not queue['components']
+        await server.click(ALEX, again, 'queue:join')
+        assert '**2/5**' in lines(again) and '**1/5**' in lines(queue)
+
+
+async def test_status_is_plain_text(server, launch):
+    async with launch():
+        await open_queue(server)
+        status = (await server.slash(SAM, 'sts'))['original']
+        assert '**1/5**' in lines(status) and not status['components'] and server.pings[-1] == set()
+
+
+async def test_settings_panel_changes_the_queue(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.react(ALEX, queue, '👍')
+        await server.until(lambda: 'alex' in text_of(queue), "joined")
+        panel = await open_panel(server, queue)
+        await server.click(MING, panel, 's:guests', ['2'])
+        await server.until(lambda: 'ming+2' in text_of(queue), "guests")
+        await server.click(MING, panel, 's:size', ['10'])
+        await server.until(lambda: '**4/10**' in lines(queue), "size")
+        await server.click(MING, panel, 's:kick', [str(ALEX)])
+        await server.until(lambda: 'alex' not in text_of(queue), "kick")
+        await server.click(MING, panel, 'b:clear')
+        await server.until(lambda: 'sadge/10' in text_of(queue), "clear")
+        await server.click(MING, panel, 'b:restore')
+        await server.until(lambda: 'ming+2' in text_of(queue), "undo")
+        assert last_active(panel, 'Ming') > time.time() - 10
+        assert any(c.get('custom_id') == 'shooty:queue:settings' for c in walk(queue['components']))
+        await settled(client)
+
+
+async def test_a_busy_queue_still_answers_in_time(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await settled(client)
+        server.edit_delay = 1.2
+        await server.react(ALEX, queue, '👍')
+        await asyncio.sleep(0.2)
+        started = time.monotonic()
+        state = await server.click(MING, queue, 'queue:settings')
+        assert time.monotonic() - started < 0.8 and state['responses'][0][0] == 5
+        server.edit_delay = 0
+        await server.until(lambda: state['followups'] or not server.edit_delay, "panel")
+        await settled(client)
+
+
+async def test_a_set_time_shows_and_survives_a_restart(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        panel = await open_panel(server, queue)
+        kind, modal = (await server.click(MING, panel, 'b:schedule'))['responses'][0]
+        assert kind == 9
+        await server.submit(MING, modal, ['30', ''], message=panel)
+        await server.until(lambda: 'Shooty at <t:' in text_of(queue), "the queue shows the time")
+        await settled(client)
+        assert 1700 < client.db.get_party_state(CHANNEL)['scheduled_for'] - time.time() <= 1800
+        # Make it come due while the bot is down.
+        client.get_cog('ScheduledSessions').announce_scheduled.cancel()
+        client.contexts.get_context(CHANNEL).scheduled_for = int(time.time()) - 5
+    before = len(server.visible())
+    async with launch() as client:
+        await server.until(lambda: len(server.visible()) > before, "announced after the restart", 8)
+        assert 'Shooty time now! - <t:' in text_of(server.visible()[-1]) and server.pings[-1] == {MING}
+        await server.until(lambda: 'Shooty at' not in text_of(queue), "the time is gone")
+        await settled(client)
+        assert client.db.get_party_state(CHANNEL)['scheduled_for'] is None
+
+
+async def test_shootytime_opens_a_timed_queue(server, launch):
+    async with launch() as client:
+        choices = await server.autocomplete(MING, 'shootytime', 'game_time', '')
+        assert len(choices) > 5
+        state = await server.slash(MING, 'shootytime', game_time=choices[2]['value'])
+        await server.until(lambda: state['followups'], "the timed queue")
+        assert 'Shooty at <t:' in text_of(state['followups'][0]) and server.pings[-1] == {ROLE}
+        await settled(client)
+        bad = await server.slash(MING, 'shootytime', game_time='whenever')
+        assert bad['responses'][0][1]['flags'] & 64
+
+
+@pytest.mark.parametrize('how', ['command', 'panel'])
+async def test_ending_leaves_nothing_to_press(server, launch, how):
+    async with launch() as client:
+        queue = await open_queue(server)
+        panel = await open_panel(server, queue)
+        await settled(client)
+        client.contexts.get_context(CHANNEL).scheduled_for = int(time.time()) + 3600
+        recap = AsyncMock(return_value=discord.Embed(title="Recap"))
+        with patch.object(client.get_cog('SessionCommands'), '_build_session_recap', recap):
+            if how == 'command':
+                await server.slash(MING, 'stend')
+            else:
+                await server.click(MING, panel, 'b:end')
+            await server.until(lambda: 'Recap' in text_of(server.visible()[-1]), "the recap")
+        assert 'sadge/5' in text_of(queue) and 'Shooty at' not in text_of(queue)
+        assert not queue['components']
+        assert not server.visible()[-1]['components']
+        await server.react(ALEX, queue, '👍')                    # an ended queue stays ended
+        await settled(client)
+        assert client.contexts.get_context(CHANNEL).get_unique_user_count() == 0
+        if how == 'command':
+            await server.click(MING, panel, 's:size', ['3'])
+            await server.until(lambda: 'over' in text_of(panel), "the open panel says so")
+
+
+async def test_failed_send_keeps_the_running_queue(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await settled(client)
+        session = client.contexts.get_context(CHANNEL).current_session_id
+        server.fail_next.append(('POST', 403))
+        with contextlib.suppress(asyncio.TimeoutError):
+            await server.slash(ALEX, 'st', timeout=0.5)
+        await settled(client)
+        assert client.contexts.get_context(CHANNEL).current_session_id == session
+        await server.react(SAM, queue, '👍')
+        await server.until(lambda: '**2/5**' in lines(queue), "still live")
+
+
+async def test_restart_catches_up_on_reactions(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.react(ALEX, queue, '👍')
+        await server.until(lambda: 'alex' in text_of(queue), "joined")
+        await settled(client)
+        times = dict(client.contexts.get_context(CHANNEL).last_active)
+    server.reactors[(queue['id'], '👍')].append(SAM)              # while the bot was down
+    async with launch() as client:
+        assert '**3/5**' in lines(queue)
+        now = client.contexts.get_context(CHANNEL).last_active
+        assert (now[MING], now[ALEX]) == (times[MING], times[ALEX])
+        await open_panel(server, queue)
+
+
+async def test_a_card_from_the_last_version_becomes_a_plain_message(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await settled(client)
+    # The post as version 3.0.0 left it.
+    queue.update(content='', flags=1 << 15, components=[
+        {'type': 17, 'components': [{'type': 10, 'content': '## 1/5'}]}])
+    async with launch() as client:
+        plain = server.visible()[-1]
+        assert plain['id'] != queue['id'] and '**1/5**' in lines(plain) and not plain['flags']
+        assert text_of(queue) == '-# Queue moved down' and server.pings[-1] == set()
+        await server.react(SAM, plain, '👍')
+        await server.until(lambda: '**2/5**' in lines(plain), "the new post is live")
+        await settled(client)
+
+
+async def test_setup_panel_uses_native_pickers(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await settled(client)
+        panel = (await server.slash(MING, 'shootysetup'))['original']
+        assert panel['flags'] & 64
+        voice = {'id': str(VOICE), 'type': 2, 'name': 'Shooty Room', 'permissions': '0', 'position': 1}
+        await server.click(MING, panel, 'setup:voice', [str(VOICE)], {'channels': {str(VOICE): voice}})
+        await server.until(lambda: client.contexts.get_context(CHANNEL).voice_channel_id == VOICE, "voice set")
+        await server.click(MING, panel, 'setup:size', ['3'])
+        await server.until(lambda: '**1/3**' in lines(queue), "size reaches the queue")
+        _, modal = (await server.click(MING, panel, 'setup:game'))['responses'][0]
+        await server.submit(MING, modal, ['valorant'], message=panel)
+        await server.until(lambda: 'VALORANT' in text_of(panel), "game name")
+        await server.click(MING, panel, 'setup:voice', [])
+        await server.until(lambda: client.contexts.get_context(CHANNEL).voice_channel_id is None, "voice cleared")
+        await settled(client)
+        settings = client.db.get_party_state(CHANNEL) and client.contexts.get_context(CHANNEL)
+        assert (settings.party_max_size, settings.game_name, settings.voice_channel_id) == (3, 'VALORANT', None)
+
+
+async def test_help_dropdown_and_typed_commands(server, launch):
+    async with launch() as client:
+        help_card = (await server.slash(MING, 'shootyhelp'))['original']
+        for topic in ('party', 'valorant', 'admin', 'all'):
+            await server.click(MING, help_card, 'shooty:help', [topic])
+        assert '/shootylink' in text_of(help_card)
+        await server.typed(MING, '$st')
+        await server.until(lambda: server.visible() and '1/5' in text_of(server.visible()[-1]), "$st works")
+        await settled(client)
+        queue = server.visible()[-1]
+        await server.typed(MING, '$stplus 2')
+        await server.until(lambda: 'ming+2' in text_of(queue), "$stplus works")
+        await server.typed(MING, '$shootykick Min')
+        await server.until(lambda: 'sadge/5' in text_of(queue), "$shootykick matches the shown name")
+
+
+async def test_member_menus_answer_privately(server, launch):
+    async with launch():
+        for name in ('Shooty stats', 'Valorant rank', 'Compare with me', 'Stat trends'):
+            state = await server.user_menu(MING, name, ALEX)
+            await server.until(lambda: state['followups'], name)
+            assert state['followups'][0]['flags'] & 64, name
+
+
+async def test_link_form(server, launch):
+    async with launch():
+        listing = (await server.slash(MING, 'shootylist'))['original']
+        _, modal = (await server.click(MING, listing, 'shooty:link'))['responses'][0]
+        linked = AsyncMock(return_value={'success': True, 'username': 'Player', 'tag': 'NA1', 'puuid': 'p'})
+        with patch.object(valorant_client, 'link_account', linked):
+            state = await server.submit(MING, modal, ['Player#NA1', False], message=listing)
+            await server.until(lambda: state['followups'], "the link result")
+        linked.assert_awaited_once_with(MING, 'Player', 'NA1')
+        assert state['followups'][0]['flags'] & 64
+
+
+async def test_leaderboard_switches_stat_in_place(server, launch):
+    async with launch() as client:
+        cog = client.get_cog('ValorantCommands')
+        entry = {'member': client.get_guild(100).get_member(MING), 'account': {},
+                 'stats': {'total_matches': 5, 'kda_ratio': 1.5, 'win_rate': 60.0, 'wins': 3, 'losses': 2}}
+        with patch.object(cog, '_gather_member_stats', AsyncMock(return_value=[entry])):
+            state = await server.slash(MING, 'shootyleaderboard')
+            await server.until(lambda: state['followups'], "the leaderboard")
+            board = state['followups'][0]
+            assert 'KDA' in text_of(board)
+            await server.click(MING, board, 'shooty:leaderboard', ['winrate'])
+            await server.until(lambda: 'Win Rate' in text_of(board), "switched")

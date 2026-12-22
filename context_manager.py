@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Dict, Set, Optional, List, Any
 from filelock import FileLock
 import discord
@@ -16,10 +17,12 @@ class ShootyContext:
         # User sets
         self.bot_soloq_user_set: Set[str] = set()
         self.bot_fullstack_user_set: Set[str] = set()
-        self.bot_ready_user_set: Set[str] = set()
 
         # Plus ones tracking (user_id -> number of guests)
         self.plus_ones: Dict[int, int] = {}
+
+        # When each user last did something with the queue (epoch seconds)
+        self.last_active: Dict[int, int] = {}
 
         # Message tracking
         self.current_st_message_id: Optional[int] = None
@@ -46,8 +49,8 @@ class ShootyContext:
         self._backup = {
             'soloq': set(self.bot_soloq_user_set),
             'fullstack': set(self.bot_fullstack_user_set),
-            'ready': set(self.bot_ready_user_set),
-            'plus_ones': dict(self.plus_ones)
+            'plus_ones': dict(self.plus_ones),
+            'last_active': dict(self.last_active)
         }
         logging.info(f"Backed up state for channel {self.channel_id}")
     
@@ -60,8 +63,8 @@ class ShootyContext:
         if self._backup:
             self.bot_soloq_user_set = set(self._backup['soloq'])
             self.bot_fullstack_user_set = set(self._backup['fullstack'])
-            self.bot_ready_user_set = set(self._backup['ready'])
             self.plus_ones = dict(self._backup.get('plus_ones', {}))
+            self.last_active = dict(self._backup.get('last_active', {}))
             logging.info(f"Restored state for channel {self.channel_id}")
             return True
         else:
@@ -72,11 +75,15 @@ class ShootyContext:
         """Whether there is a previous party to restore"""
         return bool(self._backup)
 
+    def touch(self, user) -> None:
+        """Note that a user just did something with the queue"""
+        self.last_active[user.id] = int(time.time())
+
     def reset_users(self) -> None:
         """Clear all user sets"""
+        self.last_active.clear()
         self.bot_soloq_user_set.clear()
         self.bot_fullstack_user_set.clear()
-        self.bot_ready_user_set.clear()
         self.plus_ones.clear()
     
     # Solo Q User Functions
@@ -121,10 +128,9 @@ class ShootyContext:
         self.bot_fullstack_user_set.discard(user)
     
     def remove_user(self, user) -> None:
-        """Take one user out of the party, with their guests and ready mark"""
+        """Take one user out of the party, with their guests"""
         self.bot_soloq_user_set.discard(user)
         self.bot_fullstack_user_set.discard(user)
-        self.bot_ready_user_set.discard(user)
         self.remove_plus_ones(user)
 
     # Party Size Functions
@@ -163,7 +169,7 @@ class ShootyContext:
     
     def remove_user_from_everything(self, user_names_list: List[str]) -> List[str]:
         """Remove users by name prefix. Matches the username or the display
-        name, since the party card shows display names."""
+        name, since the settings panel shows display names."""
         kicked_usernames_list = []
 
         for username in user_names_list:
@@ -177,28 +183,25 @@ class ShootyContext:
         return kicked_usernames_list
     
     # Formatting Functions
-    def bold_readied_user(self, user: str, display_hashtag: bool = False) -> str:
-        """Format username with bold if ready or in voice channel"""
-        is_ready = user in self.bot_ready_user_set
-        is_in_voice_channel = self.is_in_voice(user)
+    def format_user(self, user: str, display_hashtag: bool = False) -> str:
+        """Format username, in bold if they are in a voice channel"""
+        is_in_voice_channel = self._is_user_in_voice_channel(user)
 
         # Format name
-        name = str(user) if display_hashtag else user.name
+        name = discord.utils.escape_markdown(str(user) if display_hashtag else user.name)
 
         # Add plus ones suffix if applicable
         plus_ones_count = self.get_plus_ones(user)
         if plus_ones_count > 0:
             name = f"{name}+{plus_ones_count}"
 
-        # Apply formatting: bold if ready or in voice channel
+        # Apply formatting: bold if in voice channel
         if is_in_voice_channel:
-            return f"**{name}**"
-        elif is_ready:
             return f"**{name}**"
         else:
             return name
     
-    def is_in_voice(self, user) -> bool:
+    def _is_user_in_voice_channel(self, user) -> bool:
         """Check if user is connected to any voice channel in the server"""
         guild = getattr(self.channel, "guild", None) if self.channel else None
         if guild is None:
@@ -234,6 +237,14 @@ class ShootyContext:
         except Exception:
             return 0
     
+    def get_user_list_string(self) -> str:
+        """Get formatted string of all users"""
+        users = sorted(self.bot_soloq_user_set | self.bot_fullstack_user_set,
+                       key=lambda user: (user.name.lower(), user.id))
+        return ", ".join(
+            self.format_user(user) if user in self.bot_soloq_user_set
+            else f"*{self.format_user(user)}*" for user in users)
+    
     def get_user_list_string_with_hashtag(self) -> str:
         """Get formatted string of all users with hashtags"""
         result_string = ""
@@ -241,9 +252,9 @@ class ShootyContext:
         
         for index, user in enumerate(all_users_set):
             if user in self.bot_fullstack_user_set and user not in self.bot_soloq_user_set:
-                result_string += f"*{self.bold_readied_user(user, True)}*"
+                result_string += f"*{self.format_user(user, True)}*"
             else:
-                result_string += self.bold_readied_user(user, True)
+                result_string += self.format_user(user, True)
             
             if index < len(all_users_set) - 1:
                 result_string += ", "
@@ -259,9 +270,9 @@ class ShootyContext:
             'session_id': self.current_session_id,
             'soloq': sorted(user.id for user in self.bot_soloq_user_set),
             'fullstack': sorted(user.id for user in self.bot_fullstack_user_set),
-            'ready': sorted(user.id for user in self.bot_ready_user_set),
             'plus_ones': dict(self.plus_ones),
             'scheduled_for': self.scheduled_for,
+            'last_active': dict(self.last_active),
             'reaction_users': {emoji: sorted(ids) for emoji, ids in self.reaction_users.items()},
         }
 

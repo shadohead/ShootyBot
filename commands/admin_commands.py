@@ -147,12 +147,12 @@ class AdminCommands(BaseCommandCog):
     
     @commands.hybrid_command(
         name="shootysetvoice", 
-        description="Set the voice channel for the party card's Join button and the bot's status"
+        description="Set the voice channel whose players the bot's status counts"
     )
     @app_commands.autocomplete(voice_channel_input=voice_autocomplete)
     @commands.has_permissions(manage_channels=True)
     async def set_voice_channel(self, ctx: commands.Context, *, voice_channel_input: str = None) -> None:
-        """Set the voice channel the party card links to."""
+        """Set the voice channel the bot's status counts."""
         try:
             channel_id = ctx.channel.id
             shooty_context = context_manager.get_context(channel_id)
@@ -169,7 +169,7 @@ class AdminCommands(BaseCommandCog):
                 await self.send_success_embed(
                     ctx,
                     "Voice Channel Cleared",
-                    "The party card no longer has a Join voice button"
+                    "The bot's status no longer counts a voice channel"
                 )
                 
                 self.logger.info(f"Cleared voice channel setting (was {old_voice_channel_id}) in channel {channel_id}")
@@ -206,7 +206,7 @@ class AdminCommands(BaseCommandCog):
             await self.send_success_embed(
                 ctx,
                 "Voice Channel Set",
-                f"The party card now has a button to join **{voice_channel.name}** 🔊"
+                f"The bot's status now counts players in **{voice_channel.name}** 🔊"
             )
             
             self.logger.info(f"Changed voice channel from {old_voice_channel_id} to {voice_channel.id} in channel {channel_id}")
