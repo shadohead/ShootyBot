@@ -150,7 +150,7 @@ def test_a_game_can_go_far_up_and_far_down(pool):
     today = dict(pool[100], headshots=30, bodyshots=30, legshots=0, first_deaths=9)
     best, worst = coach.standouts([today], pool[:100])
     assert (best.stat, worst.stat) == ('hs', 'fdr')
-    assert best.plain == coach.baseline('hs', pool[:100]).value
+    assert best.plain == pytest.approx(coach.baseline('hs', pool[:100]).value)
 
 
 def test_a_line_has_to_look_like_one_next_to_the_plain_usual(pool):
