@@ -3,7 +3,7 @@
 Pictures come from valorant-api.com, and ``replay_sound`` says where each sound
 does. Everything is cached under ``DATA_DIR/replay_assets`` and read from there,
 so a replay needs the network only the first time something appears.
-Blocking: call it from the replay worker thread.
+Blocking: call it from the thread or process that draws.
 """
 
 import json
@@ -122,6 +122,7 @@ class Assets:
         self._tried = 0.0
         self._images = {}
         self._failed = {}
+        self.missed = False     # something could not be fetched since this was last cleared
 
     @property
     def folder(self) -> Path:
@@ -157,12 +158,14 @@ class Assets:
         source = ("previews" if _UUID.fullmatch(recording.source)
                   else urlparse(recording.source).hostname)
         if time.time() - self._failed.get(source, 0) < IMAGE_RETRY_SECONDS:
+            self.missed = True
             return None
         try:
             data = _cut(recording, self._get)
         except Exception as e:
             logging.warning("Could not fetch the sound %r: %s", name, e)
             self._failed[source] = time.time()
+            self.missed = True
             return None
         self._write(file, data)
         return data
@@ -186,6 +189,7 @@ class Assets:
                 self._write("index.json", json.dumps(self._index).encode())
             except Exception as e:
                 logging.warning("Could not refresh the replay art index: %s", e)
+                self.missed = True
             found = self._index.get(kind, {}).get(_key(name))
         return found
 
@@ -200,6 +204,7 @@ class Assets:
             image = Image.open(self.folder / name).convert("RGBA")
         except (OSError, ValueError):
             if time.time() - self._failed.get(name, 0) < IMAGE_RETRY_SECONDS:
+                self.missed = True
                 return None
             try:
                 url = urlparse(entry["url"])
@@ -215,6 +220,7 @@ class Assets:
             except Exception as e:
                 logging.warning("Could not fetch %s: %s", name, e)
                 self._failed[name] = time.time()
+                self.missed = True
                 return None
         if kind != "map":       # maps are large, and the ground keeps its own copy
             self._images[name] = image
