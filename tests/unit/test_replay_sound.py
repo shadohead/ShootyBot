@@ -13,7 +13,7 @@ import replay_assets
 import replay_video
 from replay_assets import Assets
 from replay_pace import Pace
-from replay_sound import (BEEPS, CEILING, CHIME_MS, GUNS, LINES, RATE, RECORDINGS, Cue, Recording,
+from replay_sound import (BEEPS, CEILING, VOLUME, CHIME_MS, GUNS, LINES, RATE, RECORDINGS, Cue, Recording,
                           _loudness, cues, made, save)
 from round_replay import SPIKE_MS, Cast, build, tell
 from tests.replays import raw_match
@@ -132,7 +132,8 @@ def test_sounds_land_where_they_happen_and_never_clip(tmp_path):
 
     many = [Cue(1_000, name, -6) for name in GUNS] + [Cue(-200, 'shot', -6), Cue(9e9, 'beep', -6)]
     save(str(tmp_path / 'b.wav'), many, 3, lambda name: None)
-    assert .5 < np.abs(read(tmp_path / 'b.wav')).max() <= CEILING
+    full = CEILING * 10 ** (VOLUME / 20)
+    assert .7 * full < np.abs(read(tmp_path / 'b.wav')).max() <= full
     save(str(tmp_path / 'c.wav'), [], 1, lambda name: None)
     assert not read(tmp_path / 'c.wav').any()
 
@@ -149,9 +150,9 @@ def test_a_long_heavy_gun_is_no_louder_than_a_short_sharp_one(tmp_path):
         save(str(tmp_path / 'a.wav'), [Cue(500, name, -20)], 3, guns.get)
         track = read(tmp_path / 'a.wav')
         level[name], peak[name] = _loudness(track), np.abs(track).max()
-    assert level['operator'] == pytest.approx(-20, abs=1)
+    assert level['operator'] == pytest.approx(-20 + VOLUME, abs=1)
     assert level['spectre'] == pytest.approx(level['operator'], abs=2)
-    assert max(peak.values()) < CEILING
+    assert max(peak.values()) < CEILING * 10 ** (VOLUME / 20)
 
 
 def test_what_cannot_be_fetched_is_made_or_left_out(tmp_path):
