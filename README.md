@@ -7,14 +7,14 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
 - **Stats**: `/shootystats`, `/shootytrends`, `/shootyinsights` and `/shootystack` chart how players and stacks are doing.
 - **Match recaps**: when a match ends, a picture tells it at a glance: the score, every round, and the squad with their numbers and an award each.
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
-  `/shootylastmatch` posts the recap of the last match again.
+  `/shootymatch` brings back the last match or an older one, with everything under it.
 - **Coaching**: `/shootycoach` lets a player pick a stat to work on and says, after 20 ranked games, whether it really improved or was just luck.
   Their review of a match scores it against their own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
   Only they see any of it, unless they share a goal they reached.
-- **Round replays**: `/shootyreplay` shows a match's rounds like a broadcast for the whole stack: a video of the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
-  After each match the best round won and the most telling one lost are posted under the recap by themselves, and every round goes in a thread to scroll through.
-  Videos of past matches are made in quiet times, so they open at once.
-  Everyone in the channel sees the same replay, and anyone can step through it.
+- **Round videos**: every round of a match like a broadcast for the whole stack: the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
+  After each match all of them go in a thread on the recap to scroll through, and the best round won and the most telling one lost are posted under it.
+  **All rounds** under any recap leads to its thread, and opens one for a match that has none.
+  Videos of past matches are made in quiet times, so they are there at once.
   Videos need `ffmpeg` on the host.
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
