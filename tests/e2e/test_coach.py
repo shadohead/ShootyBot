@@ -1,4 +1,4 @@
-"""Coaching, end to end: from the recap's button to a goal shared with the channel."""
+"""Coaching, end to end: from the recap's button to a goal the whole channel sees."""
 
 import contextlib
 import json
@@ -51,13 +51,13 @@ def private(message):
     return bool(message['flags'] & 64)
 
 
-async def test_from_a_recap_to_a_goal_that_is_shared(server, coached):         # noqa: F811
+async def test_from_a_recap_to_a_goal_that_is_reached(server, coached):         # noqa: F811
     async with coached() as client:
         sent = await client.get_channel(CHANNEL).send('recap', view=recap_view('m119'))
         recap = server.messages[sent.id]
         before = json.dumps(recap)
 
-        # Both can press it, and each sees only their own.
+        # Both can press it, and each gets their own.
         state = await server.click(MING, recap, 'shooty:review')
         await server.until(lambda: state['followups'], "Ming's review")
         mine = state['followups'][0]
@@ -67,6 +67,14 @@ async def test_from_a_recap_to_a_goal_that_is_shared(server, coached):         #
         assert private(state['followups'][0]) and '/shootylink' in text_of(state['followups'][0])
         assert json.dumps(recap) == before
 
+        # Posting it is up to whose it is.
+        state = await server.click(MING, mine, 'coach:go:share')
+        await server.until(lambda: state['followups'], "the posted review")
+        assert not private(state['followups'][0])
+        assert 'Ming: ' in text_of(state['followups'][0])
+        await server.until(lambda: any(c.get('label') == 'Posted' for c in walk(mine['components'])),
+                           "the button to be used up")
+
         # A round opens beside the review.
         state = await server.click(MING, mine, 'coach:watch:m119:2')
         await server.until(lambda: state['followups'], "the replay")
@@ -75,9 +83,9 @@ async def test_from_a_recap_to_a_goal_that_is_shared(server, coached):         #
         state = await server.slash(MING, 'shootycoach')
         await server.until(lambda: state['followups'], "the coach")
         card = state['followups'][0]
-        assert private(card) and 'Pick a goal' in text_of(card)
+        assert not private(card) and 'Ming, pick a goal' in text_of(card)
         await server.click(MING, card, 'shooty:coach:goal', ['fdr'])
-        await server.until(lambda: 'Your goal' in text_of(card), "the goal")
+        await server.until(lambda: "Ming's goal" in text_of(card), "the goal")
 
         # Twenty games on, whoever looks first settles it.
         goal = coach_store.latest(client.db, MING)
@@ -89,26 +97,17 @@ async def test_from_a_recap_to_a_goal_that_is_shared(server, coached):         #
         state = await server.slash(MING, 'shootycoach')
         await server.until(lambda: state['followups'], "the verdict")
         card = state['followups'][0]
-        assert 'You did it' in text_of(card)
-        state = await server.click(MING, card, 'coach:go:share')
-        await server.until(lambda: state['followups'], "the shared goal")
-        shared = state['followups'][0]
-        assert not private(shared) and 'Ming reached a goal' in text_of(shared)
-        await server.until(lambda: any(c.get('label') == 'Shared' for c in walk(card['components'])),
-                           "the button to be used up")
+        assert 'Goal reached!' in text_of(card)
 
-        # Others can start their own from there without touching it.
-        before = json.dumps(shared)
-        state = await server.click(ALEX, shared, 'coach:go:open')
+        # Others open their own from there without touching it.
+        before = json.dumps(card)
+        state = await server.click(ALEX, card, 'coach:go:pick')
         await server.until(lambda: state['followups'], "Alex_'s goal")
-        assert private(state['followups'][0]) and json.dumps(shared) == before
+        assert private(state['followups'][0]) and json.dumps(card) == before
 
 
-async def test_a_typed_command_leads_somewhere_private(server, coached):       # noqa: F811
+async def test_a_typed_command_answers_too(server, coached):                   # noqa: F811
     async with coached():
         await server.typed(MING, '$shootycoach')
-        await server.until(lambda: server.visible(), "a button")
-        post = server.visible()[-1]
-        state = await server.click(MING, post, 'coach:go:open')
-        await server.until(lambda: state['followups'], "the coach")
-        assert private(state['followups'][0]) and 'Pick a goal' in text_of(state['followups'][0])
+        await server.until(lambda: server.visible(), "the card")
+        assert 'Ming, pick a goal' in text_of(server.visible()[-1])

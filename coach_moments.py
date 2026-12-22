@@ -11,8 +11,8 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 from round_replay import Cast, Story, stories
 
 MOMENTS = 3
-NEAR = 10                       # metres to a teammate who is "next to you"
-HELD_MS = 8_000                 # a kill and then your own death within this
+NEAR = 10                       # metres to a teammate who counts as close by
+HELD_MS = 8_000                 # a kill and then their own death within this
 LEAD = 2
 STANDOUT = 60                   # weight at which a round is shown to anyone
 
@@ -79,30 +79,30 @@ def _round(story: Story, events: List[Dict[str, Any]], me: int) -> List[Moment]:
         took = kills[-1][1].t - kills[0][1].t
         what = ("An ace" if len(kills) >= 5 else f"{len(kills)} kills")
         add('multi', kills[0][0], f"{what} in {_seconds(took)}" if took < 20_000 else what,
-            "What set it up, and can you do it again?", 50 + 12 * len(kills), good=True)
+            "What set it up, and can it be done again?", 50 + 12 * len(kills), good=True)
 
     last = next(((i, b) for i, b in beats if b.us == 1 and b.them and me not in b.fallen), None)
     if last and story.won is not None and all(b.us <= 1 for i, b in beats if i > last[0]):
         step, size = last[0], last[1].them
         if story.won:
-            add('clutch', step, f"You won the 1v{size}", "What did you do with the time you had?",
+            add('clutch', step, f"Won the 1v{size}", "How was the time used?",
                 76 + 4 * size, good=True)
         elif size <= 2:
             add('lost clutch', step, f"The 1v{size} got away",
-                "What did you know about where they were?", 70 - 6 * size)
+                "Where could they have been?", 70 - 6 * size)
 
     hits = [events[i]['h'] for i, _ in kills if events[i].get('h')]
     head, total = sum(h[0] for h in hits), sum(sum(h) for h in hits)
     if total >= 4 and head <= total / 5:
         add('aim', kills[0][0], f"{_count(len(hits), 'kill')} with {total} hits, "
             + (f"{head} to the head" if head else "none to the head"),
-            "Where was your crosshair before they appeared?", 40 + total)
+            "Where was the crosshair before they appeared?", 40 + total)
 
     others = [b for _, b in beats if b.kind == 'kill' and b.good and b.actor != me]
     if len(others) >= 3 and not helped:
         add('unhelped', max((i for i, b in beats if b in others), default=0),
-            f"{len(others)} kills by teammates, none with your help",
-            "Whose fight could your utility have joined?", 40 + 3 * len(others) - 6 * len(kills))
+            f"{len(others)} kills by teammates, no assist",
+            "Whose fight could utility have joined?", 40 + 3 * len(others) - 6 * len(kills))
 
     if death is None:
         return found
@@ -113,24 +113,24 @@ def _round(story: Story, events: List[Dict[str, Any]], me: int) -> List[Moment]:
     untraded = 'untraded' in keys
     if 'first' in keys:
         ask = ("Was there utility left to use first?" if not untraded else
-               "What was the teammate next to you watching?" if not alone else
-               "Could someone have held it with you?" if story.side == 'defense' else
-               "Could someone have gone in with you?")
-        add('first', i, "You died first, " + (f"not traded{away}" if untraded else "but got traded"),
+               "What was the nearest teammate watching?" if not alone else
+               "Could a teammate have held it too?" if story.side == 'defense' else
+               "Could a teammate have gone in too?")
+        add('first', i, "Died first, " + (f"not traded{away}" if untraded else "but got traded"),
             ask, 50 + 12 * untraded + 6 * (untraded and alone))
     elif untraded:
-        add('untraded', i, f"You died and nobody traded it{away}",
-            "Could you have fought closer to someone?" if alone else
-            "Did the teammate next to you know you were fighting?", 44 + 6 * alone)
+        add('untraded', i, f"Died and nobody traded it{away}",
+            "Could the fight have been closer to a teammate?" if alone else
+            "Did the nearest teammate know about the fight?", 44 + 6 * alone)
     if b.us + 1 - b.them >= LEAD and story.won is False:
-        add('ahead', i, f"You died while {b.us + 1}v{b.them} up, and the round got away",
-            "Did you need that fight?", 66 + b.us + 1 - b.them)
+        add('ahead', i, f"Died while {b.us + 1}v{b.them} up, and the round got away",
+            "Was that fight needed?", 66 + b.us + 1 - b.them)
     if len(kills) == 1 and 0 <= b.t - kills[0][1].t <= HELD_MS and not story.won:
         add('held', kills[0][0], f"One kill, then down {_seconds(b.t - kills[0][1].t)} later",
-            "Did you move after the kill?", 58 - round((b.t - kills[0][1].t) / 1000))
+            "Was there a move after the kill?", 58 - round((b.t - kills[0][1].t) / 1000))
     if not kills and not helped and 'first' not in keys and story.won is False:
         add('quiet', i, "No kill or assist this round",
-            "Where could you have joined the fight?", 40 + min(b.t // 10_000, 10))
+            "Whose fight could be joined earlier?", 40 + min(b.t // 10_000, 10))
     return found
 
 
