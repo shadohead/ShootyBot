@@ -551,8 +551,10 @@ def _selects(view):
 
 
 def recent_history():
-    """history(), shifted so it ends today (the card filters on the real clock)."""
-    shift = datetime.now(timezone.utc) - NOW
+    """history(), shifted to end within the last day (the card filters on the
+    real clock). Whole days only: games minutes apart must not straddle
+    midnight just because the tests ran near it."""
+    shift = timedelta(days=(datetime.now(timezone.utc) - NOW).days)
     rows = history()
     for r in rows:
         r['started_at'] = (datetime.fromisoformat(r['started_at']) + shift).isoformat()
