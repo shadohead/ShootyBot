@@ -42,6 +42,9 @@ TRENDS_TIMEZONE = os.getenv("TRENDS_TIMEZONE", "US/Pacific")
 # match list, so a long gap can lose deathmatch games for good.
 TRENDS_SYNC_INTERVAL_HOURS = float(os.getenv("TRENDS_SYNC_INTERVAL_HOURS", "3"))
 
+# Post the rounds worth watching under each match recap. 0 turns it off.
+RECAP_ROUNDS = os.getenv("RECAP_ROUNDS", "1") != "0"
+
 # Database Configuration (optimized for Raspberry Pi)
 DB_TIMEOUT = 30.0  # Database timeout in seconds (for slower SD card I/O)
 DB_CACHE_SIZE = -32000  # SQLite cache size in KB (negative = KB, positive = pages)

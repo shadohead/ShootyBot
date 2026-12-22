@@ -297,6 +297,8 @@ class FakeDiscord:
             'timestamp': '2026-12-21T00:00:00+00:00', 'reactions': []}
         if metadata:
             message['interaction_metadata'] = metadata
+        if body.get('message_reference'):
+            message['message_reference'] = body['message_reference']
         self.messages[mid] = message
         self.pings.append(self._pinged(body))
         return message

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import json
 import re
 import shutil
 import sys
@@ -618,6 +619,63 @@ async def test_the_recap_button_and_missing_replays(server, played):
             await server.until(lambda: state['followups'], match_id)
             assert state['followups'][0]['flags'] & 64 and expected in text_of(state['followups'][0])
             assert recap['content'] == 'recap'
+
+
+@pytest.fixture
+def finish(monkeypatch):
+    """Post the recap of the ``played`` match, as the tracker does when it ends."""
+    async def run(client, match_id='match-1'):
+        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
+        monkeypatch.setattr('match_tracker.database_manager', client.db)
+        guild = client.get_channel(CHANNEL).guild
+        tracker = MatchTracker(client)
+        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
+        tracker._create_match_embed = AsyncMock(return_value=discord.Embed(title='Victory'))
+        await tracker._send_match_results(
+            guild, {'metadata': {'matchid': match_id}},
+            [{'member': guild.get_member(uid)} for uid in (MING, ALEX)])
+        return tracker
+    return run
+
+
+async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, slow_video, finish):
+    async with played() as client:
+        await finish(client)
+        recap = server.visible()[-1]        # already there while the video is being made
+        assert recap['embeds'][0]['title'] == 'Victory'
+        slow_video.set()
+        await server.until(lambda: server.visible()[-1] is not recap, "the rounds")
+        post = server.visible()[-1]
+        assert 'Rounds to watch: Testmap, won 2-1' in text_of(post)
+        # Rounds 1 and 3 were won without much happening, so they stay out.
+        assert 'Worth a rewatch\n**Round 2, attack: Lost from 5v3' in text_of(post)
+        assert 'Round 1' not in text_of(post) and 'Best round' not in text_of(post)
+        assert 'round-2.mp4' in media(post) and 'round-1' not in media(post)
+        assert post['flags'] & 4096                                         # no notification
+        assert str(post['message_reference']['message_id']) == recap['id']
+
+        # Anyone can open any other round, for their eyes only.
+        before = json.dumps(post)
+        for uid in (ALEX, SAM):
+            state = await server.click(uid, post, 'replay-any', ['1'])
+            await server.until(lambda: state['followups'], "round 1")
+            card = state['followups'][0]
+            assert card['flags'] & 64 and 'Round 1' in text_of(card)
+        await server.click(SAM, card, 'go-nr')
+        await server.until(lambda: 'Round 2' in text_of(card), "the next round")
+        assert json.dumps(post) == before
+
+
+async def test_recap_rounds_are_stills_without_ffmpeg_and_nothing_without_a_replay(
+        server, played, monkeypatch, finish):
+    import replay_view
+    monkeypatch.setattr(replay_view.replay_video, 'available', lambda: False)
+    async with played() as client:
+        await finish(client)
+        await server.until(lambda: 'round-2.png' in media(server.visible()[-1]), "the still")
+        tracker = await finish(client, 'gone')
+        await asyncio.gather(*tracker._background_tasks)
+        assert server.visible()[-1]['embeds'][0]['title'] == 'Victory'
 
 
 async def test_a_replay_without_map_art_still_tells_the_round(server, played, monkeypatch):

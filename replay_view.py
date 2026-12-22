@@ -29,7 +29,7 @@ import replay_video
 from replay_pace import Pace
 from database import database_manager
 from replay_assets import assets
-from round_replay import Cast, Story, clock, key_rounds, stories
+from round_replay import Cast, Story, clock, key_rounds, recap_rounds, stories
 from trend_view import _ACCENT, show
 from utils import log_error
 from valorant_client import valorant_client
@@ -167,22 +167,31 @@ def _notice(text: str) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
     return _card(discord.ui.TextDisplay(text)), []
 
 
+async def _tell(match_id: str, guild: Optional[discord.Guild], client: discord.Client
+                ) -> Optional[Tuple[dict, Cast, List[Story]]]:
+    """A match's replay, who is in it and its rounds, or None without one."""
+    replay = await valorant_client.get_replay(match_id)
+    if replay is None:
+        return None
+    linked = {a['puuid'] for a in database_manager.get_linked_accounts(
+        [p[0] for p in replay['players']])}
+    cast = Cast(replay, squad_names(replay, guild, client), linked)
+    return replay, cast, stories(replay, cast)
+
+
 async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild],
                                client: discord.Client, making: bool = False
                                ) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
     """Build the card for ``state``. The caller has already deferred.
 
     ``making`` is the card to show while ``state``'s video is being made."""
-    replay = await valorant_client.get_replay(state.match_id)
-    if replay is None:
+    found = await _tell(state.match_id, guild, client)
+    if found is None:
         return _notice("**No replay for this match.**\n"
                        "-# Replays need the round data of a competitive, unrated, premier, "
                        "swiftplay or spike rush match, and this one's isn't available.")
 
-    linked = {a['puuid'] for a in database_manager.get_linked_accounts(
-        [p[0] for p in replay['players']])}
-    cast = Cast(replay, squad_names(replay, guild, client), linked)
-    told = stories(replay, cast)
+    replay, cast, told = found
     stars = {s.number for s in key_rounds(told, STARRED)}
     if 1 <= state.round <= len(told):
         story = told[state.round - 1]
@@ -235,7 +244,45 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     return _card(*items), files
 
 
-def _options(told: List[Story], current: Story, stars) -> List[discord.SelectOption]:
+async def build_recap_rounds(match_id: str, guild: Optional[discord.Guild],
+                             client: discord.Client
+                             ) -> Optional[Tuple[discord.ui.LayoutView, List[discord.File]]]:
+    """The rounds worth watching, to post with a match recap, or None when no
+    round stands out. Without ``ffmpeg`` they are stills of the big moment.
+
+    The videos are made one after the other, so someone who asks for a round
+    of their own in the meantime waits for one of them at most."""
+    found = await _tell(match_id, guild, client)
+    if found is None:
+        return None
+    replay, cast, told = found
+    items, files = [], []
+    for story in recap_rounds(told):
+        data = await picture(match_id, replay, story, cast, None)
+        kind = 'mp4' if data else 'png'
+        data = data or await picture(match_id, replay, story, cast, story.best)
+        if not data:
+            continue
+        filename = f"round-{story.number}.{kind}"
+        files.append(discord.File(BytesIO(data), filename=filename))
+        label = "🏅 Best round we won" if story.won else "🔍 Worth a rewatch"
+        more = ' · '.join(_plain(h) for h in story.headlines[1:3])
+        items += [
+            discord.ui.TextDisplay(f"{label}\n**{_title(story)}: {_plain(story.headlines[0])}**"
+                                   + (f"\n-# {more}" if more else '')),
+            discord.ui.MediaGallery(discord.MediaGalleryItem(
+                f"attachment://{filename}",
+                description=f"{_title(story)} on the {replay['map']} map"[:1024]))]
+    if not files:
+        return None
+    stars = {s.number for s in key_rounds(told, STARRED)}
+    return _card(
+        discord.ui.TextDisplay(
+            f"### Rounds to watch: {_plain(str(replay['map']))}, {_result(replay, cast)}"),
+        *items, discord.ui.ActionRow(AnyRoundSelect(match_id, _options(told, None, stars)))), files
+
+
+def _options(told: List[Story], current: Optional[Story], stars) -> List[discord.SelectOption]:
     """Every round, or in long matches the ones that stand out most."""
     shown = told
     if len(told) > _MAX_OPTIONS:
@@ -315,6 +362,39 @@ class ReplayControl(discord.ui.DynamicItem[discord.ui.Button],
         await apply_state(interaction, self.state)
 
 
+async def _open_privately(interaction: discord.Interaction, state: ReplayState) -> None:
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        view, files = await build_replay_message(state, interaction.guild, interaction.client)
+        await interaction.followup.send(
+            view=view, ephemeral=True, **({'files': files} if files else {}))
+    except Exception as e:
+        log_error("opening a round replay", e)
+        await interaction.followup.send(
+            "Couldn't open the replay. Try again in a moment.", ephemeral=True)
+
+
+class AnyRoundSelect(discord.ui.DynamicItem[discord.ui.Select],
+                     template=r'shooty:replay-any:(?P<match_id>[\w-]{1,48})'):
+    """Sits under a recap's rounds and opens whichever one is picked, privately."""
+
+    def __init__(self, match_id: str,
+                 options: Optional[List[discord.SelectOption]] = None) -> None:
+        self.match_id = match_id
+        super().__init__(discord.ui.Select(
+            custom_id=f"shooty:replay-any:{match_id}", placeholder="Watch any other round",
+            options=options or [discord.SelectOption(label="Round", value="0")]))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match['match_id'])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        values = (interaction.data or {}).get('values') or []
+        number = int(values[0]) if values and str(values[0]).isdigit() else 0
+        await _open_privately(interaction, ReplayState(self.match_id, number))
+
+
 class ReplayButton(discord.ui.DynamicItem[discord.ui.Button],
                    template=r'shooty:replay:(?P<match_id>[\w-]{1,48})'):
     """Sits under a match recap and opens its replay privately."""
@@ -330,16 +410,7 @@ class ReplayButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(match['match_id'])
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            view, files = await build_replay_message(
-                ReplayState(self.match_id), interaction.guild, interaction.client)
-            await interaction.followup.send(
-                view=view, ephemeral=True, **({'files': files} if files else {}))
-        except Exception as e:
-            log_error("opening a round replay", e)
-            await interaction.followup.send(
-                "Couldn't open the replay. Try again in a moment.", ephemeral=True)
+        await _open_privately(interaction, ReplayState(self.match_id))
 
 
-DYNAMIC_ITEMS = (RoundSelect, ReplayControl, ReplayButton)
+DYNAMIC_ITEMS = (RoundSelect, ReplayControl, AnyRoundSelect, ReplayButton)
