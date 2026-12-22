@@ -4,9 +4,11 @@ One card fits everyone. It names every linked player in the match, tells the
 round from their team's side and marks the moments that mattered. Because
 nobody is singled out, each picture is drawn once and shared by all viewers.
 
-It opens on a still of the round's biggest moment, which is quick to draw, and
-turns into the video on request. The picture holds everything there is to say
-about the round, so the card adds only a title and the controls.
+It opens on the round's video. While that is still being made it shows a still
+of the round's biggest moment, which is quick to draw. Whoever prefers stills
+steps through them, and the card stays on stills until somebody plays a round.
+The picture holds everything there is to say about the round, so the card adds
+only a title and the controls.
 
 It follows the trend card's rules: a Components V2 layout whose whole state
 lives in its components' custom ids, so it survives restarts. Unlike a stats
@@ -27,8 +29,9 @@ import replay_chart
 import replay_video
 from database import database_manager
 from replay_assets import assets
-from round_replay import Cast, Story, clock, key_rounds, recap_rounds, stories
-from trend_view import _ACCENT, show
+from replay_studio import studio
+from round_replay import Cast, Story, clock, key_rounds, stories
+from trend_view import _ACCENT, post, show
 from utils import log_error
 from valorant_client import valorant_client
 
@@ -39,22 +42,21 @@ _MISSING = ("**No replay for this match.**\n"
             "-# Replays need the round data of a competitive, unrated, premier, swiftplay or "
             "spike rush match, and this one's isn't available.")
 
-# Replays get their own workers, so they never hold up a stats chart and a
-# video being made never holds up a still, and their own small cache, so
-# videos never push charts out.
+# Stills get their own worker and small cache, so they never hold up a stats
+# chart or push one out. Videos come from ``replay_studio``.
 _stills = ThreadPoolExecutor(max_workers=1, thread_name_prefix='replay-still')
-_videos = ThreadPoolExecutor(max_workers=1, thread_name_prefix='replay-video')
 _cache_lock = threading.Lock()
-_MAX_CACHE_BYTES = 16 * 1024 * 1024
+_MAX_CACHE_BYTES = 8 * 1024 * 1024
 _cache: "OrderedDict[Tuple, bytes]" = OrderedDict()
 
 
 class ReplayState(NamedTuple):
-    """What a card shows. Round 0 is the match's most telling round."""
+    """What a card shows. Round 0 is the match's most telling round. ``play``
+    is what was chosen, videos or stills, also on a round that has no video."""
     match_id: str
     round: int = 0
     step: int = AUTO
-    play: bool = False
+    play: bool = True
 
     def encode(self) -> str:
         return f"{self.match_id}:{self.round}:{self.step}:{int(self.play)}"
@@ -90,15 +92,12 @@ def _draw(key: Tuple, fn, args) -> Optional[bytes]:
     return data
 
 
-async def picture(match_id: str, replay: dict, story: Story, cast: Cast,
-                  step: Optional[int]) -> Optional[bytes]:
-    """One of the round's moments as a PNG, or with no ``step`` its video."""
+async def still(match_id: str, replay: dict, story: Story, cast: Cast,
+                step: int) -> Optional[bytes]:
+    """One of the round's moments as a PNG."""
     key = (match_id, story.number, step, cast.us, tuple(sorted(cast.names.items())))
-    if step is None:
-        worker, fn, args = _videos, replay_video.render_round, (replay, story, cast, assets)
-    else:
-        worker, fn, args = _stills, replay_chart.render_moment, (replay, story, cast, step, assets)
-    return await asyncio.get_running_loop().run_in_executor(worker, _draw, key, fn, args)
+    return await asyncio.get_running_loop().run_in_executor(
+        _stills, _draw, key, replay_chart.render_moment, (replay, story, cast, step, assets))
 
 
 # ---------------------------------------------------------------------------
@@ -146,16 +145,21 @@ def _card(*items) -> discord.ui.LayoutView:
     return view
 
 
+def cast_for(replay: dict, guild: Optional[discord.Guild], client: discord.Client) -> Cast:
+    """Who is who in a match, as the people in this server know them."""
+    linked = {a['puuid'] for a in database_manager.get_linked_accounts(
+        [p[0] for p in replay['players']])}
+    ingame = {p[0]: p[3].strip() for p in replay['players'] if p[3] and replay_chart.drawable(p[3])}
+    return Cast(replay, squad_names(replay, guild, client), linked, ingame)
+
+
 async def _tell(match_id: str, guild: Optional[discord.Guild], client: discord.Client
                 ) -> Optional[Tuple[dict, Cast, List[Story]]]:
     """A match's replay, who is in it and its rounds, or None without one."""
     replay = await valorant_client.get_replay(match_id)
     if replay is None:
         return None
-    linked = {a['puuid'] for a in database_manager.get_linked_accounts(
-        [p[0] for p in replay['players']])}
-    ingame = {p[0]: p[3].strip() for p in replay['players'] if p[3] and replay_chart.drawable(p[3])}
-    cast = Cast(replay, squad_names(replay, guild, client), linked, ingame)
+    cast = cast_for(replay, guild, client)
     return replay, cast, stories(replay, cast)
 
 
@@ -164,7 +168,9 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
                                ) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
     """Build the card for ``state``. The caller has already deferred.
 
-    ``making`` is the card to show while ``state``'s video is being made."""
+    ``making`` is the card to show while ``state``'s video is being made. Only
+    ``state.play`` decides what the controls lead to, so a round without a
+    video in between doesn't switch anyone to stills."""
     found = await _tell(state.match_id, guild, client)
     if found is None:
         return _card(discord.ui.TextDisplay(_MISSING)), []
@@ -177,25 +183,25 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         story = max(told, key=lambda s: (bool(s.beats), s.weight, s.number))
     last = len(story.beats) - 1
     step = max(0, story.best if state.step == AUTO else min(state.step, last))
-    play = state.play and not making and last >= 0
+    state = state._replace(round=story.number, step=step)
 
     # The picture tells the round by itself, so words under it are only for trouble.
-    data, note = None, ''
+    data, note, playing = None, '', False
     if story.beats:
         try:
-            if play:
-                data = await picture(state.match_id, replay, story, cast, None)
-                if data is None:
-                    play, note = False, "The video couldn't be made just now."
-            if not play:
-                data = await picture(state.match_id, replay, story, cast, step)
+            if state.play and not making and replay_video.available():
+                data = await studio.video(state.match_id, replay, story, cast)
+                playing = data is not None
+                if not playing:
+                    note = "The video couldn't be made just now."
+            if not playing:
+                data = await still(state.match_id, replay, story, cast, step)
         except Exception as e:
             log_error("drawing a round replay", e)
         if data is None:
             note = "The map couldn't be drawn just now."
         elif making:
             note = "🎬 Making the video."
-    state = ReplayState(state.match_id, story.number, step, play)
 
     more = ' · '.join(_plain(h) for h in story.headlines[1:4])
     items = [discord.ui.TextDisplay(
@@ -204,9 +210,9 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         + (f"\n-# {more}" if more else ''))]
     files = []
     if data:
-        filename = f"round-{story.number}.{'mp4' if play else 'png'}"
+        filename = f"round-{story.number}.{'mp4' if playing else 'png'}"
         files.append(discord.File(BytesIO(data), filename=filename))
-        what = (f"{_title(story)} played back on the {replay['map']} map" if play
+        what = (f"{_title(story)} played back on the {replay['map']} map" if playing
                 else f"{clock(story.beats[step].t)}: {story.beats[step].text}")
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
             f"attachment://{filename}", description=what[:1024])))
@@ -215,46 +221,8 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     if note:
         items.append(discord.ui.TextDisplay(f"-# {note}"))
     items.append(discord.ui.ActionRow(RoundSelect(state, _options(told, story, stars))))
-    items.append(discord.ui.ActionRow(*_buttons(state, len(told), last, making)))
+    items.append(discord.ui.ActionRow(*_buttons(state, len(told), last, playing, making)))
     return _card(*items), files
-
-
-async def build_recap_rounds(match_id: str, guild: Optional[discord.Guild],
-                             client: discord.Client
-                             ) -> Optional[Tuple[discord.ui.LayoutView, List[discord.File]]]:
-    """The rounds worth watching, to post with a match recap, or None when no
-    round stands out. Without ``ffmpeg`` they are stills of the big moment.
-
-    The videos are made one after the other, so someone who asks for a round
-    of their own in the meantime waits for one of them at most."""
-    found = await _tell(match_id, guild, client)
-    if found is None:
-        return None
-    replay, cast, told = found
-    items, files = [], []
-    for story in recap_rounds(told):
-        data = await picture(match_id, replay, story, cast, None)
-        kind = 'mp4' if data else 'png'
-        data = data or await picture(match_id, replay, story, cast, story.best)
-        if not data:
-            continue
-        filename = f"round-{story.number}.{kind}"
-        files.append(discord.File(BytesIO(data), filename=filename))
-        label = "🏅 Best round we won" if story.won else "🔍 Worth a rewatch"
-        more = ' · '.join(_plain(h) for h in story.headlines[1:3])
-        items += [
-            discord.ui.TextDisplay(f"{label}\n**{_title(story)}: {_plain(story.headlines[0])}**"
-                                   + (f"\n-# {more}" if more else '')),
-            discord.ui.MediaGallery(discord.MediaGalleryItem(
-                f"attachment://{filename}",
-                description=f"{_title(story)} on the {replay['map']} map"[:1024]))]
-    if not files:
-        return None
-    stars = {s.number for s in key_rounds(told, STARRED)}
-    return _card(
-        discord.ui.TextDisplay(
-            f"### Rounds to watch: {_plain(str(replay['map']))}, {_result(replay, cast)}"),
-        *items, discord.ui.ActionRow(AnyRoundSelect(match_id, _options(told, None, stars)))), files
 
 
 def _options(told: List[Story], current: Optional[Story], stars) -> List[discord.SelectOption]:
@@ -270,7 +238,7 @@ def _options(told: List[Story], current: Optional[Story], stars) -> List[discord
         emoji='⭐' if s.number in stars else None, default=s is current) for s in shown]
 
 
-def _buttons(state: ReplayState, rounds: int, last: int,
+def _buttons(state: ReplayState, rounds: int, last: int, playing: bool = False,
              making: bool = False) -> List['ReplayControl']:
     n, step = state.round, state.step
     playable = last >= 0 and not making and replay_video.available()
@@ -278,13 +246,13 @@ def _buttons(state: ReplayState, rounds: int, last: int,
         ReplayControl('pr', state._replace(round=max(n - 1, 1), step=AUTO),
                       emoji='⏮️', label='Round', disabled=n <= 1),
         ReplayControl('ps', state._replace(step=max(step - 1, 0), play=False),
-                      emoji='◀️', label='Back', disabled=state.play or step <= 0),
-        ReplayControl('pl', state._replace(play=not state.play),
-                      emoji='🖼️' if state.play else '🎬',
-                      label='Stills' if state.play else 'Play round',
-                      style=discord.ButtonStyle.primary, disabled=not (state.play or playable)),
+                      emoji='◀️', label='Back', disabled=playing or step <= 0),
+        ReplayControl('pl', state._replace(play=not playing),
+                      emoji='🖼️' if playing else '🎬',
+                      label='Stills' if playing else 'Play round',
+                      style=discord.ButtonStyle.primary, disabled=not playable),
         ReplayControl('ns', state._replace(step=step + 1, play=False),
-                      emoji='▶️', label='Next', disabled=state.play or step >= last),
+                      emoji='▶️', label='Next', disabled=playing or step >= last),
         ReplayControl('nr', state._replace(round=n + 1, step=AUTO),
                       emoji='⏭️', label='Round', disabled=n >= rounds),
     ]
@@ -294,11 +262,22 @@ def _buttons(state: ReplayState, rounds: int, last: int,
 # Controls
 # ---------------------------------------------------------------------------
 
-async def apply_state(interaction: discord.Interaction, state: ReplayState) -> None:
+def _builders(state: ReplayState, guild: Optional[discord.Guild], client: discord.Client):
+    """What builds the card, and what builds the one to show in the meantime."""
     def build(making=False):
-        return build_replay_message(state, interaction.guild, interaction.client, making)
-    await show(interaction, build, (lambda: build(making=True)) if state.play else None,
-               shared=True)
+        return build_replay_message(state, guild, client, making)
+    waits = state.play and replay_video.available()
+    return build, (lambda: build(making=True)) if waits else None
+
+
+async def apply_state(interaction: discord.Interaction, state: ReplayState) -> None:
+    await show(interaction, *_builders(state, interaction.guild, interaction.client), shared=True)
+
+
+async def open_replay(send, state: ReplayState, guild: Optional[discord.Guild],
+                      client: discord.Client) -> None:
+    """Post a new card with ``send``, on the video if there is one already."""
+    await post(send, *_builders(state, guild, client))
 
 
 class RoundSelect(discord.ui.DynamicItem[discord.ui.Select],
@@ -346,8 +325,8 @@ async def _post(interaction: discord.Interaction, state: ReplayState) -> None:
         if await valorant_client.get_replay(state.match_id) is None:
             problem = _MISSING
         else:
-            view, files = await build_replay_message(state, interaction.guild, interaction.client)
-            await interaction.followup.send(view=view, **({'files': files} if files else {}))
+            await open_replay(interaction.followup.send, state, interaction.guild,
+                              interaction.client)
             return
     except Exception as e:
         log_error("opening a round replay", e)

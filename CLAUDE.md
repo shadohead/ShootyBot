@@ -25,6 +25,7 @@ The bot follows a clean, modular architecture:
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
+- **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them after a match (see "Every Round's Video")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -162,7 +163,7 @@ It moved there from a Raspberry Pi 3 B+ on 2026-12-22, because a round video too
 - **Only one machine may run the bot.**
   Two with the same token both answer everything.
 - **The Pi is a switched-off standby**: its services are disabled and its cron jobs removed, but its folder, `.env` and an older database are still there.
-  To go back, `launchctl bootout` both agents, copy `data/` to the Pi, then run `sudo ./setup_systemd.sh pi` there.
+  To go back, `launchctl bootout` both agents, copy `data/` to the Pi without `data/replay_videos`, then run `sudo ./setup_systemd.sh pi` there.
   So keep the code working on it: Python 3.9, `ffmpeg` 4.3 and little memory.
 
 ## Raspberry Pi Host Environment (Standby)
@@ -856,15 +857,13 @@ Rules that are easy to break:
 - **A rank-up can arrive minutes later**, so it stays text that `_show_rank_ups` edits in, and is never drawn on the card.
 - **Names are drawn through `match_card.printable`**, which drops what the font can't draw and falls back to the agent.
   A name inside an award goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
-- **`round_replay.played_rounds` drops the rounds nobody played after a surrender.**
-  Henrik lists them, gives them to the winner and counts them in `rounds_played`, while the team score leaves them out.
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
 - `highs` (what a player did better than usual) is passed in as an argument and the card works without it.
 
 ### Round Replays (`/shootyreplay`)
 
 `/shootyreplay [member] [games_ago]` and the Replay button under a recap show a match's rounds in the style of a broadcast: minimap, players alive, buys, kill feed and key moments.
-It opens on a still of one recorded moment, and Play turns it into a video to pause and scrub.
+It opens on the round's video, to pause and scrub, and the Stills button steps through the recorded moments instead.
 
 - **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
 - **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches.
@@ -876,6 +875,7 @@ It opens on a still of one recorded moment, and Play turns it into a video to pa
 - **`replay_sound.py`** - what is heard when (`cues`), where each recording comes from, the sounds made here, and the mix.
 - **`replay_video.py`** - pipes the frames through the system `ffmpeg` into an H.264 MP4 with the sound beside them.
 - **`replay_view.py`** - the card, its state (`ReplayState`) and controls.
+- **Everything about when a video is made and where it is kept** is in "Every Round's Video" below.
 
 Rules that are easy to break:
 
@@ -919,7 +919,7 @@ Rules that are easy to break:
 - **Dying in the spike's explosion is not a death on the scoreboard, but a fall is.**
   Henrik reports both as a self-kill; `_details` tells them apart by the time since the plant.
 - **`ffmpeg` is a system package** (`setup_pi_env.sh`), and Bullseye has 4.3, so check flags against that version.
-  Without it Play is disabled and stills keep working.
+  Without it no videos are made, Play is disabled and stills keep working.
 - **The sounds are Riot's, so never commit one: this repository is public.**
   `replay_sound.RECORDINGS` holds only addresses and cut points, and each bot fetches its own copy.
   Guns are cut from Riot's skin previews, using skins that have no sounds of their own and so fire the standard gun; `ffmpeg` downloads only the part it needs.
@@ -936,14 +936,17 @@ Rules that are easy to break:
   The announcer speaks for whoever won, one line at a time, and a late line is dropped rather than talking over the next.
 - Bump `replay_assets.SOUND_VERSION` when a source or cut in `RECORDINGS` changes, or bots keep playing the old one.
 - Frames are piped one at a time and encoded without look-ahead on two threads, because the Pi has little memory.
-- Stills and videos each have their own worker thread and share their own cache, so a video never blocks a still or a stats chart.
-- A slow video shows a note first (`trend_view.show(..., meanwhile=...)`), and a control used in the meantime wins over the finished video.
+- Stills have a worker thread and a small cache of their own, so they never block a stats chart.
+- **`ReplayState.play` is what was chosen, not what is on screen.**
+  Videos are the default and stay chosen across a round that has none; somebody who chose stills stays on stills from round to round.
+- A video that isn't ready within `trend_view.PATIENCE` shows a still with a note first (`trend_view.show` and `post` with `meanwhile`).
+  A control used in the meantime wins, and the video nobody waits for any more is given up.
 - `ValorantClient._record_positions` saves the replay of every full match it sees.
   An older match is rebuilt from the raw cache or with one Henrik detail request.
 - `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).
 - Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
   Bump `replay_assets.INDEX_VERSION` when `parse_index` keeps something new.
-- **Each recap is followed by the rounds worth watching** (`MatchTracker._post_rounds`, `RECAP_ROUNDS=0` turns it off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
+- **Each recap is followed by the rounds worth watching** (`replay_posts.follow`, `RECAP_ROUNDS=0` turns it and the thread off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
   A round under `RECAP_WEIGHT` is left out, but a match always gets its most telling one if any can be shown.
   It is a silent reply posted once the videos are made; the recap never waits for it.
   The menu under it posts any other round as a card of its own.
@@ -951,6 +954,60 @@ Rules that are easy to break:
   Private copies were tried and dropped, because people want to watch a round together.
   Only a problem is said privately, after taking back the public "thinking" (`replay_view._post`).
 - All state lives in custom ids (`shooty:rep:...:<match>:<round>:<step>:<play>`); round 0 and step 99 mean "the most telling one".
+
+### Every Round's Video
+
+Nobody should have to press a button and wait for a round.
+After a match every round's video is made, posted in a thread on the recap and kept, so whatever anyone opens later is there at once.
+In quiet times the same is done for past matches.
+
+- **`replay_worker.py`** - a script that makes videos in a process of its own; it knows nothing of Discord or the database.
+- **`replay_studio.py`** - starts and stops those processes, and decides whose video is next.
+- **`replay_library.py`** - the videos on disk, under `DATA_DIR/replay_videos/<code fingerprint>/<match>/`.
+- **`replay_posts.py`** - what follows a recap: the rounds to watch, then the thread with all of them.
+- **`replay_filler.py`** - past matches in idle time, started by the replay cog.
+
+**Making them**
+
+- **A video is never made in the bot's own process.**
+  Drawing holds the interpreter's lock and a whole core, so it would slow every answer down, and a thread could only ever use that one core.
+- The order is somebody waiting, the rounds to watch, the rest of that match, idle filling (`ASKED, RECAP, MATCH, IDLE`).
+  Idle filling uses half the workers, and somebody waiting may use one more than usual, so they never wait for background work to finish.
+  A round wanted twice is made once, at the higher priority.
+- `worker_count` is a third of the cores, four at most: four on the Mac, one on a Pi.
+  Everything runs at `nice` 10, and a worker with nothing to do for `REST_SECONDS` leaves and gives its 140 MB back.
+- **Workers end with the bot however it goes.**
+  Each has a process group of its own with its `ffmpeg`, which the studio kills, and a worker whose input closes clears its folder and kills the group itself.
+  So keep the listening thread in `replay_worker` first, and never start one through `multiprocessing`, which would import `bot.py` again.
+- A worker gets a folder under `replay_videos/.work` for everything it writes, and whatever a crash leaves there goes at the next start.
+
+**Keeping them**
+
+- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` imports).
+  So a change to the picture or the sound needs no version bump: the old videos are deleted at the next start and made again.
+  That is an hour or so of idle work, and an old round takes a few seconds again until then.
+- **The cap holds** (`REPLAY_VIDEOS_GB`): room is made before a video goes in, by the matches unused the longest.
+  A match filled in idle time counts as used when it was played, so filling never pushes out a newer match for an older one, and it stops where the library is full.
+  Nothing is added when the disk has less than `FREE_BYTES` left; a video is then still shown, and remembered in memory for a while.
+- A match takes about 35 MB, 1.5 MB a round.
+- A damaged file counts as missing and is made again.
+  One made while a sound or picture couldn't be fetched is marked `.rough` and made again after a week.
+- The library is only a cache: deleting `replay_videos` costs nothing but the time to make them again.
+
+**Posting and filling**
+
+- The thread is opened once the first video exists, so a match that can't be shown leaves no empty thread.
+  Each message holds as many rounds as Discord takes (`PAGE_BYTES`, `PAGE_ROUNDS`), and a new half starts a new one.
+  A round that failed is left out.
+- Everything is posted silently and mentions nobody.
+- Where the bot may not open a thread, or the channel can't have one, that is logged once and the videos are made anyway.
+  It needs "Create Public Threads", "Send Messages in Threads" and "Attach Files".
+- **A thread is never taken up again after a restart**, so it can't be posted twice.
+  The remaining videos are made by the filler.
+- **The filler never asks Henrik.**
+  It uses saved replays and full matches still in the raw cache (`replay_store.newest` and `saved`), and only for servers with two linked players from the match.
+  A match that can't be made is left alone for a day.
+- On a machine with one worker it waits while a session is running.
 
 ### Stats Site (`site/`, `site_export.py`)
 
@@ -1006,7 +1063,9 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
-- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps).
+- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, and their thread).
+- `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
+  With `0` none are kept and past matches get none.
 
 ## Advanced Valorant Statistics & API Analysis
 

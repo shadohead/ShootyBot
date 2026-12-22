@@ -8,7 +8,8 @@ import chart_runtime
 import match_view
 from match_tracker import MatchTracker
 from tests.e2e.fake_discord import CHANNEL, text_of, walk
-from tests.e2e.test_queue import ALEX, MING, SAM, launch, media, played, server  # noqa: F401
+from tests.e2e.test_queue import (  # noqa: F401
+    ALEX, MING, SAM, launch, media, played, server, videos)
 from tests.matches import FakeArt, game
 from valorant_client import valorant_client
 
