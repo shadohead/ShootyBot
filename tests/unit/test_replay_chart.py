@@ -3,16 +3,20 @@
 import io
 import json
 import math
+import struct
 
 import pytest
-from PIL import Image, ImageSequence
+from PIL import Image, ImageDraw
 
 import replay_chart
+import replay_ground
 import replay_store
+import replay_video
 from database import DatabaseManager
 from replay_assets import Assets, parse_index
-from replay_chart import (HEIGHT, KEY_HOLD, LAST_HOLD, MAX_FRAMES, SIZE, SPIKE, THEM, US, Ground,
-                          Tracks, drawable, plan, render_moment, render_round)
+from replay_chart import (HEIGHT, RESULT_MS, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
+                          painter_for, render_moment)
+from replay_ground import SIZE, Ground, Tracks
 from round_replay import Cast, build, tell
 from tests.replays import FakeAssets, raw_match
 
@@ -22,9 +26,9 @@ ROUND = ('blue', (4, 'red0', 'blue0'), (12, 'blue1', 'red1'), (13, 'red0', 'blue
 
 @pytest.fixture(autouse=True)
 def fresh_maps():
-    replay_chart._grounds.clear()
+    replay_ground._grounds.clear()
     yield
-    replay_chart._grounds.clear()
+    replay_ground._grounds.clear()
 
 
 def told(*rounds, names=None):
@@ -37,47 +41,119 @@ def test_every_moment_draws_and_keeps_its_meaning_colours():
     replay, story, cast = told()
     for step in range(len(story.beats)):
         image = Image.open(render_moment(replay, story, cast, step, FakeAssets()))
-        assert image.size == (SIZE, HEIGHT)
+        assert image.size == (WIDTH, HEIGHT)
         colours = {c for _, c in image.convert('RGB').getcolors(1 << 20)}
-        for meaning in (US, THEM, SPIKE):       # saving rounds a little, never to another hue
+        for meaning in (US, THEM, SPIKE_INK):   # saving rounds a little, never to another hue
             assert min(math.dist(meaning, c) for c in colours) < 6
 
 
-def test_the_round_animates_every_moment_and_loops():
-    replay, story, cast = told()
-    out = render_round(replay, story, cast, FakeAssets())
-    gif = Image.open(out)
-    frames = [(f.info['duration'], f.convert('RGB').copy()) for f in ImageSequence.Iterator(gif)]
-    expected = plan(story.beats)
-    assert gif.info['loop'] == 0 and [d for d, _ in frames] == [f[3] for f in expected]
-    # Stored as differences, yet each frame must come out as it was drawn.
-    painter = replay_chart._painter(replay, story, cast, FakeAssets())
-    for k in (0, len(frames) // 2, len(frames) - 1):
-        drawn = painter.frame(*expected[k][:3])
-        worst = max(abs(a - b) for x in range(0, SIZE, 37) for y in range(0, HEIGHT, 41)
-                    for a, b in zip(drawn.getpixel((x, y)), frames[k][1].getpixel((x, y))))
-        assert worst <= 40
+def test_a_player_card_goes_dark_when_they_die_and_the_score_moves_at_the_end():
+    painter = painter_for(*told(), FakeAssets())
+    before, after = painter.frame(11_900, 0), painter.frame(12_100, 1)
+    edge = (18, replay_chart.TOP + 8 + replay_chart.CARD_STEP + 30)     # red1's team colour
+    assert before.getpixel(edge) == US and after.getpixel(edge) != US
+    playing, over = painter.frame(59_000, 4), painter.frame(61_000, 5)
+    score = (WIDTH - 550, 15, WIDTH - 500, 60)                          # theirs: 0, then 1
+    assert playing.crop(score).tobytes() != over.crop(score).tobytes()
 
 
-def test_the_plan_dwells_on_key_moments_and_stays_bounded():
-    _, story, _ = told()
-    holds = {n: ms for _, n, exact, ms in plan(story.beats) if exact}
-    untraded = next(i for i, b in enumerate(story.beats) if b.victim == 2)
-    assert holds[untraded] == KEY_HOLD and holds[len(story.beats) - 1] == LAST_HOLD
-    times = [t for t, *_ in plan(story.beats)]
-    assert times == sorted(times)
-    long = tuple(b._replace(t=i * 9000) for i, b in enumerate(story.beats * 4))
-    assert len(plan(long)) <= MAX_FRAMES
-    same = tuple(b._replace(t=5000) for b in story.beats)
-    assert len(plan(same)) == len(same)
+def test_frames_need_no_economy_no_totals_and_no_icons():
+    raw = raw_match(ROUND)
+    for p in raw['rounds'][0]['player_stats']:
+        del p['economy'], p['damage_events']
+    replay = build(raw)
+    assert replay['rounds'][0]['buy'] is None
+
+    class Bare(FakeAssets):
+        agent_icon = weapon_icon = armour_icon = lambda self, name: None
+    story = tell(replay, 1, Cast(replay, {}))._replace(tally=None, side=None)
+    painter = painter_for(replay, story, Cast(replay, {}), Bare())
+    for n in range(-1, len(story.beats)):
+        assert painter.frame(story.beats[n].t if n >= 0 else 0, n).size == (WIDTH, HEIGHT)
+
+
+def test_key_moments_stand_alone_and_keep_the_ending_for_last():
+    replay, story, cast = told(
+        ('blue', (4, 'red0', 'blue0'), (6, 'red1', 'blue1'), (20, 'blue2', 'red0'),
+         (30, 'blue3', 'red1'), (40, 'blue3', 'red2'), (50, 'blue4', 'red3'), (60, 'blue4', 'red4')))
+    lines = moments(story, cast)
+    assert [m.t for m in lines] == sorted(m.t for m in lines)
+    assert lines[0].text == 'First blood: Seleção'
+    assert any(m.text == 'Seleção not traded, help 5 m away' for m in lines)
+    assert lines[-1].text == 'Up 5v3, lost the round' and lines[-1].t == story.end
+    _, story, cast = told(('blue', (4, 'blue0', 'red0')))
+    assert [m.text for m in moments(story, cast)][0] == 'First death: Seleção, not traded, help 5 m away'
 
 
 def test_no_art_or_no_events_means_no_picture():
     replay, story, cast = told()
     assert render_moment(replay, story, cast, 0, FakeAssets(maps=False)) is None
-    assert render_round(replay, story, cast, FakeAssets(maps=False)) is None
-    empty = told(('red',))
-    assert render_round(*empty, FakeAssets()) is None
+    assert replay_video.render_round(replay, story, cast, FakeAssets(maps=False)) is None
+    assert replay_video.render_round(*told(('red',)), FakeAssets()) is None
+
+
+# --- video ------------------------------------------------------------------
+
+needs_ffmpeg = pytest.mark.skipif(not replay_video.available(), reason='ffmpeg is not installed')
+
+
+def boxes(data):
+    """The top-level parts of an MP4, in order."""
+    at, found = 0, {}
+    while at < len(data):
+        size, kind = struct.unpack('>I4s', data[at:at + 8])
+        found[kind.decode()] = data[at:at + size]
+        at += size
+    return found
+
+
+@needs_ffmpeg
+def test_the_video_runs_in_real_time_and_starts_before_it_has_loaded():
+    replay, story, cast = told()
+    parts = boxes(replay_video.render_round(replay, story, cast, FakeAssets()).getvalue())
+    assert list(parts)[0] == 'ftyp' and list(parts).index('moov') < list(parts).index('mdat')
+    header = parts['moov'].index(b'mvhd') + 4
+    scale, length = struct.unpack('>II', parts['moov'][header + 12:header + 20])
+    assert length / scale == pytest.approx((60_000 + RESULT_MS) / 1000, abs=.2)
+    assert b'avc1' in parts['moov']
+
+
+def test_without_ffmpeg_there_is_no_video(monkeypatch):
+    monkeypatch.setattr(replay_video.shutil, 'which', lambda name: None)
+    assert not replay_video.available() and replay_video.render_round(*told(), FakeAssets()) is None
+
+
+@pytest.mark.parametrize('command', [
+    ['sh', '-c', 'echo no such encoder >&2; exit 1'],
+    ['sh', '-c', 'cat > /dev/null; echo broke at the end >&2; exit 1']])
+def test_an_encoder_that_fails_leaves_nothing_behind(monkeypatch, tmp_path, caplog, command):
+    monkeypatch.setattr(replay_video, 'available', lambda: True)
+    monkeypatch.setattr(replay_video, 'command', lambda path: command)
+    monkeypatch.setattr(replay_video.tempfile, 'tempdir', str(tmp_path))
+    assert replay_video.render_round(*told(), FakeAssets()) is None
+    assert command[-1].split('echo ')[1].split(' >&2')[0] in caplog.text
+    assert not list(tmp_path.iterdir())
+
+
+@needs_ffmpeg
+def test_a_video_too_large_to_post_is_dropped(monkeypatch):
+    monkeypatch.setattr(replay_video, 'MAX_BYTES', 1000)
+    assert replay_video.render_round(*told(), FakeAssets()) is None
+
+
+# --- the map ----------------------------------------------------------------
+
+def test_the_map_is_cut_to_where_people_can_walk():
+    art = FakeAssets().map_art('Testmap')
+    small = Image.new('RGBA', (1024, 1024), (0, 0, 0, 0))
+    small.paste(art.image.crop((0, 0, 512, 400)), (256, 312))
+    ground = Ground(art._replace(image=small))
+    left, top = ground.pixel((256, 312))
+    right, bottom = ground.pixel((768, 712))
+    assert right - left > SIZE * .85 and left == pytest.approx(SIZE - right, abs=8)
+    assert top == pytest.approx(SIZE - bottom, abs=8)
+    assert ground.picture.getpixel((SIZE // 2, SIZE // 2)) != replay_ground.BG
+    assert ground.picture.getpixel((3, 3)) == replay_ground.BG
 
 
 def test_routes_go_around_walls():
@@ -102,6 +178,31 @@ def test_players_only_slide_at_a_speed_someone_can_run():
     assert jumped.at == ground.place(0, 0)
 
 
+def test_everyone_starts_at_their_spawn_and_survivors_stay_put():
+    ground = Ground(FakeAssets().map_art('Testmap'))
+    events = [{'k': 'kill', 't': 20_000, 'a': 0, 'v': 1, 'at': [0, 2000],
+               'p': [[0, 0, 0, None]]}]
+    tracks = Tracks(events, ground, ['defense', 'attack'])
+    start = tracks.at(0)
+    assert math.dist(start[0].at, ground.place(1000, -500)) <= 3 * ground.metre + 1
+    assert math.dist(start[1].at, ground.place(1000, 3500)) <= 3 * ground.metre + 1
+    assert start[0].guess == 20_000                         # assumed, so never shown as recorded
+    later = tracks.at(25_000)
+    assert later[0].at == ground.place(0, 0) and later[0].guess == 5000 and 1 not in later
+    # Sides unknown: they wait, as a guess, where they are first seen.
+    waiting = Tracks(events, ground).at(4000)
+    assert waiting[0].at == ground.place(0, 0) and waiting[0].guess == 16_000
+    assert waiting[1].at == ground.place(0, 2000)
+
+
+def test_a_long_moment_parts_at_its_comma():
+    d = ImageDraw.Draw(Image.new('RGB', (10, 10)))
+    font = replay_chart._font(15)
+    assert replay_chart._wrap(d, 'Naginata not traded, help 10 m away', font, 254) == [
+        'Naginata not traded,', 'help 10 m away']
+    assert replay_chart._wrap(d, 'Spike down', font, 254) == ['Spike down']
+
+
 def test_names_the_font_cannot_draw_are_refused():
     assert drawable('Seleção') and drawable('ming 2')
     assert not drawable('🔥ming') and not drawable('a\nb') and not drawable('  ')
@@ -122,11 +223,20 @@ def api(calls, image_host=HOST):
         calls.append(url)
         if 'maps' in url and 'v1' in url:
             return json.dumps({'data': [
-                dict(transform, uuid=UUID, displayName='Sunset', displayIcon=image_host + 'm.png'),
+                dict(transform, uuid=UUID, displayName='Sunset', displayIcon=image_host + 'm.png',
+                     callouts=[{'regionName': 'Spawn', 'superRegionName': 'Attacker Side',
+                                'location': {'x': 1, 'y': 2}},
+                               {'regionName': 'Main', 'superRegionName': 'A'}]),
                 {'uuid': UUID, 'displayName': 'The Range', 'displayIcon': None}]}).encode()
         if 'agents' in url and 'v1' in url:
             return json.dumps({'data': [{'uuid': UUID, 'displayName': 'KAY/O',
                                          'displayIconSmall': image_host + 'a.png'}]}).encode()
+        if 'weapons' in url and 'v1' in url:
+            return json.dumps({'data': [{'uuid': UUID, 'displayName': 'Vandal',
+                                         'killStreamIcon': image_host + 'w.png'}]}).encode()
+        if 'gear' in url and 'v1' in url:
+            return json.dumps({'data': [{'uuid': UUID, 'displayName': 'Heavy Armor',
+                                         'displayIcon': image_host + 'g.png'}]}).encode()
         return icon.getvalue()
     return get
 
@@ -136,12 +246,15 @@ def test_art_is_fetched_once_and_then_read_from_disk(tmp_path):
     art = Assets(tmp_path, api(calls))
     assert art.map_art('sunset').image.size == (1024, 1024)
     assert art.agent_icon('KAY/O').size == (128, 128)
-    assert len(calls) == 4
+    assert art.map_art('sunset').spawns == {'attack': [1, 2]}
+    assert art.weapon_icon('Vandal').size == art.armour_icon('Heavy Armor').size == (8, 8)
+    assert len(calls) == 8                                  # four lists and four pictures
 
     def offline(url, limit):
         raise OSError('offline')
     again = Assets(tmp_path, offline)
     assert again.map_art('Sunset').transform['yMultiplier'] == -1e-4 and again.agent_icon('KAY/O')
+    assert again.weapon_icon('Vandal') and again.weapon_icon(None) is None
     assert again.map_art('Newmap') is None and again.agent_icon(None) is None
     assert again.map_art('Sunset')                          # a failed refresh keeps the old index
 
@@ -150,7 +263,12 @@ def test_an_unknown_map_asks_again_only_once_an_hour(tmp_path):
     calls = []
     art = Assets(tmp_path, api(calls))
     assert art.map_art('Newmap') is None and art.map_art('Newmap') is None
-    assert len(calls) == 2
+    assert len(calls) == 4
+
+
+def test_an_index_from_an_older_version_is_replaced(tmp_path):
+    (tmp_path / 'index.json').write_text('{"maps": {"sunset": {}}, "agents": {}}')
+    assert Assets(tmp_path, api([])).weapon_icon('Vandal')
 
 
 def test_images_only_come_from_the_expected_host(tmp_path):
@@ -175,7 +293,7 @@ def test_a_missing_image_is_not_asked_for_on_every_draw(tmp_path):
 
 def test_a_broken_index_is_refused():
     with pytest.raises(ValueError):
-        parse_index({'data': []}, {'data': []})
+        parse_index(*[{'data': []}] * 4)
 
 
 # --- storage ----------------------------------------------------------------

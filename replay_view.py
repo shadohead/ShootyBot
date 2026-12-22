@@ -1,8 +1,12 @@
-"""The round replay card: any round of a match on its minimap, for the whole stack.
+"""The round replay card: any round of a match as a video, for the whole stack.
 
 One card fits everyone. It names every linked player in the match, tells the
 round from their team's side and marks the moments that mattered. Because
 nobody is singled out, each picture is drawn once and shared by all viewers.
+
+It opens on a still of the round's biggest moment, which is quick to draw, and
+turns into the video on request. The video runs in real time, so the times in
+the card's text are the ones to scrub to.
 
 It follows the trend card's rules: a Components V2 layout whose whole state
 lives in its components' custom ids, so it survives restarts, and a control
@@ -11,6 +15,7 @@ used by someone other than the command's author answers with a private copy.
 
 import asyncio
 import re
+import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -19,6 +24,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 import discord
 
 import replay_chart
+import replay_video
 from database import database_manager
 from replay_assets import assets
 from round_replay import Cast, Story, clock, key_rounds, stories
@@ -31,10 +37,13 @@ STARRED = 5                     # standout rounds marked in the menu
 _MAX_OPTIONS = 25               # Discord's limit for one select menu
 _PICTURE_ONLY = ('help', 'plant', 'defuse')     # tags the sentence beside them already says
 
-# Pictures get their own worker, so a round being animated never holds up a
-# stats chart, and their own small cache, so GIFs never push charts out.
-_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='replay')
-_MAX_CACHE_BYTES = 8 * 1024 * 1024
+# Replays get their own workers, so they never hold up a stats chart and a
+# video being made never holds up a still, and their own small cache, so
+# videos never push charts out.
+_stills = ThreadPoolExecutor(max_workers=1, thread_name_prefix='replay-still')
+_videos = ThreadPoolExecutor(max_workers=1, thread_name_prefix='replay-video')
+_cache_lock = threading.Lock()
+_MAX_CACHE_BYTES = 16 * 1024 * 1024
 _cache: "OrderedDict[Tuple, bytes]" = OrderedDict()
 
 
@@ -62,32 +71,32 @@ _STATE_RE = r'(?P<match_id>[\w-]{1,48}):(?P<round>\d{1,3}):(?P<step>\d{1,3}):(?P
 # ---------------------------------------------------------------------------
 
 def _draw(key: Tuple, fn, args) -> Optional[bytes]:
-    """Runs on the worker, lookup included, so two people asking for the same
+    """Runs on a worker, lookup included, so two people asking for the same
     picture at once still draw it once."""
-    if key in _cache:
-        _cache.move_to_end(key)
-        return _cache[key]
+    with _cache_lock:
+        if key in _cache:
+            _cache.move_to_end(key)
+            return _cache[key]
     picture = fn(*args)
     if picture is None:
         return None
     data = picture.getvalue()
-    _cache[key] = data
-    while sum(map(len, _cache.values())) > _MAX_CACHE_BYTES:
-        _cache.popitem(last=False)
+    with _cache_lock:
+        _cache[key] = data
+        while sum(map(len, _cache.values())) > _MAX_CACHE_BYTES:
+            _cache.popitem(last=False)
     return data
 
 
-async def picture(match_id: str, replay: dict, story: Story, cast: Cast, step: int,
-                  play: bool) -> Optional[bytes]:
-    """The round as a GIF, or one of its moments as a PNG."""
-    names = tuple(sorted(cast.linked.items()))
-    if play:
-        key, fn = (match_id, story.number, None, cast.us, names), replay_chart.render_round
-        args = (replay, story, cast, assets)
+async def picture(match_id: str, replay: dict, story: Story, cast: Cast,
+                  step: Optional[int]) -> Optional[bytes]:
+    """One of the round's moments as a PNG, or with no ``step`` its video."""
+    key = (match_id, story.number, step, cast.us, tuple(sorted(cast.linked.items())))
+    if step is None:
+        worker, fn, args = _videos, replay_video.render_round, (replay, story, cast, assets)
     else:
-        key, fn = (match_id, story.number, step, cast.us, names), replay_chart.render_moment
-        args = (replay, story, cast, step, assets)
-    return await asyncio.get_running_loop().run_in_executor(_worker, _draw, key, fn, args)
+        worker, fn, args = _stills, replay_chart.render_moment, (replay, story, cast, step, assets)
+    return await asyncio.get_running_loop().run_in_executor(worker, _draw, key, fn, args)
 
 
 # ---------------------------------------------------------------------------
@@ -154,9 +163,11 @@ def _notice(text: str) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
 
 
 async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild],
-                               client: discord.Client
+                               client: discord.Client, making: bool = False
                                ) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
-    """Build the card for ``state``. The caller has already deferred."""
+    """Build the card for ``state``. The caller has already deferred.
+
+    ``making`` is the card to show while ``state``'s video is being made."""
     replay = await valorant_client.get_replay(state.match_id)
     if replay is None:
         return _notice("**No replay for this match.**\n"
@@ -173,15 +184,27 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     else:
         story = max(told, key=lambda s: (bool(s.beats), s.weight, s.number))
     last = len(story.beats) - 1
-    step = story.best if state.step == AUTO else max(0, min(state.step, last))
-    state = ReplayState(state.match_id, story.number, max(step, 0), state.play and last >= 0)
+    step = max(0, story.best if state.step == AUTO else min(state.step, last))
+    play = state.play and not making and last >= 0
 
-    data = None
+    data, note = None, ''
     if story.beats:
         try:
-            data = await picture(state.match_id, replay, story, cast, step, state.play)
+            if play:
+                data = await picture(state.match_id, replay, story, cast, None)
+                note = f"Times match the video, so scrub to {clock(story.beats[story.best].t)} " \
+                       "for the big moment."
+                if data is None:
+                    play, note = False, "The video couldn't be made just now."
+            if not play:
+                data = await picture(state.match_id, replay, story, cast, step)
         except Exception as e:
             log_error("drawing a round replay", e)
+        if data is None:
+            note = "The map couldn't be drawn just now, so here is the round in words."
+        elif making:
+            note = "🎬 Making the video. It can take a minute."
+    state = ReplayState(state.match_id, story.number, step, play)
 
     more = ' · '.join(_plain(h) for h in story.headlines[1:4])
     items = [discord.ui.TextDisplay(
@@ -190,21 +213,19 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         + (f"\n-# {more}" if more else ''))]
     files = []
     if data:
-        filename = f"round-{story.number}.{'gif' if state.play else 'png'}"
+        filename = f"round-{story.number}.{'mp4' if play else 'png'}"
         files.append(discord.File(BytesIO(data), filename=filename))
-        what = (f"{_title(story)} played back on the {replay['map']} map" if state.play
+        what = (f"{_title(story)} played back on the {replay['map']} map" if play
                 else f"{clock(story.beats[step].t)}: {story.beats[step].text}")
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
             f"attachment://{filename}", description=what[:1024])))
     if story.beats:
         items.append(discord.ui.TextDisplay(
-            _events(story, None if state.play else step)
-            + ("" if data else "\n-# The map couldn't be drawn just now, "
-                               "so here is the round in words.")))
+            _events(story, None if play else step) + (f"\n-# {note}" if note else '')))
     else:
         items.append(discord.ui.TextDisplay("-# This round has no kill times to replay."))
     items.append(discord.ui.ActionRow(RoundSelect(state, _options(told, story, stars))))
-    items.append(discord.ui.ActionRow(*_buttons(state, len(told), last)))
+    items.append(discord.ui.ActionRow(*_buttons(state, len(told), last, making)))
     return _card(*items), files
 
 
@@ -221,17 +242,19 @@ def _options(told: List[Story], current: Story, stars) -> List[discord.SelectOpt
         emoji='⭐' if s.number in stars else None, default=s is current) for s in shown]
 
 
-def _buttons(state: ReplayState, rounds: int, last: int) -> List['ReplayControl']:
+def _buttons(state: ReplayState, rounds: int, last: int,
+             making: bool = False) -> List['ReplayControl']:
     n, step = state.round, state.step
+    playable = last >= 0 and not making and replay_video.available()
     return [
         ReplayControl('pr', state._replace(round=max(n - 1, 1), step=AUTO),
                       emoji='⏮️', label='Round', disabled=n <= 1),
         ReplayControl('ps', state._replace(step=max(step - 1, 0), play=False),
                       emoji='◀️', label='Back', disabled=state.play or step <= 0),
         ReplayControl('pl', state._replace(play=not state.play),
-                      emoji='⏸️' if state.play else '🎬',
-                      label='Step through' if state.play else 'Play round',
-                      style=discord.ButtonStyle.primary, disabled=last < 0),
+                      emoji='🖼️' if state.play else '🎬',
+                      label='Stills' if state.play else 'Play round',
+                      style=discord.ButtonStyle.primary, disabled=not (state.play or playable)),
         ReplayControl('ns', state._replace(step=step + 1, play=False),
                       emoji='▶️', label='Next', disabled=state.play or step >= last),
         ReplayControl('nr', state._replace(round=n + 1, step=AUTO),
@@ -244,8 +267,9 @@ def _buttons(state: ReplayState, rounds: int, last: int) -> List['ReplayControl'
 # ---------------------------------------------------------------------------
 
 async def apply_state(interaction: discord.Interaction, state: ReplayState) -> None:
-    await show(interaction, lambda: build_replay_message(
-        state, interaction.guild, interaction.client))
+    def build(making=False):
+        return build_replay_message(state, interaction.guild, interaction.client, making)
+    await show(interaction, build, (lambda: build(making=True)) if state.play else None)
 
 
 class RoundSelect(discord.ui.DynamicItem[discord.ui.Select],

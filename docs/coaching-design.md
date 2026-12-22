@@ -299,10 +299,11 @@ It names every linked player in the match and singles nobody out, so each pictur
    Back and Next step through the round, and every step is exact.
    This is the one to use for coaching.
 2. **The round played back.**
-   The whole round as a looping GIF.
-   Snapshots are solid and hold, for longer when the moment matters.
+   The whole round as a video in real time, so 0:53 on the scrub bar is 0:53 in the round.
+   Around the map it shows who is alive, what everyone bought, the kill feed with weapons and headshots, and the key moments.
+   Snapshots are solid.
    Between them, players fade and move along the shortest walkable route, never through walls.
-   The image itself says "Faded = estimated path".
+   The picture itself says "Faded players: position estimated".
 
 The card opens on the round that says most about the match and stars the five standouts.
 These are marked in words, with a shape and a colour:
@@ -329,14 +330,16 @@ It would show where the whole squad died in a match, and later across many games
 
 | | Measured on a Mac |
 |---|---|
-| A 1:46 round, played back in 27 seconds | 0.9 MB, against Discord's 10 MB default for bots |
-| Memory while drawing it | About 50 MB on top of a warmed-up program |
-| Time to draw it | About 1 second, or 0.1 to 0.2 seconds for a still |
+| A 1:17 round as a video | 2.4 MB, against Discord's 10 MB default for bots |
+| The longest round in seven matches, 2:16 | 4.2 MB |
+| Memory while making it | About 40 MB in the bot and 80 to 120 MB in `ffmpeg` |
+| Time to make it | About 2 seconds for the 1:17 round |
 | Saved replay for a whole match | 5 to 15 KB compressed |
 
 The Pi will be several times slower and has not been measured.
 Pictures are drawn on request only, one at a time, on their own worker, and kept in a small cache.
-Pillow does the drawing and already arrives with matplotlib, so there is nothing new to install.
+Pillow does the drawing and already arrives with matplotlib.
+Videos need the system's `ffmpeg`, which `setup_pi_env.sh` installs; without it the card offers stills only.
 Every match processed from the first release on is saved, because raw payloads are evicted and this is what makes old rounds replayable.
 
 ### Where players can work on it
