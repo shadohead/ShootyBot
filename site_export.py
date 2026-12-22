@@ -65,7 +65,8 @@ FACT_COLUMNS = (
 # Tables that hold raw Henrik payloads or bot-only state. They are dropped from
 # the saved state: payloads are large and refetchable, the rest is never used,
 # and what someone is working on is private.
-_STATE_DROP = ('henrik_matches', 'henrik_player_stats', 'match_replays', 'player_goals')
+_STATE_DROP = ('henrik_matches', 'henrik_player_stats', 'match_replays', 'player_goals',
+               'round_threads')
 
 
 class Member(NamedTuple):
