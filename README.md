@@ -67,7 +67,7 @@ cd site && pnpm install && pnpm dev
 ## Development
 
 ```bash
-pytest
+pytest -q --no-cov -n 8
 ```
 
 ```bash
@@ -79,7 +79,8 @@ cd site && pnpm run check && pnpm run test
 ## Deployment
 
 Production runs under launchd on a Mac.
-With `.env` in place, this installs the bot and an update check every 15 minutes for the current user:
+With `.env` in place, this installs the bot and an update check every minute for the current user.
+A new version of main is tested first, waits for a session in progress to finish, and is taken back if the bot doesn't start on it:
 
 ```bash
 ./setup_launchd.sh

@@ -28,7 +28,8 @@ wheels/
 
 # Virtual environments
 *env/
-venv/
+venv
+venvs/
 ENV/
 env/
 .venv
@@ -57,6 +58,8 @@ coverage.xml
 .bot_health
 .active_session
 .last_update_check
+.update_tested
+.update_rejected
 # OS files
 .DS_Store
 .DS_Store?
