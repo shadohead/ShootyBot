@@ -22,6 +22,7 @@ The bot follows a clean, modular architecture:
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
+- **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -739,6 +740,70 @@ Rules that are easy to break:
 - Snapshots occur at kills/plant only, callouts are sparse labels rather than reviewed polygons, and proximity does not imply trade access through walls.
 - Use association wording and "possible lurk", never tactical intent, continuous paths or a recommendation to lurk more.
 - Real full-match/manual-label validation and actual Pi latency/peak-memory measurement remain necessary before claiming classifier accuracy.
+
+### Round Replays (`/shootyreplay`)
+
+`/shootyreplay [member] [games_ago]` and the Replay button under a recap show a match's rounds in the style of a broadcast: minimap, players alive, buys, kill feed and key moments.
+It opens on a still of one recorded moment, and Play turns it into a video to pause and scrub.
+
+- **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
+- **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches.
+- **`replay_assets.py`** - map art and agent icons from valorant-api.com, cached under `DATA_DIR/replay_assets`.
+- **`replay_ground.py`** - the map cropped to where people can walk, routes on it, and where everyone is at any instant.
+- **`replay_chart.py`** - `Painter`, which draws any instant of a round at 1280x720 with Pillow; a still is one frame of the video.
+- **`replay_pace.py`** - pure: how fast the video runs at each point, and the conversion between video and round time.
+- **`replay_magnifier.py`** - pure: which fights are too tight to read on the map, and where their magnifier goes.
+- **`replay_video.py`** - pipes the frames through the system `ffmpeg` into an H.264 MP4.
+- **`replay_view.py`** - the card, its state (`ReplayState`) and controls.
+
+Rules that are easy to break:
+
+- **There is no focus player.**
+  One picture serves the whole stack, so it is drawn once and cached for everyone.
+  Don't add per-player variants; they multiply the drawing by the size of the stack.
+- **Positions exist only at kills, plants and defuses.**
+  A still is exact.
+  Movement between them is a guess: it follows the shortest walkable route, is drawn faded, and the picture says so.
+  Never word it as what someone did.
+- **Only linked players in the server are named.**
+  Everyone else is "teammate Sova" or "enemy Sova", and the saved document holds PUUIDs but no names.
+  Both teams can have the same agent, so a phrase always says whose (`Cast.who`).
+- **Trades use the KAST window** (3 seconds, the killer killed by a teammate).
+  "Not traded" is only said while a teammate was still alive to do it, and the distance beside it is a straight line that ignores walls.
+- **A player seen on the map after dying was revived**, and counts as standing again.
+  `_detect_clutch` in `valorant_client.py` doesn't know about revives, so its clutch count can differ from the replay's.
+- **Kills after a defuse or the detonation decide nothing**: they get no trade, clutch or lead tags.
+- **A round with any untimed kill has no events**, because the order and head count would be guesses.
+- **Good and bad are a shape as well as a colour**, and `_palette` keeps team, spike and mark colours in every palette so saving never shifts them.
+- **Video time is not round time.**
+  The clock stands still on every kill, plant and defuse, runs normally around them and at `FAST` or more in the waits between, so convert with `replay_pace.Pace`, never by adding an offset.
+  Kills at the same instant are shown one after the other.
+  Everything in the picture shows round time (0:00 is when the barriers drop), except that the timeline is spaced like the player's scrub bar.
+  The card lists video times beside a video, because those are the ones to scrub to, and round times beside a still.
+  The picture shows the speed whenever it isn't normal, and players must stay slow enough to follow.
+- **Only one kill is marked on the map at a time**, while the clock stands still, so it is always drawn on exact positions.
+  The killer is larger with a solid name tag, the victim is greyed out with an outlined one, and the arrow between them has the killer's team colour.
+  Don't add other lines or white rings to the map.
+- **A kill among people who are bunched up is shown in a magnifier beside the fight, and the map itself never moves.**
+  Zooming the whole map was tried and dropped: about half of those kills have someone alone elsewhere, and a lurker or the other half of a split went out of sight.
+  The magnifier goes where it covers the fewest players, a fight shares one, and a kill in it is marked only there.
+  Anything drawn on the map goes through `Painter.point`, which works for both.
+- **Before the first event players start at their spawn, and wait where they are first seen when the side is unknown** (overtime without a plant).
+  Both are guesses and are drawn faded.
+- **Henrik gives hits per victim for the whole round, not per bullet**, so the headshot mark means "hit at least one headshot", never "the last shot was one".
+  When one player killed another twice in a round (a revive) the hits can't be split and are left out.
+- **Dying in the spike's explosion is not a death on the scoreboard, but a fall is.**
+  Henrik reports both as a self-kill; `_details` tells them apart by the time since the plant.
+- **`ffmpeg` is a system package** (`setup_pi_env.sh`), and Bullseye has 4.3, so check flags against that version.
+  Without it Play is disabled and stills keep working.
+- Frames are piped one at a time and encoded without look-ahead on two threads, because the Pi has little memory.
+- Stills and videos each have their own worker thread and share their own cache, so a video never blocks a still or a stats chart.
+- A slow video shows a note first (`trend_view.show(..., meanwhile=...)`), and a control used in the meantime wins over the finished video.
+- `ValorantClient._record_positions` saves the replay of every full match it sees.
+  An older match is rebuilt from the raw cache or with one Henrik detail request.
+- `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).
+- Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
+- All state lives in custom ids (`shooty:rep:...:<match>:<round>:<step>:<play>`); round 0 and step 99 mean "the most telling one".
 
 ### Stats Site (`site/`, `site_export.py`)
 

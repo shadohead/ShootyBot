@@ -17,6 +17,7 @@ from match_stats_display import AdvancedStatsButton
 from economy_chart import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
+from replay_view import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
 from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
 from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
@@ -164,6 +165,8 @@ class ShootyBot(commands.Bot):
         self.add_dynamic_items(*INSIGHT_DYNAMIC_ITEMS)
         # Same for the /shootystack card.
         self.add_dynamic_items(*STACK_DYNAMIC_ITEMS)
+        # Same for the /shootyreplay card and the recap's Replay button.
+        self.add_dynamic_items(*REPLAY_DYNAMIC_ITEMS)
         # Finish warming the shared Agg renderer before accepting interactions.
         try:
             await chart_runtime.render(warm_up_charts)
@@ -376,6 +379,7 @@ class ShootyBot(commands.Bot):
             "commands.admin_commands",
             "commands.valorant_commands",
             "commands.trend_commands",
+            "commands.replay_commands",
             "handlers.reaction_handler",
             "handlers.schedule",
             "handlers.queue_controls",

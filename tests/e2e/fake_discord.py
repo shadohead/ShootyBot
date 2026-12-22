@@ -141,7 +141,7 @@ class FakeDiscord:
     # --- lifecycle ---------------------------------------------------------
 
     async def start(self):
-        app = web.Application()
+        app = web.Application(client_max_size=10 * 1024 * 1024)     # Discord's upload limit
         app.router.add_get('/gateway/', self._gateway)
         app.router.add_route('*', '/api/{path:.*}', self._rest)
         self._runner = web.AppRunner(app, shutdown_timeout=0.2)

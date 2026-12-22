@@ -18,7 +18,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, List, NamedTuple, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import discord
 import pytz
@@ -291,10 +291,22 @@ def _owner_id(interaction: discord.Interaction) -> Optional[int]:
     return user.id if user else None
 
 
-async def show(interaction: discord.Interaction,
-               build: Callable[[], Awaitable[Tuple[discord.ui.LayoutView, List[discord.File]]]]
-               ) -> None:
+PATIENCE = 1.5                  # seconds before saying that something takes a while
+
+# Message id -> the control press being answered on it, while one is.
+_latest: Dict[int, object] = {}
+
+
+Builder = Callable[[], Awaitable[Tuple[discord.ui.LayoutView, List[discord.File]]]]
+
+
+async def show(interaction: discord.Interaction, build: Builder,
+               meanwhile: Optional[Builder] = None) -> None:
     """Answer a control with the message ``build`` produces.
+
+    A slow ``build`` can come with ``meanwhile``, a message to show while it
+    takes longer than ``PATIENCE``. Using another control in that time wins
+    over the slow one.
 
     The command's author (or anyone, on a message with no recorded author)
     updates the message in place. Everyone else gets their own private copy so
@@ -304,17 +316,36 @@ async def show(interaction: discord.Interaction,
     message = interaction.message
     private = bool(message and message.flags.ephemeral)
     in_place = private or owner is None or owner == interaction.user.id
+    turn = object()
+    if in_place and message:
+        _latest[message.id] = turn
+    copy = None                 # someone else's private message, once it exists
+
+    async def answer(view, files):
+        nonlocal copy
+        if in_place:
+            await interaction.edit_original_response(view=view, attachments=files)
+        elif copy is None:
+            copy = await interaction.followup.send(
+                view=view, ephemeral=True, **({'files': files} if files else {}))
+            _latest[copy.id] = turn
+        else:
+            await copy.edit(view=view, attachments=files)
+
+    def superseded():
+        shown = message if in_place else copy
+        return shown is not None and _latest.get(shown.id) is not turn
     try:
         if in_place:
             await interaction.response.defer()
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
-        view, files = await build()
-        if in_place:
-            await interaction.edit_original_response(view=view, attachments=files)
-        else:
-            await interaction.followup.send(
-                view=view, ephemeral=True, **({'files': files} if files else {}))
+        result = asyncio.ensure_future(build())
+        if meanwhile and not (await asyncio.wait({result}, timeout=PATIENCE))[0]:
+            await answer(*await meanwhile())
+        view, files = await result
+        if not superseded():
+            await answer(view, files)
     except Exception as e:
         log_error("updating stats view", e)
         try:
@@ -322,6 +353,10 @@ async def show(interaction: discord.Interaction,
                 "Couldn't update the chart. Try again in a moment.", ephemeral=True)
         except discord.HTTPException:
             pass
+    finally:
+        for shown in (message, copy):
+            if shown is not None and _latest.get(shown.id) is turn:
+                del _latest[shown.id]
 
 
 async def apply_state(interaction: discord.Interaction, state: TrendState,

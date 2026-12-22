@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 import discord
+import replay_store
 from data_manager import data_manager
 from config import (HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE,
                     HENRIK_FOLLOW_SERVER_LIMIT, TRENDS_SYNC_INTERVAL_HOURS)
@@ -1921,6 +1922,24 @@ class ValorantClient(BaseAPIClient):
                        side_resolver=self._attacking_team_by_round)
             except Exception as e:
                 log_error(f"recording formations for {match_id}", e)
+            try:
+                if not replay_store.is_current(database_manager, match_id):
+                    replay_store.record(database_manager, match_id, match_data,
+                                        self._attacking_team_by_round)
+            except Exception as e:
+                log_error(f"recording the replay of {match_id}", e)
+
+    async def get_replay(self, match_id: str) -> Optional[Dict[str, Any]]:
+        """A match's compact round replay: the saved one, else built from the
+        cached payload, else from one detail request. None without rounds."""
+        replay = await asyncio.to_thread(replay_store.load, database_manager, match_id)
+        if replay is None:
+            match = await self.get_match_details(match_id)
+            if match:
+                replay = await asyncio.to_thread(
+                    replay_store.record, database_manager, match_id, match,
+                    self._attacking_team_by_round)
+        return replay
 
     def record_match_stats_for_players(self, match_data: Dict[str, Any],
                                        puuids: List[str]) -> int:

@@ -60,9 +60,9 @@ else
     echo "    (dphys-swapfile not present; skipping swap config)"
 fi
 
-echo "==> 3/4  Install system libraries the numpy/matplotlib wheels link against"
+echo "==> 3/4  Install ffmpeg (replay videos) and the libraries the numpy/matplotlib wheels link against"
 apt-get update -qq || true
-apt-get install -y libopenblas0 libgfortran5
+apt-get install -y libopenblas0 libgfortran5 ffmpeg
 
 echo "==> 4/4  (Re)build the virtualenv on ${PYTHON}"
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
