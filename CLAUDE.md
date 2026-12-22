@@ -938,7 +938,8 @@ Rules that are easy to break:
   The same sound has the same level in every video, which already puts the loudest moment of every round within about 1 dB and the average within about 1 LU either way.
   Matching the averages would make the guns louder in a round full of quiet beeps.
 - **To make everything louder or quieter change only `VOLUME`**, which leaves the balance alone.
-  Rounds come out near -28.5 LUFS measured as mono (about 3 more over two speakers), halfway between the version that was "still too loud" and the one 12 dB below it.
+  It is set so that the loudest quarter of a second is no louder on a phone than in the version whose loudest sounds were "way too loud", and the hardest hits are softer.
+  The rest of a round is about 5 dB fuller than it was then, near -32.5 LUFS measured as mono.
   Check a change with `ffmpeg -i round.mp4 -af ebur128=peak=true -f null -`, and by the loudest 10 ms, not the average alone.
 - **What matters more pushes the rest aside** (`_step_aside`): guns step back under a chime, and everything steps back under the announcer.
 - **The kill chime steps up with each kill by the same player in the round**, for both teams, with the other team's quieter.

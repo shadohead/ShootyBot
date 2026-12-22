@@ -80,7 +80,7 @@ RECORDINGS: Dict[str, Recording] = {
 # repeat, so they stay behind the rest.
 GUN, CHIME, THEIR_CHIME, HEADSHOT = 0, 1, -6, -6
 VOICE, DEVICE, BEEP, BLAST = 0, -3, -12, 0
-VOLUME = -25                    # dB: how loud a gun is. Turn everything up or down here
+VOLUME = -29                    # dB: how loud a gun is. Turn everything up or down here
 PUNCH = 3                       # dB an attack may stand above the sound it belongs to,
 CREST = 8                       # and a single sample above that
 LIFT = 6                        # dB: how far quiet moments are brought up
