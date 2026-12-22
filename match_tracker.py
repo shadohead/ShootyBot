@@ -8,7 +8,7 @@ from io import BytesIO
 from typing import Dict, Iterable, List, NamedTuple, Optional, Any
 from valorant_client import valorant_client, ValorantClient, get_player_rank, rank_emoji
 import random
-from utils import log_error, format_time_ago, parse_henrik_timestamp
+from utils import SEND_ERRORS, log_error, format_time_ago, parse_henrik_timestamp
 from context_manager import context_manager
 from database import database_manager
 from match_stats_display import (
@@ -538,8 +538,10 @@ class MatchTracker:
                 f"awaiting mmr-history={[dm['member'].display_name for dm in recap.pending]}")
 
             messages = []
-            for ch in target_channels:
-                messages.append(await ch.send(**recap.message()))
+            for channel in target_channels:
+                message = await self._post_recap(channel, recap, match, discord_members, game_number)
+                if message:
+                    messages.append(message)
 
             if recap.pending and messages and match_id:
                 self._in_background(self._follow_up_rank_ups(
@@ -549,6 +551,27 @@ class MatchTracker:
 
         except Exception as e:
             log_error("sending match results", e)
+
+    async def _post_recap(self, channel, recap: Recap, match: Dict[str, Any],
+                          discord_members: List[Dict], game_number: int
+                          ) -> Optional[discord.Message]:
+        """Post the recap in one channel, all in words where the card can't be sent,
+        for example without the right to attach files. A channel that takes neither
+        doesn't cost the others theirs."""
+        try:
+            try:
+                return await channel.send(**recap.message())
+            except SEND_ERRORS as e:
+                if not recap.card:
+                    raise
+                log_error(f"sending a match card to {channel}, so it goes out in words", e)
+                embed = await self._create_match_embed(match, discord_members, game_number,
+                                                       rank_ups=recap.rank_ups)
+                return await channel.send(
+                    **recap._replace(embed=embed, card=None, headline=None).message())
+        except Exception as e:
+            log_error(f"sending match results to {channel}", e)
+            return None
 
     def _in_background(self, work) -> None:
         task = asyncio.create_task(work)

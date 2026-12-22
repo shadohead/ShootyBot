@@ -1942,6 +1942,11 @@ class ValorantClient(BaseAPIClient):
                     self._attacking_team_by_round)
         return replay
 
+    @staticmethod
+    def _analysed(puuid: str, match_id: str) -> bool:
+        row = database_manager.get_player_match_stats_for_ids(puuid, [match_id]).get(match_id)
+        return bool(row and row['extra'].get('analysis_valid'))
+
     def record_match_stats_for_players(self, match_data: Dict[str, Any],
                                        puuids: Collection[str]) -> int:
         """Compute and persist per-match stat rows for the given players.
@@ -1960,7 +1965,9 @@ class ValorantClient(BaseAPIClient):
             try:
                 row = self.build_match_stats_row(match_data, puuid)
                 if row:
-                    entries.append((puuid, match_id, row))
+                    # Henrik sometimes answers with less than the time before.
+                    if row['extra'].get('analysis_valid') or not self._analysed(puuid, match_id):
+                        entries.append((puuid, match_id, row))
                     # Keep the trend history in step: a match the tracker just
                     # processed shows on /shootytrends without waiting for a sync.
                     light = self.light_row_from_match(match_data, puuid)
