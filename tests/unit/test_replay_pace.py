@@ -54,3 +54,11 @@ def test_time_only_runs_forwards_and_reaches_the_end():
     assert seen == sorted(seen) and seen[0] == (0, -1) and seen[-1][1] == 3
     assert p.result == p.beats[3] + OTHER_MS
     assert p.at(p.length)[0] == pytest.approx(74_000 + RESULT_MS)
+
+
+def test_a_time_in_the_round_is_found_in_the_video():
+    p = pace((10, 'red0', 'blue0'), (10, 'red1', 'blue1'), (60, 'red2', 'blue2'))
+    assert p.when(10_000) == p.beats[0] and p.when(60_000) == p.beats[2]
+    for t in (0, 3_000, 10_050, 30_000, 59_900):
+        assert p.at(p.when(t))[0] == pytest.approx(t)
+    assert p.when(10 ** 9) == p.length
