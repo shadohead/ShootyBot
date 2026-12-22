@@ -78,6 +78,8 @@ class DatabaseManager:
             try:
                 from position_store import init_schema as init_position_schema
                 init_position_schema(conn)
+                from replay_store import init_schema as init_replay_schema
+                init_replay_schema(conn)
 
                 # Users table
                 conn.execute("""
@@ -939,7 +941,7 @@ class DatabaseManager:
                 
                 tables = ['users', 'valorant_accounts', 'sessions', 'session_participants', 'channel_settings', 
                          'match_tracker_state', 'stack_state', 'henrik_matches', 'henrik_player_stats', 'henrik_accounts',
-                         'player_match_light']
+                         'player_match_light', 'match_replays']
                 for table in tables:
                     row = conn.execute(f"SELECT COUNT(*) as count FROM {table}").fetchone()
                     stats[table] = row['count']
@@ -1499,6 +1501,21 @@ class DatabaseManager:
             except Exception as e:
                 logging.error(f"Error getting stack members for {stack_id}: {e}")
                 return []
+            finally:
+                conn.close()
+
+    def get_linked_accounts(self, puuids: List[str]) -> List[Dict[str, Any]]:
+        """Who linked these PUUIDs: discord_id, username and puuid, oldest link first."""
+        if not puuids:
+            return []
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                marks = ','.join('?' * len(puuids))
+                rows = conn.execute(
+                    f"SELECT discord_id, username, puuid FROM valorant_accounts "
+                    f"WHERE puuid IN ({marks}) ORDER BY id", list(puuids)).fetchall()
+                return [dict(r) for r in rows]
             finally:
                 conn.close()
 

@@ -99,6 +99,7 @@ def normalize(raw):
                 k.get("player_locations"),
                 k.get("location"),
             )
+            weapon = (k.get("weapon") or {}).get("name")
         else:
             victim = {
                 "puuid": k.get("victim_puuid"),
@@ -115,6 +116,7 @@ def normalize(raw):
                 k.get("player_locations_on_kill"),
                 k.get("victim_death_location"),
             )
+            weapon = k.get("damage_weapon_name")
         for p in (victim, killer):
             if p.get("puuid") not in roster:
                 player(p)
@@ -125,6 +127,7 @@ def normalize(raw):
             "victim": victim.get("puuid"),
             "killer": killer.get("puuid"),
             "death_location": xy(dead),
+            "weapon": weapon,
         }
 
     rounds = []
@@ -195,6 +198,7 @@ def normalize(raw):
                     "positions": pos,
                     "location": point,
                     "site": site,
+                    "actor": actor.get("puuid"),
                 }
             )
         rounds.append(
@@ -280,6 +284,15 @@ def normalize(raw):
         "roster_ids": roster_ids,
         "format": "v4" if v4 else ("v2/v3" if has_rounds else "kills-only"),
     }
+
+
+def apply_side_resolver(n, data, side_resolver):
+    """Let the production side inference name each v2/v3 round's attackers."""
+    if side_resolver and n["format"] == "v2/v3":
+        inferred = side_resolver(data.get("rounds") or [], n["roster"], n["mode"])
+        for r, attacker in zip(n["rounds"], inferred):
+            if r["side_source"] != "conflicting-side-evidence":
+                r["attacker"] = attacker
 
 
 def region(p, m):
@@ -379,11 +392,7 @@ def analyze_positions(raw, geometry, rules_version=RULES_VERSION, side_resolver=
     data = raw.get("data", raw)
     if isinstance(data, list):
         data = data[0]
-    if side_resolver and n["format"] == "v2/v3":
-        inferred = side_resolver(data.get("rounds") or [], n["roster"], n["mode"])
-        for r, attacker in zip(n["rounds"], inferred):
-            if r["side_source"] != "conflicting-side-evidence":
-                r["attacker"] = attacker
+    apply_side_resolver(n, data, side_resolver)
     maps = geometry.get("maps", []) if isinstance(geometry, dict) else geometry
     map_ref = n["metadata"].get("map")
     refs = (

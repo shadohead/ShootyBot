@@ -23,6 +23,7 @@ import chart_runtime
 from valorant_client import valorant_client
 from database import database_manager
 from economy_chart import render_economy_chart, pick_squad_team
+from replay_view import ReplayButton
 from utils import log_error
 
 logger = logging.getLogger(__name__)
@@ -273,11 +274,13 @@ class AdvancedStatsButton(
 
 
 def recap_view(match_id: Optional[str]) -> Optional[discord.ui.View]:
-    """A view carrying the Advanced Stats button, or None without a match id."""
+    """A view carrying the Advanced Stats and Replay buttons, or None without
+    a match id."""
     if not match_id:
         return None
     view = discord.ui.View(timeout=None)
     view.add_item(AdvancedStatsButton(match_id))
+    view.add_item(ReplayButton(match_id))
     return view
 
 
