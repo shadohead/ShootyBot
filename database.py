@@ -80,6 +80,8 @@ class DatabaseManager:
                 init_position_schema(conn)
                 from replay_store import init_schema as init_replay_schema
                 init_replay_schema(conn)
+                from coach_store import init_schema as init_coach_schema
+                init_coach_schema(conn)
 
                 # Users table
                 conn.execute("""
