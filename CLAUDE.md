@@ -25,6 +25,7 @@ The bot follows a clean, modular architecture:
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The pictures behind `/shootystats`, `/shootycompare` and `/shootyleaderboard` (see "Player Card, Comparison and Leaderboard")
+- **sessions.py / session_card.py / session_view.py**: The recap of a session after `/stend`, and `/shootyhistory` (see "Session Recap")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them after a match (see "Every Round's Video")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap, `/shootycoach` (see "Coaching")
@@ -834,7 +835,7 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 
 - **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
 - **`match_awards.py`** - pure: one award for each squad member.
-- **`match_card.py`** - draws the recap's picture with Pillow, and holds the shared pieces (`Art`, `Columns`, `rounds_strip`).
+- **`match_card.py`** - draws the recap's picture with Pillow, and holds the pieces other pictures share (`Art`, `head`, `row`, `table_head`, `Columns`, `rounds_strip`).
 - **`match_page.py`** - draws the page's views.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`MatchTracker._build_recap`** - puts the recap together for every way to post one, and `Recap.message()` gives fresh arguments for each send.
@@ -883,6 +884,32 @@ Rules that are easy to break:
   `shooty:leaderboard` is also under the embeds from before the picture.
   Those can't turn into one, so they answer privately, and `_RENAMED` knows the values they send.
 - **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW`, `VERSUS` or `BOARD`.
+
+### Session Recap (`/stend`, `/shootyhistory`)
+
+`/stend` and the End button post one picture of the session: its matches, everyone's totals next to their usual, what it did to their rank, and the coach's lines.
+`/shootyhistory` lists the channel's sessions the same way, and a select opens any of them.
+
+- **`sessions.py`** - pure apart from the query for a channel's sessions: which matches belong to one, who was in the squad, totals, ranks.
+- **`session_card.py`** - draws the recap and the list, with the match card's `head`, `row` and `table_head`.
+- **`session_view.py`** - looks everything up, asks Henrik after a session that just ended, and has the messages and their controls.
+
+Rules that are easy to break:
+
+- **A session's matches are those its players had together**, from 10 minutes before it to 5 after.
+  A queued player's solo games only count when nothing was played together.
+- **Most sessions are never ended.**
+  One is over when the channel's next one starts, and its end is only shown when it was within two hours of the last match.
+- **A saved match doesn't say who was in a party.**
+  Unlinked teammates are shown when they played next to `FULL_PARTY` linked players, or in most of several matches; anybody else was matched with them.
+- **Whoever played less than half of the matches comes last**, and gold goes to the best of the others.
+  Fewest deaths only counts when everyone played the same number of matches.
+- **The coach judges a session's matches together** (`coach_recap.about`), with the same bar and words as one match.
+- **What is saved is posted at once** (`trend_view.post`), and the new ranks and any missing match are edited in within `ASK_SECONDS`.
+  RR changes aren't saved, so an older session shows only the rank, read from the next match's replay.
+- **A channel that refuses the picture gets the recap in words**, so keep `_in_words` complete.
+- **Ids**: `shooty:session:open:<channel>:<page>` and `shooty:session:list:<channel>:<page>`.
+  Whoever ran `/shootyhistory` changes the card in place, anybody else gets a private one.
 
 ### Round Replays (`/shootyreplay`)
 
@@ -1065,9 +1092,10 @@ The measurements behind the rules are in `docs/coaching-design.md`.
 - **What to work on is public, like what went well.**
   Say it as something to work on, never as a joke at someone's expense, and never call one game a trend.
   Cards are written so that anybody can read them: they name the player and never say "you".
-- **A recap's lines** (`coach_recap.notes`, one `Note` each) are the stat furthest above usual, the one furthest below, and the goal.
+- **A recap's lines** (`coach_recap.notes` for a match, `about` for a session; one `Note` each) are the stat furthest above usual, the one furthest below, and the goal.
   A stat needs `coach.STANDOUT` spreads both with and without allowing for the scoreline, whichever stat it is, so losing badly together gives nobody a line.
   That is two or three players of five once their games are analysed.
+  How a goal stands is said under its newest game only, because it is about today.
   A verdict that is due is settled there, after checking for missing games.
   Up and down differ by shape, not only by colour.
 - **A control changes the goal of whoever pressed it, never someone else's** (`coach_view._change`).
