@@ -28,6 +28,7 @@ class Recap(NamedTuple):
     match_id: Optional[str]
     rank_ups: Dict[Any, Optional[str]]  # member id to new tier
     pending: List[Dict]                 # squad members whose new rank isn't known yet
+    notes: coach_recap.Notes            # what the coach says about each player
     card: Optional[MatchCard] = None
     headline: Optional[str] = None      # goes with the card, for notifications
 
@@ -564,8 +565,8 @@ class MatchTracker:
                 if not recap.card:
                     raise
                 log_error(f"sending a match card to {channel}, so it goes out in words", e)
-                embed = await self._create_match_embed(match, discord_members, game_number,
-                                                       rank_ups=recap.rank_ups)
+                embed = await self._in_words(match, discord_members, game_number,
+                                             recap.rank_ups, recap.notes)
                 return await channel.send(
                     **recap._replace(embed=embed, card=None, headline=None).message())
         except Exception as e:
@@ -603,14 +604,22 @@ class MatchTracker:
         if card:
             try:
                 embed = self._card_embed(match, squad, card, game_number, rank_ups, notes)
-                return Recap(embed, match_id, rank_ups, pending, card,
+                return Recap(embed, match_id, rank_ups, pending, notes, card,
                              headline(card.played, card.facts.replay['map'] or "an unknown map"))
             except Exception as e:
                 log_error("writing the words under a match card", e)
+        embed = await self._in_words(match, discord_members, game_number, rank_ups, notes)
+        return Recap(embed, match_id, rank_ups, pending, notes)
+
+    async def _in_words(self, match: dict, discord_members: List[Dict], game_number: int,
+                        rank_ups: Dict[Any, Optional[str]], notes: coach_recap.Notes
+                        ) -> discord.Embed:
+        """The whole recap for when there is no card."""
         embed = await self._create_match_embed(match, discord_members, game_number,
                                                rank_ups=rank_ups)
-        self._add_notes(embed, squad, notes, drawn=False)
-        return Recap(embed, match_id, rank_ups, pending)
+        self._add_notes(embed, discord_members + self._unlinked_teammates(match, discord_members),
+                        notes, drawn=False)
+        return embed
 
     async def _notes(self, match_id: Optional[str], puuids: Iterable[str]) -> coach_recap.Notes:
         """What the coach says about each player, by PUUID. The recap goes out
