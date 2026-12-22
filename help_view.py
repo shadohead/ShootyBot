@@ -76,7 +76,7 @@ Press the same one again to leave.
 `/shootywho` - Who's playing now
 `/shootylastmatch [member]` - The latest match
 `/shootyreplay [member] [games_ago]` - A match's rounds on the map
-`/shootyhistory [limit]` - This channel's sessions
+`/shootyhistory` - This channel's sessions, any of them to open
 `/shootyinfo` - API status
 
 -# Right-click someone, then Apps, to see their stats, trends or a comparison privately."""),
