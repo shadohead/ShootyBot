@@ -131,7 +131,7 @@ def test_words_over_the_map_move_out_of_a_magnifiers_way():
 
 
 @pytest.mark.parametrize('killer,victim,starts', [
-    ('runic', 'BeeHappy', ('runic', 'BeeHappy')),
+    ('runic', 'Harry S.', ('runic', 'Harry S.')),           # fits once both are smaller
     ('runic', 'HARMFULHALIBUT92', ('runic', 'HARM')),       # only the long one is cut
     ('HARMFULHALIBUT92', 'runic', ('HARM', 'runic')),
     ('drk knight dummo', 'StealthShampoo', ('drk', 'Stea'))])

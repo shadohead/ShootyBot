@@ -1,0 +1,58 @@
+# Runs the bot's tests for every pull request and every push to main.
+#
+# It uses GitHub's machines, never the Mac that runs the bot: this repository is
+# public, and anyone can open a pull request. The Mac tests a new version of
+# main once more by itself before the bot gets it (deploy/update_mac.sh).
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bot:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04 # newer ones have no Python 3.9
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Mac runs 3.12 and the standby Raspberry Pi 3.9.
+        python: ['3.12', '3.9']
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+
+      - name: Install the bot's packages
+        run: pip install -r requirements.txt
+
+      - name: Test
+        run: python -m pytest -q --no-cov -n auto
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Python
+        run: pipx run ruff==0.12.3 check --output-format github .
+
+      - name: Shell scripts
+        run: shellcheck -S warning deploy/*.sh setup_launchd.sh

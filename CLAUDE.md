@@ -35,7 +35,7 @@ pip install -r requirements.txt
 python3 bot.py  # Linux/Mac
 py -3 .\bot.py  # Windows
 
-# Production on a Mac: installs the bot + every-15-min update check as launchd agents
+# Production on a Mac: installs the bot + an update check every minute as launchd agents
 ./setup_launchd.sh
 launchctl kickstart -k gui/$(id -u)/com.shootybot.bot   # restart it by hand
 tail -f bot.log update.log
@@ -57,7 +57,8 @@ tail -f update.log                 # Monitor auto-update logs
 tail -f cron.log                   # Monitor cron execution logs
 
 # Run tests
-pytest                           # Run all tests
+pytest -q --no-cov -n 8          # Run all tests side by side, in about 20 seconds
+pytest                           # Run all tests one by one, with coverage
 pytest --cov=. --cov-report=html  # Run with coverage report
 pytest tests/unit/test_*.py -v    # Run specific test files
 
@@ -68,7 +69,7 @@ python3 migrate_to_sqlite.py --backup  # Migrate from JSON to SQLite with backup
 
 ## Testing
 
-**Comprehensive unit test suite available** (75+ tests):
+**Comprehensive test suite available** (1,100+ tests):
 
 ### Test Commands:
 ```bash
@@ -148,12 +149,14 @@ It moved there from a Raspberry Pi 3 B+ on 2026-12-22, because a round video too
 
 - **`setup_launchd.sh`** installs two agents of the logged-in user from `deploy/`: `com.shootybot.bot` and `com.shootybot.update`.
   Run it again by hand after either plist changed; the updater only logs that it is needed, because it can't replace itself.
+- **Every merge to main goes live within about a minute**, after the tests have passed there.
+  See "Update cadence (launchd on the Mac)".
 - **launchd relaunches a bot that exits, and the updater restarts one that is stuck** (`.bot_health` older than 15 minutes).
 - **The bot holds a `caffeinate` assertion**, so the Mac doesn't fall asleep under it.
 - **Agents start at login, not at boot.**
   After a restart or a power cut the bot is down until somebody logs in.
 - **This computer runs other things.**
-  Never stop a process by name here, and never assume a `bot.py` is ours: `bot.other_instance` and `under_launchd` both compare folders.
+  Never stop a process by name here, and never assume a `bot.py` is ours: `bot.other_instance` and `runs_the_bot` both compare folders.
 - **Only one machine may run the bot.**
   Two with the same token both answer everything.
 - **The Pi is a switched-off standby**: its services are disabled and its cron jobs removed, but its folder, `.env` and an older database are still there.
@@ -181,10 +184,26 @@ ShootyBot self-updates from GitHub and survives restarts without losing an
 in-progress session. Two cooperating mechanisms:
 
 ### Update cadence (launchd on the Mac)
-- `com.shootybot.update` runs the same `run_python_script.sh --force-update` at minute 0, 15, 30 and 45, with the same session guard.
-  It restarts the bot with `launchctl kickstart -k`, and only when launchd runs the bot from the script's own folder.
-- A pull that fails leaves the running bot alone.
-- It also cuts `bot.log` and `update.log` back when they pass 20 MB, since launchd never rotates them.
+- `com.shootybot.update` runs `deploy/update_mac.sh` every minute, and it does nothing unless launchd runs the bot from the script's own folder.
+- **A new version is tested first**, in a temporary copy without the bot's keys or data (about 25 seconds).
+  One that fails is left alone for an hour, in case it was bad luck, or until there is a newer one.
+  `test.log` has the details, and `rm .update_rejected` retries at once.
+- **It then waits for a session in progress to end**, with the same `.active_session` marker as on Linux.
+- **A version the bot doesn't come up on is taken back**: the bot has 2 minutes to write `.active_session`, which it does once connected.
+  If the previous version doesn't come up either, Discord is to blame and the new one is tried again after an hour.
+- **Each version of `requirements.txt` has its own packages** in `venvs/`, and `venv` points at the ones in use.
+  So the new ones are installed and tested before the bot gets them, and going back needs no installing.
+- Changes the bot doesn't run (`NOT_THE_BOT`: docs, the site, tests) are pulled without tests or a restart.
+- `update.log` only gets a line when something happens.
+  It and `bot.log` are cut back when they pass 20 MB, since launchd never rotates them.
+
+### Checks on GitHub
+- `.github/workflows/tests.yml` runs the tests on Python 3.12 and 3.9 and the lint (`ruff.toml`) for every pull request and every push to main.
+- **Never add the Mac as a self-hosted runner.**
+  This repository is public, so a stranger's pull request could then run code on it.
+- **Tests never see the bot's keys or data** (`tests/conftest.py`), also when they run beside a live bot.
+  `LIVE_TESTS=1 pytest --no-cov tests/integration/test_match_stats.py` keeps the keys and compares with a real match.
+- **Test names must be the same in every process**, or `pytest -n` refuses to start: give a parameter an `id` when it holds a time or anything random.
 
 ### Update cadence (systemd)
 - **`deploy/shootybot-update.timer`** fires **every 15 minutes** (`OnCalendar=*:0/15`)
@@ -461,11 +480,11 @@ python3 test_database_fast.py
 - [ ] Configuration externalized appropriately
 
 ### Release Process:
-1. Run full test suite: `pytest --cov=. --cov-report=html`
-2. Test manually with real Discord server
-3. Update version/changelog if applicable
-4. Commit with descriptive commit message
-5. Deploy to production with proper process management
+1. Run the full test suite: `pytest -q --no-cov -n 8`, and `ruff check .`
+2. Update version/changelog if applicable
+3. Open a pull request and wait for its checks
+4. Merge it: the bot runs it about a minute later, or once the session in progress ends
+5. Look at `update.log` on the host, which says "Running" with the version
 
 ## Henrik API Usage Architecture
 

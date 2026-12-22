@@ -1,4 +1,3 @@
-import pytest
 from freezegun import freeze_time
 
 from data_manager import SessionData

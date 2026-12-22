@@ -4,7 +4,7 @@ import os
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Union, Optional, Any, Dict, Callable, Awaitable, TypeVar
+from typing import Optional, Any, Callable, Awaitable, TypeVar
 import discord
 import asyncio
 from functools import wraps

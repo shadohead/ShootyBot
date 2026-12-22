@@ -8,7 +8,7 @@ import pytest
 
 import handlers.reaction_handler as reactions
 from config import EMOJI
-from tests.unit.test_party_snapshot_recovery import world
+from tests.unit.test_party_snapshot_recovery import world  # noqa: F401 (fixture)
 
 
 @pytest.fixture

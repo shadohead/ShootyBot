@@ -1,6 +1,6 @@
 """Tests for party_commands.py"""
 import pytest
-from unittest.mock import Mock, MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch, AsyncMock
 
 from commands.party_commands import PartyCommands
 

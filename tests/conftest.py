@@ -1,9 +1,20 @@
 import pytest
 from unittest.mock import Mock, AsyncMock
 from datetime import datetime
+import atexit
 import tempfile
 import os
 import shutil
+
+# Tests may run beside a live bot, so they never get its data or its keys: config
+# reads these before any .env. Every process has its own folder, so they can also
+# run side by side (pytest -n 8). LIVE_TESTS=1 keeps the keys, for the tests that
+# compare with real matches.
+os.environ['DATA_DIR'] = tempfile.mkdtemp(prefix='shootybot-tests-')
+atexit.register(shutil.rmtree, os.environ['DATA_DIR'], ignore_errors=True)
+if not os.getenv('LIVE_TESTS'):
+    os.environ['BOT_TOKEN'] = os.environ['HENRIK_API_KEY'] = ''
+
 import config
 import database
 import data_manager
