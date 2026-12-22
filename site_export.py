@@ -43,21 +43,21 @@ ROW_COLUMNS = (
     'kills', 'deaths', 'assists', 'score', 'headshots', 'bodyshots', 'legshots',
     'damage_made', 'damage_received', 'won', 'rounds_played', 'team',
     'has_rich', 'kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-    'multikills_3k', 'multikills_4k', 'multikills_5k',
+    'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k',
     'pistol_rounds_won', 'pistol_rounds_played', 'practice_covered',
     'analysis_version', 'analysis_valid', 'observed_rounds', 'has_sides',
     'atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
     'def_rounds', 'def_wins', 'def_kills', 'def_deaths',
 )
 EXTRA_COLUMNS = (
-    'multikills_2k', 'eco_rounds_won', 'eco_rounds_played',
+    'eco_rounds_won', 'eco_rounds_played',
     'clutches_attempted', 'clutches_won', 'weapon_kills',
     'plants', 'defuses', 'ninja_defuses', 'money_spent', 'loadout_value_total',
     'rounds_with_economy', 'most_expensive_death', 'fastest_kill_ms',
     'longest_kill_distance', 'friendly_fire_damage', 'friendly_fire_received',
     'afk_rounds', 'ability_casts',
 )
-_EXTRA_FROM_ROW = ('multikills_2k', 'eco_rounds_won', 'eco_rounds_played')
+_EXTRA_FROM_ROW = ('eco_rounds_won', 'eco_rounds_played')
 _CLUTCH_KEYS = ('1v1', '1v2', '1v3', '1v4', '1v5')
 # Formation fact fields the site reads (see position_insights).
 FACT_COLUMNS = (

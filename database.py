@@ -1402,6 +1402,7 @@ class DatabaseManager:
                            s.first_bloods AS first_bloods,
                            s.first_deaths AS first_deaths,
                            s.rounds_survived AS rounds_survived,
+                           s.multikills_2k AS multikills_2k,
                            s.multikills_3k AS multikills_3k,
                            s.multikills_4k AS multikills_4k,
                            s.multikills_5k AS multikills_5k,
@@ -1453,7 +1454,7 @@ class DatabaseManager:
                                   and bool(extra.get('atk_rounds') or extra.get('def_rounds')))
         if not result['has_rich']:
             for field in ('kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-                          'multikills_3k', 'multikills_4k', 'multikills_5k',
+                          'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k',
                           'pistol_rounds_won', 'pistol_rounds_played'):
                 result[field] = None
         for field in self._SIDE_FIELDS:

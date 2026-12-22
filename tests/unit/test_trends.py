@@ -106,6 +106,24 @@ class TestStats:
         # Only the analysed match's rounds are in the denominator
         assert trends.STATS['kast'].compute(rich) == pytest.approx(75)
 
+    def test_round_stats_pool_over_the_rounds_they_were_seen_in(self):
+        rows = [row(rounds=20, assists=6, has_rich=1, first_deaths=3, multikills_2k=4,
+                    multikills_3k=1, multikills_4k=1, multikills_5k=0),
+                row(rounds=30, assists=4, has_rich=1, first_deaths=2, multikills_2k=2,
+                    multikills_3k=0, multikills_4k=0, multikills_5k=2),
+                row(rounds=25, assists=5, first_deaths=None),         # not analysed
+                row('deathmatch', rounds=None, assists=9)]            # no rounds at all
+        totals = trends.accumulate(rows)
+        assert trends.STATS['fdr'].compute(totals) == 10              # 5 of 50 rounds
+        assert trends.STATS['mk2'].compute(totals) == 20              # 10 of 50 rounds
+        assert trends.STATS['apr'].compute(totals) == 0.2             # 15 in 75 rounds
+        for key in ('fdr', 'mk2', 'apr'):
+            assert not trends.totals_contribute(key, trends.accumulate(rows[3:]))
+            assert trends.STATS[key].compute(trends.accumulate(rows[3:])) is None
+
+    def test_the_stats_fit_in_one_discord_menu(self):
+        assert len(trends.STATS) <= 25
+
     def test_every_rich_stat_is_registered(self):
         assert trends.RICH_STATS <= set(trends.STATS)
 
@@ -376,12 +394,13 @@ class TestLightStorage:
         assert temp_db.store_player_match_light_bulk([('p1', 'm1', light), ('p1', 'm2', other)]) == 2
         temp_db.store_player_match_stats('p1', 'm2', {
             'mode': 'competitive', 'started_at': other['started_at'], 'rounds_played': 20,
-            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1,
+            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1, 'multikills_2k': 4,
             'extra': {'analysis_version': trends.ANALYSIS_VERSION, 'analysis_valid': True}})
 
         rows = temp_db.get_trend_rows(['p1'])
         assert [r['match_id'] for r in rows] == ['m1', 'm2']
         assert (rows[0]['has_rich'], rows[0]['kast_rounds']) == (0, None)
+        assert (rows[0]['multikills_2k'], rows[1]['multikills_2k']) == (None, 4)
         assert (rows[1]['has_rich'], rows[1]['kast_rounds'], rows[1]['first_bloods']) == (1, 15, 3)
         assert temp_db.get_known_light_match_ids('p1', ['m1', 'zzz']) == {'m1'}
         assert temp_db.count_player_match_light('p1') == 2

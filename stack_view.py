@@ -494,9 +494,13 @@ def _trend(scope: _Scope) -> _Finding:
                    if round(sign * t.overall, stat.decimals)
                    == round(best, stat.decimals)]
         if len(leaders) > 1:
-            title = f"Members are level at the top on {stat.label} with the stack"
+            title = (f"Members are level at the top on {stat.label} with the stack"
+                     if stat.higher_is_better
+                     else f"Members share the lowest {stat.label} with the stack")
         else:
-            title = f"{short[leaders[0].member_id]} leads the stack on {stat.label}"
+            leader = short[leaders[0].member_id]
+            title = (f"{leader} leads the stack on {stat.label}" if stat.higher_is_better
+                     else f"{leader} has the lowest {stat.label} with the stack")
     else:
         title = f"Not enough stack games to rank {stat.label} yet"
 

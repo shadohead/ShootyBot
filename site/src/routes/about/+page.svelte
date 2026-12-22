@@ -176,7 +176,8 @@
     <ul>
       <li>KAST counts a trade when a teammate kills the player's killer within 3 seconds.</li>
       <li>Survival counts rounds in which the player never died, whatever else happened in them.</li>
-      <li>Multikills are rounds with three or more kills. Killing yourself is not a kill.</li>
+      <li>Multikills are rounds with three or more kills; 2+ kill rounds also count the doubles. Killing yourself is not a kill.</li>
+      <li>First death % is how often the player was the round's first kill for the enemy, so lower is better.</li>
       <li>Pistol rounds are the first round of each half; overtime has none.</li>
       <li>A low-buy round is one bought under 2,000 credits, pistol rounds included.</li>
       <li>Days and weeks follow {meta.timezone} time.</li>
