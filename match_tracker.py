@@ -14,7 +14,7 @@ from match_stats_display import (
     recap_view,
 )
 from config import RECAP_ROUNDS
-from replay_view import build_recap_rounds
+import replay_posts
 
 class UnlinkedPlayer:
     """Stand-in for a squad teammate who hasn't linked a Discord account.
@@ -518,19 +518,13 @@ class MatchTracker:
 
     async def _post_rounds(self, recaps: List[discord.Message], guild: discord.Guild,
                            match_id: str) -> None:
-        """Reply to each recap with the rounds worth watching. Making the videos
-        takes a while, so the recap never waits for them."""
-        for recap in recaps:
-            try:
-                rounds = await build_recap_rounds(match_id, guild, self.bot)
-                if rounds is None:
-                    logging.info(f"No round of match {match_id} can be shown")
-                    return
-                view, files = rounds
-                await recap.reply(view=view, files=files, silent=True, mention_author=False)
-            except Exception as e:
-                log_error("posting a recap's rounds", e)
-    
+        """Follow each recap with the rounds worth watching and a thread with all
+        of them. Making the videos takes a while, so the recap never waits."""
+        try:
+            await replay_posts.follow(recaps, match_id, guild, self.bot)
+        except Exception as e:
+            log_error("posting a recap's rounds", e)
+
     async def _create_match_embed(self, match: dict, discord_members: List[Dict], game_number: int = 1,
                                   rank_ups: Optional[Dict[Any, Optional[str]]] = None) -> discord.Embed:
         """Create a fun match results embed.
