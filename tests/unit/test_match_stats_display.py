@@ -98,8 +98,8 @@ def test_recap_view_none_without_match_id():
 def test_recap_view_encodes_match_id_in_button():
     view = msd.recap_view('match-xyz')
     assert view is not None
-    button = view.children[0]
-    assert button.custom_id == 'shooty:advstats:match-xyz'
+    assert [button.custom_id for button in view.children] == [
+        'shooty:advstats:match-xyz', 'shooty:replay:match-xyz']
 
 
 def test_recap_view_from_embed_extracts_match_id():

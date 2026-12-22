@@ -35,6 +35,7 @@ TOPICS = {
 `/shootystats` · `/shootystatsdetailed` · `/shootyrank`
 `/shootytrends` · `/shootyinsights` · `/shootystack`
 `/shootycompare` · `/shootyleaderboard` · `/shootywho`
+`/shootyreplay` - Your last match's rounds on the map
 
 **⚙️ Channel**
 `/shootysetup` - Role, voice channel, game and size in one place
@@ -77,6 +78,7 @@ Press the same one again to leave.
 **🎮 Matches**
 `/shootywho` - Who's playing now
 `/shootylastmatch [member]` - The latest match
+`/shootyreplay [member] [games_ago]` - A match's rounds on the map
 `/shootyhistory [limit]` - This channel's sessions
 `/shootyinfo` - API status
 

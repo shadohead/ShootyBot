@@ -22,6 +22,7 @@ The bot follows a clean, modular architecture:
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
+- **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -739,6 +740,43 @@ Rules that are easy to break:
 - Snapshots occur at kills/plant only, callouts are sparse labels rather than reviewed polygons, and proximity does not imply trade access through walls.
 - Use association wording and "possible lurk", never tactical intent, continuous paths or a recommendation to lurk more.
 - Real full-match/manual-label validation and actual Pi latency/peak-memory measurement remain necessary before claiming classifier accuracy.
+
+### Round Replays (`/shootyreplay`)
+
+`/shootyreplay [member] [games_ago]` and the Replay button under a recap show a match's rounds on the minimap, one recorded moment at a time or played back as a GIF.
+
+- **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
+- **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches.
+- **`replay_assets.py`** - map art and agent icons from valorant-api.com, cached under `DATA_DIR/replay_assets`.
+- **`replay_chart.py`** - the Pillow renderer for stills and GIFs.
+- **`replay_view.py`** - the card, its state (`ReplayState`) and controls.
+
+Rules that are easy to break:
+
+- **There is no focus player.**
+  One picture serves the whole stack, so it is drawn once and cached for everyone.
+  Don't add per-player variants; they multiply the drawing by the size of the stack.
+- **Positions exist only at kills, plants and defuses.**
+  A still is exact.
+  Movement between them is a guess: it follows the shortest walkable route, is drawn faded, and the picture says so.
+  Never word it as what someone did.
+- **Only linked players in the server are named.**
+  Everyone else is "teammate Sova" or "enemy Sova", and the saved document holds PUUIDs but no names.
+  Both teams can have the same agent, so a phrase always says whose (`Cast.who`).
+- **Trades use the KAST window** (3 seconds, the killer killed by a teammate).
+  "Not traded" is only said while a teammate was still alive to do it, and the distance beside it is a straight line that ignores walls.
+- **A player seen on the map after dying was revived**, and counts as standing again.
+  `_detect_clutch` in `valorant_client.py` doesn't know about revives, so its clutch count can differ from the replay's.
+- **Kills after a defuse or the detonation decide nothing**: they get no trade, clutch or lead tags.
+- **A round with any untimed kill has no events**, because the order and head count would be guesses.
+- **Good and bad are a shape as well as a colour**, and `_palette` keeps team, spike and mark colours in every palette so saving never shifts them.
+- **GIFs are written by `_Gif`, not Pillow's `save_all`**, which holds every frame in memory until the end.
+- Drawing has its own worker thread and its own cache, so a GIF never blocks a stats chart or pushes charts out.
+- `ValorantClient._record_positions` saves the replay of every full match it sees.
+  An older match is rebuilt from the raw cache or with one Henrik detail request.
+- `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).
+- Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
+- All state lives in custom ids (`shooty:rep:...:<match>:<round>:<step>:<play>`); round 0 and step 99 mean "the most telling one".
 
 ### Stats Site (`site/`, `site_export.py`)
 
