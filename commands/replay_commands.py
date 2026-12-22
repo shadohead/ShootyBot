@@ -1,20 +1,51 @@
-"""``/shootyreplay``: a match's rounds on the minimap, for the whole stack."""
+"""``/shootyreplay``: a match's rounds on the minimap, for the whole stack, and
+the background job that makes the videos of past matches."""
 
+import asyncio
 from typing import Optional
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
+import config
 import trends
 from base_commands import BaseCommandCog
-from replay_view import ReplayState, build_replay_message
+from replay_filler import Filler
+from replay_studio import studio
+from replay_view import ReplayState, open_replay
 from round_replay import ROUND_MODES
 from trend_view import load_player_data, missing_history_text
+
+_SETTLE_SECONDS = 60            # after connecting, before past matches get their videos
 
 
 class ReplayCommands(BaseCommandCog):
     """Round replays."""
+
+    async def cog_load(self) -> None:
+        await super().cog_load()
+        self.filler = Filler(self.bot)
+        if config.REPLAY_VIDEOS_GB > 0:
+            self.fill_library.start()
+
+    async def cog_unload(self) -> None:
+        self.fill_library.cancel()
+        await studio.close()
+        await super().cog_unload()
+
+    @tasks.loop(minutes=20)
+    async def fill_library(self) -> None:
+        """Make what is missing: older matches, and any a restart cut short."""
+        try:
+            await self.filler.fill()
+        except Exception as e:
+            self.logger.error(f"Error filling the video library: {e}")
+
+    @fill_library.before_loop
+    async def _before_fill(self) -> None:
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(_SETTLE_SECONDS)
 
     @commands.hybrid_command(
         name="shootyreplay",
@@ -45,9 +76,7 @@ class ReplayCommands(BaseCommandCog):
                     f"{data.name} has {len(matches)} saved "
                     f"{'match' if len(matches) == 1 else 'matches'} with rounds.")
                 return
-            view, files = await build_replay_message(
-                ReplayState(matches[games_ago]), ctx.guild, self.bot)
-            await ctx.send(view=view, **({'files': files} if files else {}))
+            await open_replay(ctx.send, ReplayState(matches[games_ago]), ctx.guild, self.bot)
         except Exception as e:
             self.logger.error(f"Error in shootyreplay command: {e}")
             await self.send_error_embed(ctx, "Error Opening Replay", str(e))

@@ -9,7 +9,8 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
   `/shootylastmatch` posts the recap of the last match again.
 - **Round replays**: `/shootyreplay` shows a match's rounds like a broadcast for the whole stack: a video of the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
-  After each match the best round won and the most telling one lost are posted under the recap by themselves, with a menu for any other round.
+  After each match the best round won and the most telling one lost are posted under the recap by themselves, and every round goes in a thread to scroll through.
+  Videos of past matches are made in quiet times, so they open at once.
   Everyone in the channel sees the same replay, and anyone can step through it.
   Videos need `ffmpeg` on the host.
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.

@@ -18,8 +18,7 @@ from match_stats_display import (
 from match_awards import GUNS
 from match_view import MatchCard, headline, match_card
 from config import RECAP_ROUNDS
-from replay_view import build_recap_rounds
-from round_replay import played_rounds
+import replay_posts
 
 
 class Recap(NamedTuple):
@@ -527,7 +526,6 @@ class MatchTracker:
             return
 
         try:
-            match = played_rounds(match)
             recap = await self._build_recap(match, discord_members, game_number)
             match_id = recap.match_id
             squad = discord_members + self._unlinked_teammates(match, discord_members)
@@ -556,26 +554,19 @@ class MatchTracker:
 
     async def _post_rounds(self, recaps: List[discord.Message], guild: discord.Guild,
                            match_id: str) -> None:
-        """Reply to each recap with the rounds worth watching. Making the videos
-        takes a while, so the recap never waits for them."""
-        for recap in recaps:
-            try:
-                rounds = await build_recap_rounds(match_id, guild, self.bot)
-                if rounds is None:
-                    logging.info(f"No round of match {match_id} can be shown")
-                    return
-                view, files = rounds
-                await recap.reply(view=view, files=files, silent=True, mention_author=False)
-            except Exception as e:
-                log_error("posting a recap's rounds", e)
-    
+        """Follow each recap with the rounds worth watching and a thread with all
+        of them. Making the videos takes a while, so the recap never waits."""
+        try:
+            await replay_posts.follow(recaps, match_id, guild, self.bot)
+        except Exception as e:
+            log_error("posting a recap's rounds", e)
+
     async def _build_recap(self, match: dict, discord_members: List[Dict], game_number: int = 1,
                            highs: Optional[Dict[str, Any]] = None) -> Recap:
         """The recap of a match: its card with a few words under it, or all of
         it in words when the card can't be made.
 
         ``highs`` are the coach's lines about the squad, by PUUID."""
-        match = played_rounds(match)
         match_id = match.get('metadata', {}).get('matchid')
         squad = discord_members + self._unlinked_teammates(match, discord_members)
         names = {self._puuid_of(dm): dm['member'].display_name for dm in discord_members}
