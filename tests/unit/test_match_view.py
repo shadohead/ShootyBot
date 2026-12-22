@@ -1,5 +1,6 @@
 """The recap with its card, what it falls back to, and the page's buttons."""
 
+import asyncio
 import re
 import threading
 import time
@@ -11,7 +12,7 @@ import pytest
 from PIL import Image
 
 import match_view
-from coach import High
+from coach_recap import Note
 from match_tracker import MatchTracker
 from match_view import AdvancedStatsButton, MatchViewButton, build_page, headline
 from match_facts import Stand, flow
@@ -32,7 +33,7 @@ def art(monkeypatch):
 
 @pytest.fixture
 def tracker(monkeypatch):
-    monkeypatch.setattr('match_tracker.coach_view.highs', lambda match_id, puuids: {})
+    monkeypatch.setattr('match_tracker.coach_recap.notes', AsyncMock(return_value={}))
     it = MatchTracker(MagicMock(spec=discord.Client))
     it._check_rank_ups = AsyncMock(return_value=({}, []))
     return it
@@ -132,30 +133,50 @@ async def test_names_cannot_break_the_words(tracker):
 
 
 async def test_a_coachs_line_reaches_the_right_player(tracker, monkeypatch):
-    match, drawn, asked = game('rrb'), {}, []
+    match, drawn = game('rrb'), {}
 
-    def draw(facts, played, squad, names, given, highs, art):
-        drawn.update(highs)
+    def draw(facts, played, squad, names, given, notes, art):
+        drawn.update(notes)
         return BytesIO(b'picture')
-
-    def highs(match_id, puuids):
-        asked.append((match_id, puuids))
-        return {'red2': high, 'blue1': high, 'someone else': high}
+    lines = (Note('up', "38% headshots, usually 24%"), Note('goal', "ADR: 120 so far", "3 of 20"))
+    notes = AsyncMock(return_value={'red2': lines, 'blue1': lines, 'someone else': lines})
     monkeypatch.setattr(match_view, 'render_card', draw)
-    monkeypatch.setattr('match_tracker.coach_view.highs', highs)
-    high = High('hs', 'Headshot %', '38%', '24%', 2.4)
-    await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
-    assert drawn == {2: high} and asked == [('m1', ['red0'])]
+    monkeypatch.setattr('match_tracker.coach_recap.notes', notes)
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert drawn == {2: lines}
+    notes.assert_awaited_once_with('m1', ['red0'], tracker.bot)
+    # In words too, for who can't see the picture.
+    said = recap.card.description.splitlines()
+    at = next(k for k, line in enumerate(said) if line.startswith('riot-red2 '))
+    assert said[at + 1:at + 3] == ["▲ 38% headshots, usually 24%", "🎯 ADR: 120 so far (3 of 20)"]
+
+
+@pytest.mark.parametrize('card', [True, False])
+async def test_a_goal_that_was_reached_is_celebrated(tracker, monkeypatch, card):
+    match = game('rrb')
+    monkeypatch.setattr('match_tracker.coach_recap.notes', AsyncMock(return_value={'red0': (
+        Note('down', "To work on: 9% headshots, usually 24%"),
+        Note('goal', "ADR: 120 → 140", "Goal reached", 'good', 1.0, "about 400 more damage a game"))}))
+    if not card:
+        monkeypatch.setattr(match_view, 'render_card', MagicMock(side_effect=ValueError('pen')))
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Al_x')))
+    assert bool(recap.card) is card
+    said = fields(recap.embed)
+    assert said['🎯 Goal reached!'] == "**Al\\_x**: about 400 more damage a game"
+    # The rest is on the card, or in words when there is none.
+    assert ('📈 Against their usual' in said) is not card
+    if not card:
+        assert "**Al\\_x** ▼ To work on: 9% headshots" in said['📈 Against their usual']
 
 
 @pytest.mark.parametrize('problem', ['slow', 'broken'])
 async def test_a_recap_goes_out_without_the_coach(tracker, monkeypatch, problem):
-    def highs(match_id, puuids):
+    async def notes(match_id, puuids, client):
         if problem == 'broken':
             raise OSError('disk')
-        time.sleep(0.3)
-    monkeypatch.setattr('match_tracker.coach_view.highs', highs)
-    monkeypatch.setattr(tracker, 'HIGHS_SECONDS', 0.05)
+        await asyncio.sleep(5)
+    monkeypatch.setattr('match_tracker.coach_recap.notes', notes)
+    monkeypatch.setattr(tracker, 'NOTES_SECONDS', 0.05)
     match = game('rrb')
     recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
     assert recap.card and recap.message()['content'] == "🏆 **Victory 2-1** on Testmap"

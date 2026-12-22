@@ -10,7 +10,8 @@ from PIL import Image
 import match_card
 import match_page
 from match_awards import awards
-from match_card import Art, Columns, high_text, printable, render_card
+from coach_recap import Note
+from match_card import Art, Columns, printable, render_card
 from match_facts import Facts, flow
 from match_page import VIEWS, Page, render_view
 from replay_chart import BG
@@ -34,9 +35,9 @@ def telling(raw, art=True):
                 names, stories(replay, cast), pictures)
 
 
-def card(page, highs=None):
+def card(page, notes=None):
     given = awards(page.facts, page.ours, page.names.get)
-    return render_card(page.facts, page.played, page.ours, page.names, given, highs or {}, page.art)
+    return render_card(page.facts, page.played, page.ours, page.names, given, notes or {}, page.art)
 
 
 def odd_names(raw):
@@ -85,19 +86,31 @@ def test_every_match_can_be_drawn(name, art):
         assert drawn.width == match_card.WIDTH and 400 < drawn.height < 2000
 
 
-def test_a_coachs_line_makes_room_for_itself():
+def test_a_coachs_lines_make_room_for_themselves():
     page = telling(game("rrbrr"))
     plain = Image.open(card(page))
-    more = Image.open(card(page, {page.ours[1]: ("hs", "Headshot %", "38%", "24%", 2.1)}))
-    assert more.height == plain.height + match_card.HIGH
+    up, down = Note('up', "38% headshots, usually 24%"), Note('down', "To work on: 0.4 K/D")
+    more = Image.open(card(page, {page.ours[1]: (up, down), page.ours[3]: (down,)}))
+    assert more.height == plain.height + 3 * match_card.NOTE
 
 
-@pytest.mark.parametrize("high, text", [
-    (("hs", "Headshot %", "38%", "24%", 2.1), "38% headshots, usually 24%"),
-    (("fdr", "First duels won", "80%", "45%", 2.4), "First duels won: 80%, usually 45%"),
-])
-def test_a_coachs_line_reads_like_a_sentence(high, text):
-    assert high_text(high) == text
+def test_a_line_to_work_on_has_a_mark_of_its_own():
+    """Told apart by shape, for who can't tell the colours apart."""
+    def widths(mark):
+        picture = match_card.note_mark(mark, 'plain', 0.0, False).getchannel("A")
+        return [sum(picture.getpixel((x, y)) > 127 for x in range(picture.width))
+                for y in (6, picture.height - 7)]
+    top, bottom = widths('up')
+    assert top < bottom
+    top, bottom = widths('down')
+    assert top > bottom
+
+
+def test_a_goal_fills_up_and_is_ticked_off_only_when_reached():
+    pictures = [match_card.note_mark('goal', *how).tobytes() for how in (
+        ('plain', 0.0, False), ('plain', .5, False), ('plain', 1.0, False), ('good', 1.0, False),
+        ('good', 1.0, True))]
+    assert len(set(pictures)) == len(pictures)
 
 
 @pytest.mark.parametrize("name, drawn", [
@@ -140,8 +153,13 @@ def words_of(monkeypatch, draw):
 @pytest.mark.parametrize("name", MATCHES)
 def test_no_words_overlap_or_leave_the_picture(monkeypatch, name):
     page = telling(MATCHES[name]())
-    highs = {page.ours[0]: ("fdr", "A stat with a long name", "80%", "45%", 2.4)}
-    drawings = {"card": lambda: card(page, highs),
+    notes = {page.ours[0]: (
+        Note('up', "2+ kills in 55% of rounds, usually 18%"),
+        Note('down', "To work on: -142 damage difference a round, usually +13"),
+        Note('goal', "Assists per round: 0.34 so far, goal 0.35", "12 of 40 games", played=.3)),
+        page.ours[1]: (Note('goal', "2+ kill rounds %: 17.7% → 21.3%", "No clear change", 'plain', 1),),
+        page.ours[2]: (Note('goal', "First death %: 14.5% → 10.2%", "Goal reached", 'good', 1, "x"),)}
+    drawings = {"card": lambda: card(page, notes),
                 **{view: lambda view=view: render_view(view, page) for view in VIEWS}}
     for what, draw in drawings.items():
         boxes = words_of(monkeypatch, draw)
