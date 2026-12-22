@@ -58,4 +58,8 @@ def main(folder: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except Exception:
+        logging.exception("The replay worker broke")
+        os._exit(1)             # an ordinary exit trips over the thread still reading
