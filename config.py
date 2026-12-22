@@ -52,11 +52,6 @@ REPLAY_VIDEOS_GB = float(os.getenv("REPLAY_VIDEOS_GB") or 2)
 # Database Configuration (optimized for Raspberry Pi)
 DB_TIMEOUT = 30.0  # Database timeout in seconds (for slower SD card I/O)
 DB_CACHE_SIZE = -32000  # SQLite cache size in KB (negative = KB, positive = pages)
-DB_MATCH_STORAGE_LIMIT_MB = 50  # Max storage for match data
-DB_MATCH_STORAGE_WARN_MB = 40  # Warning threshold for match data
-DB_PLAYER_STATS_LIMIT_MB = 20  # Max storage for player stats
-DB_PLAYER_STATS_WARN_MB = 16  # Warning threshold for player stats
-
 # Emojis (all in one place for easy modification)
 EMOJI = {
     "THUMBS_UP": "👍",
@@ -92,10 +87,5 @@ MESSAGES = {
     "INVALID_TIME": "Must be a valid time. Try format HH:MM",
 }
 
-# File Paths (DATA_DIR is set once above, from the environment)
-CHANNEL_DATA_FILE = os.path.join(DATA_DIR, "channel_data.json")
-
 # Special Characters
 DEFAULT_MSG = "‎"  # Invisible character for message formatting
-
-
