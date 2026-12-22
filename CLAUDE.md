@@ -743,12 +743,15 @@ Rules that are easy to break:
 
 ### Round Replays (`/shootyreplay`)
 
-`/shootyreplay [member] [games_ago]` and the Replay button under a recap show a match's rounds on the minimap, one recorded moment at a time or played back as a GIF.
+`/shootyreplay [member] [games_ago]` and the Replay button under a recap show a match's rounds in the style of a broadcast: minimap, players alive, buys, kill feed and key moments.
+It opens on a still of one recorded moment, and Play turns it into a video to pause and scrub.
 
 - **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
 - **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches.
 - **`replay_assets.py`** - map art and agent icons from valorant-api.com, cached under `DATA_DIR/replay_assets`.
-- **`replay_chart.py`** - the Pillow renderer for stills and GIFs.
+- **`replay_ground.py`** - the map cropped to where people can walk, routes on it, and where everyone is at any instant.
+- **`replay_chart.py`** - `Painter`, which draws any instant of a round at 1280x720 with Pillow; a still is one frame of the video.
+- **`replay_video.py`** - pipes the frames through the system `ffmpeg` into an H.264 MP4.
 - **`replay_view.py`** - the card, its state (`ReplayState`) and controls.
 
 Rules that are easy to break:
@@ -770,8 +773,20 @@ Rules that are easy to break:
 - **Kills after a defuse or the detonation decide nothing**: they get no trade, clutch or lead tags.
 - **A round with any untimed kill has no events**, because the order and head count would be guesses.
 - **Good and bad are a shape as well as a colour**, and `_palette` keeps team, spike and mark colours in every palette so saving never shifts them.
-- **GIFs are written by `_Gif`, not Pillow's `save_all`**, which holds every frame in memory until the end.
-- Drawing has its own worker thread and its own cache, so a GIF never blocks a stats chart or pushes charts out.
+- **Video time is round time.**
+  0:00 is when the barriers drop, so the times in the card, the picture and the player's scrub bar are the same.
+  Don't add an intro, a pause or a speed-up.
+- **Before the first event players start at their spawn, and wait where they are first seen when the side is unknown** (overtime without a plant).
+  Both are guesses and are drawn faded.
+- **Henrik gives hits per victim for the whole round, not per bullet**, so the headshot mark means "hit at least one headshot", never "the last shot was one".
+  When one player killed another twice in a round (a revive) the hits can't be split and are left out.
+- **Dying in the spike's explosion is not a death on the scoreboard, but a fall is.**
+  Henrik reports both as a self-kill; `_details` tells them apart by the time since the plant.
+- **`ffmpeg` is a system package** (`setup_pi_env.sh`), and Bullseye has 4.3, so check flags against that version.
+  Without it Play is disabled and stills keep working.
+- Frames are piped one at a time and encoded without look-ahead on two threads, because the Pi has little memory.
+- Stills and videos each have their own worker thread and share their own cache, so a video never blocks a still or a stats chart.
+- A slow video shows a note first (`trend_view.show(..., meanwhile=...)`), and a control used in the meantime wins over the finished video.
 - `ValorantClient._record_positions` saves the replay of every full match it sees.
   An older match is rebuilt from the raw cache or with one Henrik detail request.
 - `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).

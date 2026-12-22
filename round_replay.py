@@ -1,8 +1,8 @@
 """Pure round replays: what happened, where, and which moments mattered.
 
 ``build`` reduces a full Henrik match to a small document that outlives the
-raw payload: who died when, everyone's position at each kill, plant and
-defuse, and nothing about players' names. ``tell`` reads one round of it from
+raw payload: who died when and to what, everyone's position at each kill,
+plant and defuse, what each player bought, and nothing about players' names. ``tell`` reads one round of it from
 one team's side and marks the moments worth looking at: trades, deaths nobody
 traded, 1v1s and clutches, multi-kills, and leads that got away.
 
@@ -18,19 +18,68 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from positions import _time, apply_side_resolver, normalize
 
-REPLAY_VERSION = 1
+REPLAY_VERSION = 2
 # The trade window KAST uses (ValorantClient.TRADE_WINDOW_MS).
 TRADE_WINDOW_MS = 3_000
 SPIKE_MS = 45_000               # plant to detonation
+SPIKE = "Spike"                 # the "weapon" of a death in the explosion
+ROUND_MS = 100_000              # barriers down to time up; 0 is barriers down
 UNITS_PER_METRE = 100
 SWING_LEAD = 2                  # players up before losing counts as a lead lost
 KEY_WEIGHT = 50                 # tags at or above this are key moments
 ROUND_MODES = ("competitive", "unrated", "premier", "swiftplay", "spikerush")
+# Second pistol round, counted from 0. Spike rush has no economy.
+HALF = {"competitive": 12, "unrated": 12, "premier": 12, "swiftplay": 4}
+# A team's total loadout value at the start of a round, as VCT coverage names it.
+BUYS = ((20_000, "Full buy"), (10_000, "Semi-buy"), (5_000, "Semi-eco"), (0, "Eco"))
+ENDINGS = {"eliminated": "Elimination", "bomb defused": "Spike defused",
+           "bomb detonated": "Spike detonated", "round timer expired": "Time ran out",
+           "surrendered": "Surrender"}
 
 
 # ---------------------------------------------------------------------------
 # The stored document
 # ---------------------------------------------------------------------------
+
+def _buy(stats: Dict[str, Any]) -> Optional[List[Any]]:
+    """[loadout value, credits left, weapon, armour] at the start of a round."""
+    economy = stats.get("economy") or {}
+    value, left = economy.get("loadout_value"), economy.get("remaining")
+    if not _time(value) or not _time(left):
+        return None
+    return [value, left, (economy.get("weapon") or {}).get("name"),
+            (economy.get("armor") or {}).get("name")]
+
+
+def _details(raw_round: Dict[str, Any], index: Dict[str, int]):
+    """What a v2/v3 round says beyond its events: every player's buy, the hits
+    behind each kill, and who assisted it.
+
+    Hits are a pair's total for the round, so when one player killed the same
+    victim twice (a revive) they can't be split and are left out.
+    """
+    stats = [p for p in raw_round.get("player_stats") or [] if p.get("player_puuid") in index]
+    buys = [None] * len(index)
+    hits, assists, seen = {}, {}, set()
+    for p in stats:
+        me = p["player_puuid"]
+        buys[index[me]] = _buy(p)
+        for k in p.get("kill_events") or []:
+            victim = k.get("victim_puuid")
+            assists[victim, k.get("kill_time_in_round")] = sorted(
+                {index[a["assistant_puuid"]] for a in k.get("assistants") or []
+                 if a.get("assistant_puuid") in index})
+            if (me, victim) in seen:
+                hits.pop((me, victim), None)
+                continue
+            seen.add((me, victim))
+            dealt = [d for d in p.get("damage_events") or [] if d.get("receiver_puuid") == victim]
+            total = [sum(d.get(part) or 0 for d in dealt)
+                     for part in ("headshots", "bodyshots", "legshots")]
+            if any(total):
+                hits[me, victim] = total
+    return (buys if any(buys) else None), hits, assists
+
 
 def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
     """The compact replay of a full match, or None when it has no rounds.
@@ -63,10 +112,11 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
                 for q, p in positions.items() if q in index]
 
     rounds, score = [], {"red": 0, "blue": 0}
-    for r in n["rounds"]:
+    for r, raw_round in zip(n["rounds"], data["rounds"]):
+        buys, hits, assists = _details(raw_round, index)
         if r["winner"] in score:
             score[r["winner"]] += 1
-        events, seen = [], set()
+        events, seen, planted = [], set(), None
         timed = all(_time(e["t"]) for e in r["events"])
         for e in sorted(r["events"], key=lambda e: e["t"]) if timed else ():
             killed = e["kind"] == "kill"
@@ -81,12 +131,24 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
                      "p": spots(e["positions"])}
             if at:
                 event["at"] = [round(at["x"]), round(at["y"])]
+            if e["kind"] == "plant":
+                planted = e["t"]
             if killed:
                 event["v"] = index[e["victim"]]
-                if e.get("weapon"):
+                # Henrik blames the victim for a death in the explosion.
+                if (e["killer"] == e["victim"] and planted is not None
+                        and e["t"] >= planted + SPIKE_MS):
+                    event["w"] = SPIKE
+                elif e.get("weapon"):
                     event["w"] = e["weapon"]
+                if (e["killer"], e["victim"]) in hits:
+                    event["h"] = hits[e["killer"], e["victim"]]
+                if assists.get((e["victim"], e["t"])):
+                    event["as"] = assists[e["victim"], e["t"]]
             events.append(event)
-        rounds.append({"win": r["winner"], "atk": r["attacker"], "e": events})
+        rounds.append({"win": r["winner"], "atk": r["attacker"], "e": events,
+                       "end": str(raw_round.get("end_type") or "").lower(), "buy": buys,
+                       "timed": timed})
 
     metadata = n["metadata"]
     map_ref = metadata.get("map")
@@ -95,6 +157,7 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
         "map": map_ref.get("name") if isinstance(map_ref, dict) else map_ref,
         "players": players,
         "score": score,
+        "half": HALF.get(n["mode"]),
         "rounds": rounds,
     }
 
@@ -125,6 +188,9 @@ class Beat(NamedTuple):
     helper: Optional[Tuple[int, int]]   # nearest living teammate of our victim, metres
     avenged: Optional[int]      # the teammate this kill traded
     fallen: frozenset           # everyone who is down, revives allowed for
+    weapon: Optional[str] = None        # None for an ability, the spike or a fall
+    headshot: bool = False      # the killer hit the victim's head at least once
+    assists: Tuple[int, ...] = ()
 
     @property
     def key(self) -> bool:
@@ -139,6 +205,12 @@ class Story(NamedTuple):
     headlines: Tuple[str, ...]  # most telling first, never empty
     weight: int                 # how much this round stands out in the match
     best: int                   # the beat to open on
+    end: int                    # ms at which the round was decided
+    ending: str                 # "Spike defused", or "" when unknown
+    score: Tuple[int, int]      # us and them, going into the round
+    buys: Optional[Tuple]       # [loadout value, credits left, weapon, armour] per player
+    tally: Optional[Tuple]      # (kills, deaths, assists) per player before the round
+    pistol: bool
 
 
 def our_team(replay: Dict[str, Any], linked) -> str:
@@ -211,6 +283,51 @@ def _trade_of(events, i: int, team: List[str]) -> Optional[int]:
                 and team[death["v"]] == team[kill["a"]] != team[kill["v"]]):
             return j
     return None
+
+
+def buy_type(story: Story, players) -> Tuple[int, str]:
+    """A team's loadout value and what coverage would call it."""
+    total = sum(story.buys[i][0] for i in players if story.buys[i])
+    return total, "Pistol" if story.pistol else next(
+        name for least, name in BUYS if total >= least)
+
+
+def _tally(replay: Dict[str, Any], number: int) -> Optional[Tuple]:
+    """Everyone's kills, deaths and assists before round ``number``, or None
+    when an earlier round's kills are not all known."""
+    team = [p[2] for p in replay["players"]]
+    result = [[0, 0, 0] for _ in team]
+    for rnd in replay["rounds"][:number - 1]:
+        if not rnd["timed"]:
+            return None
+        for e in rnd["e"]:
+            if e["k"] == "kill":
+                add_kill(result, e["a"], e["v"], e.get("w"), e.get("as", ()), team)
+    return tuple(map(tuple, result))
+
+
+def add_kill(tally, killer, victim, weapon, assists, team) -> None:
+    """Count one death as Riot's scoreboard does: the spike's explosion is not
+    a death there, a fall is, and assists count even when the kill does not."""
+    if weapon != SPIKE:
+        tally[victim][1] += 1
+    if killer is not None and team[killer] != team[victim]:
+        tally[killer][0] += 1
+    for i in assists:
+        tally[i][2] += 1
+
+
+def _decided_at(rnd: Dict[str, Any], planted, defused) -> int:
+    """When the round was over: at the defuse, the detonation, time up, or
+    with the last thing recorded."""
+    last = rnd["e"][-1]["t"] if rnd["e"] else 0
+    if defused is not None:
+        return defused
+    if rnd["end"] == "bomb detonated" and planted is not None:
+        return planted + SPIKE_MS
+    if rnd["end"] == "round timer expired":
+        return ROUND_MS
+    return last
 
 
 def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
@@ -357,11 +474,19 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
                   else cast.ours(e["a"]) if e["a"] is not None else None),
             us=counts[i][0], them=counts[i][1], tags=ordered, helper=helpers[i],
             avenged=events[trade[i]]["v"] if trade[i] is not None else None,
-            fallen=frozenset(range(len(team))) - frozenset(standing[i])))
+            fallen=frozenset(range(len(team))) - frozenset(standing[i]),
+            weapon=e.get("w"), headshot=bool(e.get("h") and e["h"][0]),
+            assists=tuple(e.get("as", ()))))
     best = max(range(len(beats)), default=0,
                key=lambda i: (beats[i].tags[0].weight if beats[i].tags else 0, -i))
-    return Story(number, won, side, tuple(beats),
-                 tuple(text for _, text in headlines), headlines[0][0], best)
+    before = [r["win"] for r in replay["rounds"][:number - 1]]
+    return Story(
+        number, won, side, tuple(beats), tuple(text for _, text in headlines),
+        headlines[0][0], best, _decided_at(rnd, planted, defused),
+        ENDINGS.get(rnd["end"], ""),
+        (before.count(cast.us), sum(w in ("red", "blue") and w != cast.us for w in before)),
+        tuple(rnd["buy"]) if rnd["buy"] else None, _tally(replay, number),
+        replay["half"] is not None and number - 1 in (0, replay["half"]))
 
 
 def _alive_after_each(events, players: int) -> List[List[int]]:
@@ -390,9 +515,10 @@ def _sentence(e: Dict[str, Any], enemy_kill: bool, cast: Cast) -> str:
         return f"{who} {'planted' if e['k'] == 'plant' else 'defused'} the spike"
     if enemy_kill:
         weapon = f" with {e['w']}" if e.get("w") else ""
-        return f"{subject(e['a'])} killed {cast.full(e['v'])}{weapon}"
+        head = ", headshot" if e.get("h") and e["h"][0] else ""
+        return f"{subject(e['a'])} killed {cast.full(e['v'])}{weapon}{head}"
     if e["a"] is None or e["a"] == e["v"]:
-        return f"{subject(e['v'])} died"
+        return f"{subject(e['v'])} died" + (" to the spike" if e.get("w") == SPIKE else "")
     return f"{subject(e['v'])} was killed by {cast.full(e['a'])}, on their own team"
 
 

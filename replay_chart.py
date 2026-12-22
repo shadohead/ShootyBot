@@ -1,46 +1,43 @@
-"""Draws a round replay on the minimap: one moment, or the round in motion.
+"""Draws a round replay the way a broadcast shows one.
 
-One picture serves the whole stack. Squad members are named in the strip at
-the top, which also shows who is still standing, and nobody is singled out.
+The minimap is in the middle, a card for every player on either side (what
+they bought, who is down), the score, clock and buys above, and the key
+moments and kill feed below the cards. One picture serves the whole stack:
+squad members go by name and nobody is singled out.
 
-Positions are recorded only at kills, plants and defuses. ``render_moment``
-draws one of those and is exact. ``render_round`` moves players between them
-along the shortest walkable route, fades them while it does, and says on the
-picture that those paths are estimated.
+``Painter.frame`` draws any instant of the round. ``render_moment`` saves one
+recorded moment as a PNG, and ``replay_video`` strings frames together.
+Positions between recorded moments are estimates and are drawn faded.
 
 Uses Pillow, which matplotlib already brings. Blocking: run it on the replay
-worker thread. Both renderers return ``None`` when they cannot draw.
+worker thread.
 """
 
-import heapq
 import logging
 import math
 import os
-from collections import OrderedDict
 from functools import lru_cache
 from io import BytesIO
-from struct import pack
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from positions import uv
-from round_replay import UNITS_PER_METRE, Beat, Cast, Story, clock
+from replay_ground import BG, EDGE, FLOOR, SITE, SIZE, Ground, Tracks, ground_for
+from round_replay import (ROUND_MS, SPIKE, SPIKE_MS, Beat, Cast, Story, add_kill, buy_type, clock)
 
-SIZE = 720                      # the map, and so the picture's width
-HEAD, FOOT = 176, 72
-HEIGHT = HEAD + SIZE + FOOT
-FPS = 8
-KEY_HOLD, HOLD, LAST_HOLD = 1_800, 700, 2_500       # ms on each real snapshot
-MAX_FRAMES = 170
-MAX_SPEED = 8.0                 # metres a second; faster means a teleport
+WIDTH, HEIGHT = 1280, 720
+TOP = 76                        # score and clock, above the map
+SIDE = (WIDTH - SIZE) // 2      # the columns beside the map
+PAD = 16
+CARD, CARD_STEP = 62, 68        # a player's card, and from one to the next
+LIST_TOP = TOP + 8 + 5 * CARD_STEP + 12
+LIST_END = TOP + SIZE
+FEED_ROW = 27
+RESULT_MS = 4_000               # how long the result stays up after the round
+KILL_MS = 1_500                 # how long a kill stays marked on the map
+DISC = 15                       # radius of a player on the map
 
-BG, FLOOR, SITE, EDGE = (26, 26, 25), (62, 62, 60), (84, 80, 58), (120, 119, 114)
-INK, INK2, CHIP = (255, 255, 255), (195, 194, 183), (48, 48, 46)
-US, THEM, SPIKE = (57, 135, 229), (230, 103, 103), (250, 178, 25)
+INK, INK2, CHIP, DOWN = (255, 255, 255), (195, 194, 183), (48, 48, 46), (36, 36, 34)
+US, THEM, SPIKE_INK = (57, 135, 229), (230, 103, 103), (250, 178, 25)
 TONES = {"good": (12, 176, 40), "bad": (235, 98, 99), "note": (195, 194, 183)}
-DISC = 19                       # radius of a player on the map
-
-_ART = 1024                     # map art is square, this many pixels
-_CELL = 8                       # walking grid, in art pixels
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +70,7 @@ def drawable(text: str) -> bool:
     return bool(text.strip()) and all(ord(c) in _characters() for c in text)
 
 
-def _fit(d, text: str, size: int, width: float, bold: bool = False, smallest: int = 15):
+def _fit(d, text: str, size: int, width: float, bold: bool = False, smallest: int = 14):
     """The text and font that fit ``width``: shrink first, then shorten."""
     while size > smallest and d.textlength(text, font=_font(size, bold)) > width:
         size -= 1
@@ -92,7 +89,7 @@ def _cross(d, x, y, colour, r=8, width=4):
 
 
 def _spike(d, x, y, r=10):
-    d.polygon([(x, y - r - 1), (x + r, y + r - 2), (x - r, y + r - 2)], fill=SPIKE, outline=BG)
+    d.polygon([(x, y - r - 1), (x + r, y + r - 2), (x - r, y + r - 2)], fill=SPIKE_INK, outline=BG)
 
 
 def _mark(d, x, y, tone):
@@ -119,193 +116,67 @@ def _dashed(d, a, b, fill, width=2, dash=8):
         at += dash * 2
 
 
-# ---------------------------------------------------------------------------
-# The map: art, and routes that stay on the floor
-# ---------------------------------------------------------------------------
-
-_NEIGHBOURS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
-
-
-class Ground:
-    """One map's picture in our colours, and which parts can be walked."""
-
-    def __init__(self, art) -> None:
-        from PIL import Image, ImageChops
-        image, self.transform = art.image, art.transform
-        red, _, blue, alpha = image.split()
-        light = red.point(lambda v: 255 if v > 190 else 0)
-        sites = ImageChops.subtract(red, blue).point(lambda v: 255 if v > 15 else 0)
-        # Riot shades raised floor slightly lighter; keep that relief.
-        shade = Image.merge("RGB", [red.point(lambda v, c=c: min(255, v * c // 118))
-                                    for c in FLOOR])
-        shade.paste(SITE, (0, 0), sites)
-        shade.paste(EDGE, (0, 0), light)
-        picture = Image.new("RGB", image.size, BG)
-        picture.paste(shade, (0, 0), alpha)
-        self.picture = picture.resize((SIZE, SIZE), Image.LANCZOS)
-
-        n = _ART // _CELL
-        cells = alpha.point(lambda v: 255 if v > 40 else 0).resize((n, n), Image.BOX).load()
-        self.walk = {(x, y) for x in range(n) for y in range(n) if cells[x, y] > 150}
-        # Hugging a wall costs a little extra, which keeps routes in the open.
-        self.cost = {(x, y): 1 + .25 * sum((x + i, y + j) not in self.walk
-                                           for i, j in _NEIGHBOURS) for x, y in self.walk}
-        self.metre = UNITS_PER_METRE * abs(self.transform["xMultiplier"]) * _ART
-        self._routes: Dict[Tuple, Optional[List[Tuple[float, float]]]] = {}
-
-    def place(self, x: float, y: float) -> Tuple[float, float]:
-        """World units to art pixels."""
-        u, v = uv({"x": x, "y": y}, self.transform)
-        return u * _ART, v * _ART
-
-    def clear(self, a, b) -> bool:
-        steps = max(1, int(math.dist(a, b) / 3))
-        return all((int((a[0] + (b[0] - a[0]) * i / steps) // _CELL),
-                    int((a[1] + (b[1] - a[1]) * i / steps) // _CELL)) in self.walk
-                   for i in range(steps + 1))
-
-    def route(self, a, b) -> Optional[List[Tuple[float, float]]]:
-        """The shortest walkable way between two spots, or None without one."""
-        if self.clear(a, b):
-            return [a, b]
-        if not self.walk:
-            return None
-        start, goal = self._cell(a), self._cell(b)
-        best, previous, queue = {start: 0.0}, {}, [(0.0, start)]
-        while queue:
-            _, here = heapq.heappop(queue)
-            if here == goal:
-                break
-            for i, j in _NEIGHBOURS:
-                there = (here[0] + i, here[1] + j)
-                if there not in self.walk or (
-                        i and j and ((there[0], here[1]) not in self.walk
-                                     or (here[0], there[1]) not in self.walk)):
-                    continue
-                cost = best[here] + math.hypot(i, j) * self.cost[there]
-                if cost < best.get(there, math.inf):
-                    best[there], previous[there] = cost, here
-                    heapq.heappush(queue, (cost + math.dist(there, goal), there))
-        if goal not in best:
-            return None
-        cells = [goal]
-        while cells[-1] != start:
-            cells.append(previous[cells[-1]])
-        points = [a] + [((x + .5) * _CELL, (y + .5) * _CELL) for x, y in reversed(cells)] + [b]
-        path, i = [a], 0
-        while i < len(points) - 1:      # pull the string tight
-            j = len(points) - 1
-            while j > i + 1 and not self.clear(points[i], points[j]):
-                j -= 1
-            path.append(points[j])
-            i = j
-        return path
-
-    def _cell(self, p):
-        c = (int(p[0] // _CELL), int(p[1] // _CELL))
-        return c if c in self.walk else min(
-            self.walk, key=lambda w: (w[0] - c[0]) ** 2 + (w[1] - c[1]) ** 2)
+def _headshot(d, x, y):
+    """A head in a crosshair."""
+    d.ellipse((x - 4, y - 4, x + 4, y + 4), fill=INK)
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        d.line((x + 6 * dx, y + 6 * dy, x + 9 * dx, y + 9 * dy), fill=INK, width=2)
 
 
-def _length(path) -> float:
-    return sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+def _spark(d, x, y, r=9):
+    """An ability, whichever it was."""
+    d.polygon([(x + (r if k % 2 == 0 else r * .35) * math.cos(k * math.pi / 4),
+                y + (r if k % 2 == 0 else r * .35) * math.sin(k * math.pi / 4))
+               for k in range(8)], fill=INK)
 
 
-def _along(path, fraction: float):
-    left = _length(path) * fraction
-    for a, b in zip(path, path[1:]):
-        step = math.dist(a, b)
-        if step and left <= step:
-            return a[0] + (b[0] - a[0]) * left / step, a[1] + (b[1] - a[1]) * left / step
-        left -= step
-    return path[-1]
+def _wrap(d, text: str, font, width: float) -> List[str]:
+    """Lines that fit ``width``, two of them parting at a comma if they can."""
+    if d.textlength(text, font=font) > width and ", " in text:
+        parts = text.rsplit(", ", 1)
+        parts[0] += ","
+        if all(d.textlength(part, font=font) <= width for part in parts):
+            return parts
+    lines = [""]
+    for word in text.split():
+        longer = f"{lines[-1]} {word}".strip()
+        if lines[-1] and d.textlength(longer, font=font) > width:
+            lines.append(word)
+        else:
+            lines[-1] = longer
+    return lines
 
 
-_grounds: "OrderedDict[str, Ground]" = OrderedDict()
+class Moment(NamedTuple):
+    """A line in the key moments list."""
+    t: int
+    tone: str
+    text: str
 
 
-def ground_for(name: str, assets) -> Optional[Ground]:
-    """The map's ground, keeping the last two maps in memory."""
-    if name not in _grounds:
-        art = assets.map_art(name)
-        if art is None:
-            return None
-        _grounds[name] = Ground(art)
-        while len(_grounds) > 2:
-            _grounds.popitem(last=False)
-    _grounds.move_to_end(name)
-    return _grounds[name]
+def moments(story: Story, cast: Cast) -> List[Moment]:
+    """The round's tags as lines that stand on their own.
 
-
-# ---------------------------------------------------------------------------
-# Where everyone is
-# ---------------------------------------------------------------------------
-
-class Spot(NamedTuple):
-    at: Tuple[float, float]     # art pixels
-    angle: Optional[float]      # facing on the picture, radians
-    guess: float                # ms to the nearest recorded position, 0 = recorded
-
-
-class Tracks:
-    """Every player's recorded positions in one round, and the ways between."""
-
-    def __init__(self, events, ground: Ground) -> None:
-        self.ground = ground
-        self.points: Dict[int, List[Tuple[int, Tuple[float, float], Optional[float], bool]]] = {}
-        self.deaths: List[Tuple[int, int, Tuple[float, float]]] = []
-        for e in events:
-            for i, x, y, facing in e["p"]:
-                angle = None if facing is None else math.atan2(-math.cos(facing), math.sin(facing))
-                self._add(i, e["t"], ground.place(x, y), angle, False)
-            if e["k"] == "kill" and "at" in e:
-                at = ground.place(*e["at"])
-                self._add(e["v"], e["t"], at, None, True)
-                self.deaths.append((e["t"], e["v"], at))
-        self._legs: Dict[Tuple[int, int], Optional[List[Tuple[float, float]]]] = {}
-
-    def _add(self, i, t, at, angle, died) -> None:
-        points = self.points.setdefault(i, [])
-        if points and points[-1][0] == t:
-            if died:
-                points[-1] = (t, at, points[-1][2], True)
-            return
-        points.append((t, at, angle, died))
-
-    def at(self, t: float) -> Dict[int, Spot]:
-        """Everyone on the map at ``t``, including anyone dying right then."""
-        result = {}
-        for i, points in self.points.items():
-            before = after = None
-            for n, point in enumerate(points):
-                if point[0] <= t:
-                    before = n
-                elif after is None:
-                    after = n
-            if before is None:
+    What gives the ending away waits for the end of the round.
+    """
+    result, ending = [], []
+    for beat in story.beats:
+        keys = {tag.key for tag in beat.tags}
+        alone = "not traded" + (f", help {beat.helper[1]} m away" if beat.helper else "")
+        for tag in beat.tags:
+            text = tag.text
+            if tag.key == "help" or (tag.key == "first" and "untraded" in keys):
+                continue                    # said by the untraded line
+            if tag.key == "swing":
+                ending.append(Moment(max(story.end, story.beats[-1].t), tag.tone, text))
                 continue
-            t0, at0, angle0, died = points[before]
-            if t0 == t:
-                result[i] = Spot(at0, angle0, 0)
-            elif not died and after is not None:
-                t1, at1, _, _ = points[after]
-                result[i] = self._between(i, before, t, t0, at0, t1, at1)
-        return result
-
-    def _between(self, i, n, t, t0, at0, t1, at1) -> Spot:
-        guess, part = min(t - t0, t1 - t), (t - t0) / (t1 - t0)
-        if (i, n) not in self._legs:
-            path = self.ground.route(at0, at1)
-            if path and _length(path) / self.ground.metre / ((t1 - t0) / 1000) > MAX_SPEED:
-                path = None
-            self._legs[i, n] = path
-        path = self._legs[i, n]
-        if path is None:        # a teleport: show both ends, never a slide
-            return Spot(at0 if part < .5 else at1, None, guess)
-        here, ahead = _along(path, part), _along(path, min(1, part + .04))
-        angle = (math.atan2(ahead[1] - here[1], ahead[0] - here[0])
-                 if math.dist(here, ahead) > 1 else None)
-        return Spot(here, angle, guess)
+            if tag.key == "first":
+                text = f"{text}: {cast.who(beat.victim if tag.tone == 'bad' else beat.actor)}"
+            elif tag.key == "untraded":
+                text = (f"First death: {cast.who(beat.victim)}, {alone}" if "first" in keys
+                        else f"{cast.who(beat.victim, True)} {alone}")
+            result.append(Moment(beat.t, tag.tone, text))
+    return result + ending
 
 
 # ---------------------------------------------------------------------------
@@ -313,39 +184,52 @@ class Tracks:
 # ---------------------------------------------------------------------------
 
 class Painter:
-    """Draws frames of one round. Fixed parts are drawn once and reused."""
+    """Draws instants of one round.
+
+    Almost everything changes only when something happens, so that part is
+    drawn once per event (``_scene``) and a frame adds the clock and the
+    players on top.
+    """
 
     def __init__(self, replay, story: Story, cast: Cast, ground: Ground, assets) -> None:
         from PIL import Image
         self.Image = Image
         self.events = replay["rounds"][story.number - 1]["e"]
-        self.story, self.cast, self.ground = story, cast, ground
-        self.tracks = Tracks(self.events, ground)
-        self.icons = {i: assets.agent_icon(a) for i, a in enumerate(cast.agent)}
+        self.story, self.cast, self.ground, self.assets = story, cast, ground, assets
+        sides = None
+        if story.side:
+            other = "defense" if story.side == "attack" else "attack"
+            sides = [story.side if cast.ours(i) else other for i in range(len(cast.team))]
+        self.tracks = Tracks(self.events, ground, sides)
         order = sorted(range(len(cast.team)), key=lambda i: (i not in cast.linked, i))
-        self.ours = [i for i in order if cast.ours(i)]
-        self.theirs = [i for i in order if not cast.ours(i)]
+        self.ours = [i for i in order if cast.ours(i)][:5]
+        self.theirs = [i for i in order if not cast.ours(i)][:5]
+        self.moments = moments(story, cast)
+        self.over = max(story.end, story.beats[-1].t if story.beats else 0)
+        self.length = self.over + RESULT_MS
         self._sprites: Dict[Tuple, object] = {}
-        self._heads: Dict[int, object] = {}
+        self._last_scene: Tuple = (None, None)
+        self._seen: Dict[int, dict] = {}
 
     def colour(self, i):
         return US if self.cast.ours(i) else THEM
 
     def point(self, at):
-        return at[0] * SIZE / _ART, at[1] * SIZE / _ART
+        x, y = self.ground.pixel(at)
+        return x + SIDE, y + TOP
 
-    # -- players ------------------------------------------------------------
+    # -- icons ----------------------------------------------------------------
 
-    def face(self, i, size: int):
+    def face(self, i, size: int, dead: bool = False):
         """An agent's round portrait, or their initial when the art is missing."""
         from PIL import ImageDraw
-        key = ("face", i, size)
+        key = ("face", self.cast.agent[i], size, dead)
         if key not in self._sprites:
             big = size * 4
             image = self.Image.new("RGBA", (big, big), (0, 0, 0, 0))
             d = ImageDraw.Draw(image)
-            d.ellipse((0, 0, big - 1, big - 1), fill=(38, 40, 44))
-            icon = self.icons.get(i)
+            d.ellipse((0, 0, big - 1, big - 1), fill=(70, 70, 68))
+            icon = self.assets.agent_icon(self.cast.agent[i])
             if icon is None:
                 d.text((big / 2, big / 2), self.cast.agent[i][:1], font=_font(big // 2, True),
                        fill=INK, anchor="mm")
@@ -355,16 +239,33 @@ class Painter:
                 art = self.Image.new("RGBA", (big, big), (0, 0, 0, 0))
                 art.alpha_composite(icon.resize((big, big), self.Image.LANCZOS))
                 image.paste(self.Image.alpha_composite(image, art), (0, 0), mask)
-            self._sprites[key] = image.resize((size, size), self.Image.LANCZOS)
+            image = image.resize((size, size), self.Image.LANCZOS)
+            if dead:
+                alpha = image.getchannel("A").point(lambda v: v * 2 // 5)
+                image = image.convert("L").convert("RGBA")
+                image.putalpha(alpha)
+            self._sprites[key] = image
+        return self._sprites[key]
+
+    def icon(self, kind: str, name, width: int, height: int):
+        """A weapon or piece of armour scaled to fit, or None without art."""
+        key = (kind, name, width, height)
+        if key not in self._sprites:
+            art = name and getattr(self.assets, f"{kind}_icon")(name)
+            if art:
+                scale = min(width / art.width, height / art.height)
+                art = art.resize((max(1, round(art.width * scale)),
+                                  max(1, round(art.height * scale))), self.Image.LANCZOS)
+            self._sprites[key] = art or None
         return self._sprites[key]
 
     def disc(self, i, angle, strength: float, ringed: bool):
         """A player on the map: portrait, team ring and a pointer for facing."""
         from PIL import ImageDraw
-        turn = None if angle is None else round(angle * 12)
-        key = ("disc", i, turn, round(strength * 5), ringed)
+        turn = None if angle is None else round(angle * 5) % 31
+        key = ("disc", i, turn, round(strength * 4), ringed)
         if key not in self._sprites:
-            z, box = 4, 76
+            z, box = 4, 64
             image = self.Image.new("RGBA", (box * z, box * z), (0, 0, 0, 0))
             d = ImageDraw.Draw(image)
             c, r = box * z / 2, DISC * z
@@ -372,322 +273,417 @@ class Painter:
             def circle(radius, fill):
                 d.ellipse((c - radius, c - radius, c + radius, c + radius), fill=fill)
             if turn is not None:
-                a, tip = turn / 12, r + 13 * z
+                a, tip = turn / 5, r + 11 * z
                 d.polygon([(c + tip * math.cos(a), c + tip * math.sin(a))]
                           + [(c + r * math.cos(a + o), c + r * math.sin(a + o))
-                             for o in (.5, -.5)], fill=self.colour(i))
+                             for o in (.55, -.55)], fill=self.colour(i))
             if ringed:
-                circle(r + 5 * z, INK)
+                circle(r + 4 * z, INK)
             circle(r + z, BG)
             circle(r, self.colour(i))
             image = image.resize((box, box), self.Image.LANCZOS)
-            face = self.face(i, 2 * (DISC - 3))
-            image.alpha_composite(face, (box // 2 - DISC + 3, box // 2 - DISC + 3))
+            inner = DISC - 3
+            image.alpha_composite(self.face(i, 2 * inner), (box // 2 - inner,) * 2)
             if strength < 1:
                 image.putalpha(image.getchannel("A").point(lambda v: int(v * strength)))
             self._sprites[key] = image
         return self._sprites[key]
 
-    # -- header, map, footer --------------------------------------------------
+    # -- what changes only when something happens --------------------------------
 
-    def head(self, n: int):
-        """Title, who is standing, what just happened and why it matters."""
+    def _scene(self, n: int, over: bool):
         from PIL import ImageDraw
-        if n in self._heads:
-            return self._heads[n]
-        story, beat = self.story, self.story.beats[n]
-        image = self.Image.new("RGB", (SIZE, HEAD), BG)
+        if self._last_scene[0] == (n, over):
+            return self._last_scene[1]
+        image = self.Image.new("RGB", (WIDTH, HEIGHT), BG)
+        image.paste(self.ground.picture, (SIDE, TOP))
         d = ImageDraw.Draw(image)
-
-        x = SIZE - 20
-        for count, colour in ((beat.them, THEM), (beat.us, US)):
-            d.text((x, 24), str(count), font=_font(26, True), fill=INK, anchor="rm")
-            x -= d.textlength(str(count), font=_font(26, True)) + 8
-            d.ellipse((x - 12, 18, x, 30), fill=colour)
-            x -= 20
-            if colour == THEM:
-                d.text((x, 24), "v", font=_font(18), fill=INK2, anchor="rm")
-                x -= 20
-        title = f"Round {story.number}" + (f", {story.side}" if story.side else "")
-        text, font = _fit(d, f"{title}: {story.headlines[0]}", 23, x - 30, True)
-        d.text((20, 24), text, font=font, fill=INK, anchor="lm")
-
-        fallen = beat.fallen
-        # Our five get room for names; the other team is agents only.
-        for team, left, step in ((self.ours, 20, 92), (self.theirs, SIZE - 20 - 5 * 42, 42)):
-            for slot, i in enumerate(team[:5]):
-                cx = left + step * slot + step / 2
-                face, dead = self.face(i, 34), i in fallen
-                d.ellipse((cx - 19, 45, cx + 19, 83), fill=CHIP if dead else self.colour(i))
-                if dead:
-                    face = self.Image.blend(face, self.Image.new("RGBA", face.size, BG + (0,)), .6)
-                image.paste(face, (int(cx - 17), 47), face)
-                if dead:
-                    _cross(d, cx, 64, INK2, 9, 3)
-                if team is self.ours:
-                    name, font = _fit(d, self.cast.short(i), 15, step - 6, smallest=13)
-                    d.text((cx, 96), name, font=font, fill=INK2 if dead else INK, anchor="mm")
-
-        time = clock(beat.t)
-        d.text((20, 124), time, font=_font(21, True), fill=INK, anchor="lm")
-        x = 32 + d.textlength(time, font=_font(21, True))
-        text, font = _fit(d, beat.text, 19, SIZE - 20 - x)
-        d.text((x, 124), text, font=font, fill=INK, anchor="lm")
-
-        x = 20
-        for tag in beat.tags:
-            width = d.textlength(tag.text, font=_font(16, True)) + 40
-            if x + width > SIZE - 20:
-                break
-            d.rounded_rectangle((x, 142, x + width, 169), 13, fill=CHIP)
-            _mark(d, x + 16, 156, tag.tone)
-            d.text((x + 29, 156), tag.text, font=_font(16, True), fill=INK, anchor="lm")
-            x += width + 8
-        self._heads[n] = image
-        return image
-
-    def frame(self, t: float, n: int, exact: bool):
-        """The round at ``t``, with beat ``n`` the latest to have happened."""
-        from PIL import ImageDraw
-        story, beat, event = self.story, self.story.beats[n], self.events[n]
-        ground = self.ground.picture.copy()
-        d = ImageDraw.Draw(ground)
-        spots = self.tracks.at(t)
-        places = {i: self.point(s.at) for i, s in spots.items()}
-
+        done = self.story.beats[:n + 1]
+        fallen = done[-1].fallen if done else frozenset()
+        self._score(d, fallen, over)
+        self._cards(image, d, done, fallen)
+        self._moments(d, done[-1].t if done else 0, over)
+        self._feed(image, d, done)
         for died, i, at in self.tracks.deaths:
-            if died <= t and not (exact and died == t and i == beat.victim):
-                _cross(d, *self.point(at), self.colour(i))
-        for e in self.events:
-            if e["k"] == "plant" and e["t"] <= t and "at" in e:
+            if done and died <= done[-1].t:
+                _cross(d, *self.point(at), self.colour(i), 6, 3)
+        for e in self.events[:n + 1]:
+            if e["k"] == "plant" and "at" in e:
                 _spike(d, *self.point(self.ground.place(*e["at"])))
-
-        fight = exact and beat.kind == "kill"
-        fell = places.get(beat.victim) if fight else None
-        help_at = None          # where the nearest teammate to an untraded death was
-        if fell:
-            if beat.helper and any(tag.key == "untraded" for tag in beat.tags):
-                help_at = places.get(beat.helper[0])
-            if help_at:
-                _dashed(d, fell, help_at, INK, 3)
-            if beat.actor in places and beat.actor != beat.victim:
-                d.line((*places[beat.actor], *fell), fill=INK, width=3)
-            if beat.avenged is not None:
-                spot = next((self.point(at) for died, i, at in reversed(self.tracks.deaths)
-                             if i == beat.avenged and died < t), None)
-                if spot:
-                    d.ellipse((spot[0] - 17, spot[1] - 17, spot[0] + 17, spot[1] + 17),
-                              outline=INK, width=3)
-
-        duel = beat.us == 1 and beat.them == 1
-        fallen = beat.fallen
-        for i in sorted(spots, key=lambda i: (i not in fallen, not self.cast.ours(i), i)):
-            spot = spots[i]
-            strength = 1 if exact else max(.6, 1 - spot.guess / 8000)
-            sprite = self.disc(i, spot.angle, strength, duel and i not in fallen)
-            x, y = places[i]
-            ground.paste(sprite, (int(x - 38), int(y - 38)), sprite)
-        busy = [(x - 11, y - 11, x + 11, y + 11) for x, y in
-                (self.point(self.ground.place(*e["at"])) for e in self.events
-                 if e["k"] == "plant" and e["t"] <= t and "at" in e)]
-        if fell:
-            _cross(d, *fell, INK, 13)
-            if help_at and math.dist(fell, help_at) > 90:
-                x, y = (fell[0] + help_at[0]) / 2, (fell[1] + help_at[1]) / 2
-                d.text((x, y), f"{beat.helper[1]} m", font=_font(17, True), fill=INK,
-                       anchor="mm", stroke_width=4, stroke_fill=BG)
-                busy.append((x - 28, y - 13, x + 28, y + 13))
-        if exact:               # names would jump about while everyone moves
-            self._names(d, places, busy)
-
-        image = self.Image.new("RGB", (SIZE, HEIGHT), BG)
-        image.paste(self.head(n), (0, 0))
-        image.paste(ground, (0, HEAD))
-        self._foot(ImageDraw.Draw(image), t, n, exact)
+        self._foot(d)
+        if over:
+            self._result(d)
+        self._last_scene = ((n, over), image)
         return image
 
-    def _names(self, d, places, busy) -> None:
-        """Squad names beside their portraits, wherever one fits cleanly."""
-        font, taken = _font(15, True), list(busy)
-        discs = [(x - 21, y - 21, x + 21, y + 21) for x, y in places.values()]
-        for i in self.ours:
-            if i not in places or i not in self.cast.linked:
+    def _score(self, d, fallen, over) -> None:
+        story = self.story
+        us, them = story.score
+        if over:
+            us, them = us + (story.won is True), them + (story.won is False)
+        other = {"attack": "defense", "defense": "attack"}.get(story.side)
+        for team, label, side, colour, score, flip in (
+                (self.ours, "Our team", story.side, US, us, False),
+                (self.theirs, "Opponents", other, THEM, them, True)):
+            def across(v):
+                return WIDTH - v if flip else v
+            anchor = "rm" if flip else "lm"
+            d.rectangle(sorted((across(PAD), across(PAD + 5)))[:1] + [14]
+                        + sorted((across(PAD), across(PAD + 5)))[1:] + [62], fill=colour)
+            d.text((across(PAD + 16), 26), label + (f", {side}" if side else ""),
+                   font=_font(20, True), fill=INK, anchor=anchor)
+            if story.buys:
+                total, kind = buy_type(story, team)
+                d.text((across(PAD + 16), 52), f"{kind}, {total:,} loadout", font=_font(16),
+                       fill=INK2, anchor=anchor)
+            d.text((across(524), 38), str(score), font=_font(40, True), fill=INK, anchor="mm")
+            for k in range(len(team)):          # one pip per player, gone when they are
+                x = across(470 - 20 * k)
+                up = k < len(team) - sum(i in fallen for i in team)
+                d.ellipse((x - 7, 31, x + 7, 45), fill=colour if up else None,
+                          outline=colour if up else EDGE, width=2)
+        d.text((WIDTH / 2, 13), f"ROUND {story.number}", font=_font(14, True), fill=INK2,
+               anchor="mm")
+
+    def _cards(self, image, d, done, fallen) -> None:
+        story, team = self.story, self.cast.team
+        tally = [list(t) for t in story.tally] if story.tally else None
+        kills, died, traded, guns = {}, {}, set(), {}
+        for beat in done:
+            if beat.kind != "kill":
                 continue
-            x, y = places[i]
-            text, _ = _fit(d, self.cast.linked[i], 15, 170, True)
-            half = d.textlength(text, font=font) / 2 + 3
-            inside = min(max(x, half + 3), SIZE - half - 3)     # slide in from the edge
-            for cx, cy in ((inside, y - 32), (inside, y + 33),
-                           (x + 27 + half, y), (x - 27 - half, y)):
-                box = (cx - half, cy - 10, cx + half, cy + 10)
-                if (box[0] < 2 or box[1] < 2 or box[2] > SIZE - 2 or box[3] > SIZE - 2
-                        or any(_overlap(box, other) for other in discs + taken)):
-                    continue
-                d.text((cx, cy), text, font=font, fill=INK, anchor="mm",
-                       stroke_width=3, stroke_fill=BG)
-                taken.append(box)
+            died[beat.victim] = beat.t
+            traded.discard(beat.victim)
+            if beat.actor is not None and team[beat.actor] != team[beat.victim]:
+                kills[beat.actor] = kills.get(beat.actor, 0) + 1
+                if beat.weapon and beat.weapon != "Melee":
+                    guns[beat.actor] = beat.weapon      # they may have picked one up
+            if beat.avenged is not None:
+                traded.add(beat.avenged)
+            if tally:
+                add_kill(tally, beat.actor, beat.victim, beat.weapon, beat.assists, team)
+        for players, left, flip in ((self.ours, PAD, False),
+                                    (self.theirs, SIDE + SIZE + PAD, True)):
+            for k, i in enumerate(players):
+                self._card(image, d, i, left, TOP + 8 + k * CARD_STEP, flip,
+                           died.get(i) if i in fallen else None, i in traded,
+                           kills.get(i, 0), tally and tally[i], guns.get(i))
+
+    def _card(self, image, d, i, left, y, flip, died, traded, kills, tally, gun) -> None:
+        """One player. ``flip`` mirrors it for the other side of the map."""
+        wide, dead = SIDE - 2 * PAD, died is not None
+        near, far = ("rm", "lm") if flip else ("lm", "rm")
+
+        def across(v):
+            return left + wide - v if flip else left + v
+
+        def put(icon, v, middle):
+            """Paste ``icon`` with its near edge at ``v``; returns where it ends."""
+            image.paste(icon, (int(across(v) - (icon.width if flip else 0)),
+                               int(middle - icon.height / 2)), icon)
+            return v + icon.width
+        d.rounded_rectangle((left, y, left + wide, y + CARD), 6, fill=DOWN if dead else CHIP)
+        edge = sorted((across(0), across(5)))
+        d.rounded_rectangle((edge[0], y, edge[1], y + CARD), 2,
+                            fill=EDGE if dead else self.colour(i))
+        put(self.face(i, 46, dead), 13, y + CARD / 2)
+        if dead:
+            _cross(d, across(36), y + CARD / 2, INK2, 10, 3)
+
+        x, first, second = 70, y + 20, y + 43
+        room = wide - x - 12
+        if tally:
+            text = "/".join(map(str, tally))
+            d.text((across(wide - 12), first), text, font=_font(16), fill=INK2, anchor=far)
+            room -= d.textlength(text, font=_font(16)) + 10
+        name, font = _fit(d, self.cast.short(i), 18, room, True, 15)
+        d.text((across(x), first), name, font=font, fill=INK2 if dead else INK, anchor=near)
+        if kills:
+            d.text((across(wide - 12), second), f"{kills} kill{'s' * (kills > 1)}",
+                   font=_font(15, True), fill=INK2 if dead else INK, anchor=far)
+        buy = self.story.buys and self.story.buys[i]
+        if dead:
+            d.text((across(x), second), f"Died {clock(died)}" + (", traded" if traded else ""),
+                   font=_font(15), fill=INK2, anchor=near)
+        elif buy:
+            _, credits, weapon, armour = buy
+            weapon = gun or weapon
+            icon = self.icon("weapon", weapon, 78, 20)
+            if icon:
+                put(icon, x, second)
+            elif weapon:
+                d.text((across(x), second), weapon, font=_font(14), fill=INK, anchor=near)
+            shield = self.icon("armour", armour, 20, 20)
+            if shield:
+                put(shield, x + 86, second)
+            d.text((across(x + 114), second), f"{credits:,} cr", font=_font(14), fill=INK2,
+                   anchor=near)
+
+    def _moments(self, d, now, over) -> None:
+        x, y = PAD, LIST_TOP
+        d.text((x, y), "Key moments", font=_font(15, True), fill=INK2, anchor="lm")
+        font, line, shown, room = _font(15), 20, [], LIST_END - y - 18
+        told = [m for m in self.moments if m.t <= now or over]
+        for m in reversed(told):                # the newest that fit
+            lines = _wrap(d, m.text, font, SIDE - 2 * PAD - 66)
+            room -= line * len(lines) + 5
+            if room < 0:
                 break
+            shown.append((m, lines))
+        y += 24
+        for m, lines in reversed(shown):
+            d.text((x, y), clock(m.t), font=_font(15, True), fill=INK2, anchor="lm")
+            _mark(d, x + 52, y, m.tone)
+            for text in lines:
+                d.text((x + 66, y), text, font=font, fill=INK, anchor="lm")
+                y += line
+            y += 5
 
-    def _foot(self, d, t, n, exact) -> None:
-        """The round's flow: who got each kill, when, and where we are in it."""
-        beats, y = self.story.beats, HEAD + SIZE + 20
-        left, right = 76, SIZE - 76
-        last = max(beats[-1].t, 1)
+    def _feed(self, image, d, done) -> None:
+        left, right = SIDE + SIZE + PAD, WIDTH - PAD
+        d.text((right, LIST_TOP), "Kill feed", font=_font(15, True), fill=INK2, anchor="rm")
+        rows = [b for b in done if b.kind == "kill"]
+        rows = rows[-((LIST_END - LIST_TOP - 14) // FEED_ROW):]
+        for k, beat in enumerate(rows):
+            self._feed_row(image, d, beat, left, right, LIST_TOP + 26 + k * FEED_ROW,
+                           k == len(rows) - 1)
 
-        def across(ms):
-            return left + (right - left) * min(ms / last, 1)
-        d.line((left, y, right, y), fill=EDGE, width=2)
-        d.line((left, y, across(t), y), fill=INK2, width=4)
-        d.text((left - 18, y), "0:00", font=_font(15), fill=INK2, anchor="rm")
-        d.text((right + 18, y), clock(last), font=_font(15), fill=INK2, anchor="lm")
-        for i, beat in sorted(enumerate(beats), key=lambda b: b[0] == n):   # current on top
-            x, r = across(beat.t), 8 if beat.key else 5
-            if i == n:
-                d.ellipse((x - r - 4, y - r - 4, x + r + 4, y + r + 4), fill=INK)
+    def _feed_row(self, image, d, beat: Beat, left, right, y, newest) -> None:
+        """When, who, with what (and a headshot mark), whom."""
+        d.text((left, y), clock(beat.t), font=_font(15, True), fill=INK2, anchor="lm")
+        left += 42
+        d.rounded_rectangle((left, y - 12, right, y + 12), 4, fill=(66, 66, 63) if newest else CHIP)
+        alone = beat.actor is None or beat.actor == beat.victim
+
+        def end(i, x, flip):
+            d.rectangle((x - 4 * flip, y - 12, x + 4 * (not flip), y + 12), fill=self.colour(i))
+            face = self.face(i, 22)
+            image.paste(face, (int(x - 28 if flip else x + 6), y - 11), face)
+        end(beat.victim, right, True)
+        if not alone:
+            end(beat.actor, left, False)
+
+        icon = self.icon("weapon", beat.weapon, 52, 16)
+        helpers = beat.assists[:2]
+        middle = (icon.width if icon else 18) + 22 * beat.headshot
+        room = right - left - 2 * 34 - middle - 16 - 18 * len(helpers)
+        named = [i for i in ([] if alone else [beat.actor]) + [beat.victim]]
+        if any(i in self.cast.linked for i in named):   # their names matter most
+            named = [i for i in named if i in self.cast.linked]
+        x = left + 34
+        # Two names share the room by what each needs, so neither is cut early.
+        need = {i: d.textlength(self.cast.short(i), font=_font(15, True)) for i in named}
+        share = min(1, room / sum(need.values()))
+        for i in named:
+            text, font = _fit(d, self.cast.short(i), 15, need[i] * share + 1, True, 12)
+            if i == beat.actor and not alone:
+                d.text((x, y), text, font=font, fill=INK, anchor="lm")
+                x += d.textlength(text, font=font) + 6
+            else:
+                d.text((right - 34, y), text, font=font, fill=INK, anchor="rm")
+        for i in helpers if not alone else ():
+            face = self.face(i, 16)
+            image.paste(face, (int(x), y - 8), face)
+            x += 18
+        x += 4
+        if icon:
+            image.paste(icon, (int(x), int(y - icon.height / 2)), icon)
+            x += icon.width
+        else:
+            shape = (_spike if beat.weapon == SPIKE else _spark if not alone else
+                     lambda d, x, y, r: _cross(d, x, y, INK2, r - 4, 3))
+            shape(d, x + 9, y, 9)
+            x += 18
+        if beat.headshot:
+            _headshot(d, x + 13, y)
+
+    def _result(self, d) -> None:
+        won = self.story.won
+        title = "Round won" if won else "Round lost" if won is False else "Round over"
+        wide = max(d.textlength(title, font=_font(24, True)),
+                   d.textlength(self.story.ending, font=_font(16))) + 56
+        # Away from where it ended.
+        last = next((e["at"] for e in reversed(self.events) if "at" in e), None)
+        low = not last or self.point(self.ground.place(*last))[1] < TOP + SIZE / 2
+        x, y = WIDTH / 2, LIST_END - 74 if low else TOP + 8
+        d.rounded_rectangle((x - wide / 2, y, x + wide / 2, y + 66), 8, fill=BG, outline=EDGE)
+        if won is not None:
+            d.rounded_rectangle((x - wide / 2, y, x - wide / 2 + 7, y + 66), 3,
+                                fill=US if won else THEM)
+        d.text((x, y + (23 if self.story.ending else 33)), title, font=_font(24, True), fill=INK, anchor="mm")
+        d.text((x, y + 49), self.story.ending, font=_font(16), fill=INK2, anchor="mm")
+
+    # -- the timeline, laid out like the video player's own bar --------------------
+
+    def _across(self, t):
+        return 40 + (WIDTH - 80) * min(max(t, 0) / self.length, 1)
+
+    def _foot(self, d) -> None:
+        y, beats = LIST_END + 32, self.story.beats
+        d.line((40, y, WIDTH - 40, y), fill=EDGE, width=3)
+        taken: List[float] = []
+        for beat in sorted((b for b in beats if b.key), key=lambda b: -b.tags[0].weight):
+            x = self._across(beat.t)
+            if all(abs(x - other) > 46 for other in taken):
+                taken.append(x)
+                d.text((x, y - 19), clock(beat.t), font=_font(14), fill=INK2, anchor="mm")
+
+        x, y = 40, HEIGHT - 13
+        for shape, text in ((US, "Our team"), (THEM, "Opponents"), ("cross", "Died here"),
+                            ("spike", "Spike"), ("head", "Hit a headshot"), ("spark", "Ability")):
+            if shape == "cross":
+                _cross(d, x + 6, y, INK2, 5, 3)
+            elif shape == "spike":
+                _spike(d, x + 6, y, 7)
+            elif shape == "head":
+                _headshot(d, x + 5, y)
+            elif shape == "spark":
+                _spark(d, x + 6, y, 8)
+            else:
+                d.ellipse((x, y - 6, x + 12, y + 6), fill=shape)
+            d.text((x + 20, y), text, font=_font(14), fill=INK2, anchor="lm")
+            x += 44 + d.textlength(text, font=_font(14))
+        d.text((WIDTH - 40, y), "Faded players: position estimated", font=_font(14), fill=INK2,
+               anchor="rm")
+
+    def _ticks(self, d, t) -> None:
+        y = LIST_END + 32
+        here = self._across(t)
+        d.line((40, y, here, y), fill=INK2, width=5)
+        for beat in self.story.beats:
+            x, r = self._across(beat.t), 7 if beat.key else 5
             if beat.kind == "plant":
                 _spike(d, x, y, 8)
                 continue
             fill = US if beat.good else THEM if beat.good is False else INK2
             d.ellipse((x - r - 2, y - r - 2, x + r + 2, y + r + 2), fill=BG)
             d.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+        d.rounded_rectangle((here - 3, y - 13, here + 3, y + 13), 3, fill=INK, outline=BG)
 
-        x, y = 20, HEAD + SIZE + 54
-        for shape, text in ((US, "Us"), (THEM, "Them"), ("cross", "Died here"),
-                            ("spike", "Spike")):
-            if shape == "cross":
-                _cross(d, x + 6, y, INK2, 5, 3)
-            elif shape == "spike":
-                _spike(d, x + 6, y, 7)
-            else:
-                d.ellipse((x, y - 6, x + 12, y + 6), fill=shape)
-            d.text((x + 19, y), text, font=_font(15), fill=INK2, anchor="lm")
-            x += 37 + d.textlength(text, font=_font(15))
-        d.text((SIZE - 20, y), "Exact positions" if exact else "Faded = estimated path",
-               font=_font(15), fill=INK2, anchor="rm")
+    # -- every frame ------------------------------------------------------------
 
+    def _clock(self, d, t, n) -> None:
+        """Time into the round, which is also the time into the video. Below
+        it, what the game itself was showing."""
+        d.text((WIDTH / 2, 38), clock(t), font=_font(32, True), fill=INK, anchor="mm")
+        planted = next((b.t for b in self.story.beats[:n + 1] if b.kind == "plant"), None)
+        now = min(t, self.story.end)
+        if planted is not None:
+            left = max(0, planted + SPIKE_MS - now)
+            text = f"Spike {math.ceil(left / 1000)}s"
+            wide = d.textlength(text, font=_font(14))
+            _spike(d, WIDTH / 2 - wide / 2 - 8, 64, 7)
+            d.text((WIDTH / 2 + 8, 64), text, font=_font(14), fill=INK2, anchor="mm")
+        else:
+            d.text((WIDTH / 2, 64), f"In game {clock(max(0, ROUND_MS - now) + 999)}",
+                   font=_font(14), fill=INK2, anchor="mm")
 
-def _overlap(a, b) -> bool:
-    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+    def _kill(self, d, beat: Beat, age: float) -> None:
+        """Who got whom from where, with the trade or the missing one."""
+        if beat.t not in self._seen:
+            self._seen[beat.t] = self.tracks.at(beat.t)
+        places = {i: self.point(s.at) for i, s in self._seen[beat.t].items()}
+        fell = places.get(beat.victim)
+        if not fell:
+            return
+        if beat.helper and beat.helper[0] in places and any(
+                tag.key == "untraded" for tag in beat.tags):
+            mate = places[beat.helper[0]]
+            _dashed(d, fell, mate, INK, 2)
+            if math.dist(fell, mate) > 90:
+                d.text(((fell[0] + mate[0]) / 2, (fell[1] + mate[1]) / 2),
+                       f"{beat.helper[1]} m", font=_font(16, True), fill=INK, anchor="mm",
+                       stroke_width=4, stroke_fill=BG)
+        if beat.actor in places and beat.actor != beat.victim:
+            d.line((*places[beat.actor], *fell), fill=INK, width=3)
+        if beat.avenged is not None:
+            spot = next((self.point(at) for died, i, at in reversed(self.tracks.deaths)
+                         if i == beat.avenged and died < beat.t), None)
+            if spot:
+                d.ellipse((spot[0] - 14, spot[1] - 14, spot[0] + 14, spot[1] + 14),
+                          outline=INK, width=3)
+        r = 12 + min(age, 500) / 40
+        d.ellipse((fell[0] - r, fell[1] - r, fell[0] + r, fell[1] + r), outline=INK, width=2)
+
+    def frame(self, t: float, n: int, still: bool = False):
+        """The round at ``t`` ms, when beat ``n`` (-1 for none) was the latest.
+
+        A ``still`` stands on a recorded moment and shows only that one; the
+        video leaves each kill marked for a moment."""
+        from PIL import ImageDraw
+        beats = self.story.beats
+        over = t >= self.over
+        image = self._scene(n, over).copy()
+        d = ImageDraw.Draw(image)
+        for beat in beats[n:n + 1] if still else beats[:n + 1]:
+            if beat.kind == "kill" and t - beat.t < KILL_MS:
+                self._kill(d, beat, t - beat.t)
+
+        latest = beats[n] if n >= 0 else None
+        fallen = latest.fallen if latest else frozenset()
+        stand = latest and not over and min(latest.us, latest.them) == 1
+        spots = self.tracks.at(t)
+        for i in sorted(spots, key=lambda i: (i not in fallen, not self.cast.ours(i), i)):
+            if i in fallen and not still:
+                continue
+            spot = spots[i]
+            x, y = self.point(spot.at)
+            alone = stand and i not in fallen and (
+                latest.us if self.cast.ours(i) else latest.them) == 1
+            sprite = self.disc(i, spot.angle, max(.5, 1 - spot.guess / 6000), alone)
+            image.paste(sprite, (round(x - 32), round(y - 32)), sprite)
+        if still and latest and latest.kind == "kill" and latest.victim in spots:
+            _cross(d, *self.point(spots[latest.victim].at), INK, 10)
+        if stand and latest.us and latest.them:
+            who = next(i for i in range(len(self.cast.team)) if i not in fallen and (
+                self.cast.ours(i) if latest.us == 1 else not self.cast.ours(i)))
+            other = max(latest.us, latest.them)
+            text = f"1v{other}: {self.cast.who(who, True)}" if other > 1 else "1v1"
+            wide = d.textlength(text, font=_font(18, True)) + 32
+            d.rounded_rectangle((WIDTH / 2 - wide / 2, TOP + 6, WIDTH / 2 + wide / 2, TOP + 38),
+                                8, fill=BG, outline=EDGE)
+            d.text((WIDTH / 2, TOP + 22), text, font=_font(18, True), fill=INK, anchor="mm")
+        self._clock(d, t, n)
+        self._ticks(d, t)
+        return image
 
 
 # ---------------------------------------------------------------------------
-# Renderers
+# One moment
 # ---------------------------------------------------------------------------
 
-def _painter(replay, story, cast, assets) -> Optional[Painter]:
+def painter_for(replay, story, cast, assets) -> Optional[Painter]:
     if not story.beats:
         return None
     ground = ground_for(replay["map"], assets)
     return Painter(replay, story, cast, ground, assets) if ground else None
 
 
-def _palette(pictures, colours: int):
-    """A palette taken from up to four pictures, with every colour that carries
-    meaning in it exactly, so the spike or a team never drifts to another hue."""
+def _palette(picture, colours: int = 200):
+    """The picture's palette, with every colour that carries meaning in it
+    exactly, so the spike or a team never drifts to another hue."""
     from PIL import Image
-    exact = [US, THEM, SPIKE, BG, FLOOR, SITE, EDGE, INK, INK2, CHIP, *TONES.values()]
-    half = (SIZE // 2, HEIGHT // 2)     # plenty for picking colours
-    sheet = Image.new("RGB", (half[0] * 4, half[1]), BG)
-    for k, picture in enumerate(pictures):
-        sheet.paste(picture.resize(half, Image.NEAREST), (k * half[0], 0))
-    mixed = sheet.quantize(colours - len(exact)).getpalette()[:3 * (colours - len(exact))]
+    exact = [US, THEM, SPIKE_INK, BG, FLOOR, SITE, EDGE, INK, INK2, CHIP, DOWN, *TONES.values()]
+    small = picture.resize((WIDTH // 2, HEIGHT // 2), 0)        # plenty for picking colours
+    mixed = small.quantize(colours - len(exact)).getpalette()[:3 * (colours - len(exact))]
     palette = Image.new("P", (1, 1))
     palette.putpalette([v for colour in exact for v in colour] + mixed)
     return palette
-
-
-class _Gif:
-    """Writes a looping GIF frame by frame.
-
-    Pillow's own writer keeps every frame until the end, about 70 MB for a
-    long round. This keeps one, and stores only the pixels that changed.
-    """
-
-    SAME = 255                  # palette index meaning "as in the last frame"
-
-    def __init__(self, palette) -> None:
-        colours = bytes(palette.getpalette()).ljust(768, b"\0")[:768]
-        self.out = BytesIO()
-        self.out.write(b"GIF89a" + pack("<HHBBB", SIZE, HEIGHT, 0xF7, 0, 0) + colours
-                       + b"!\xff\x0bNETSCAPE2.0\x03\x01\0\0\0")
-        self.palette, self.last = palette, None
-
-    def add(self, image, ms: int) -> None:
-        from PIL import Image, ImageChops
-        from PIL.GifImagePlugin import getdata
-        frame = image.quantize(palette=self.palette, dither=Image.Dither.NONE)
-        index = Image.frombytes("L", frame.size, frame.tobytes())
-        offset, options = (0, 0), {}
-        if self.last is not None:
-            changed = ImageChops.difference(index, self.last)
-            box = changed.getbbox() or (0, 0, 1, 1)
-            same = changed.crop(box).point(lambda v: 0 if v else 255)
-            frame = frame.crop(box)
-            frame.paste(self.SAME, (0, 0), same)
-            offset, options = box[:2], {"transparency": self.SAME}
-        self.last = index
-        for part in getdata(frame, offset, duration=ms, disposal=1, **options):
-            self.out.write(part)
-
-    def finish(self) -> BytesIO:
-        self.out.write(b";")
-        self.out.seek(0)
-        return self.out
 
 
 def render_moment(replay, story: Story, cast: Cast, step: int, assets) -> Optional[BytesIO]:
     """One recorded moment as a PNG."""
     try:
         from PIL import Image
-        painter = _painter(replay, story, cast, assets)
+        painter = painter_for(replay, story, cast, assets)
         if painter is None:
             return None
-        image = painter.frame(story.beats[step].t, step, True)
+        image = painter.frame(story.beats[step].t, step, still=True)
         out = BytesIO()
-        image.quantize(palette=_palette([image], 200), dither=Image.Dither.NONE).save(
+        image.quantize(palette=_palette(image), dither=Image.Dither.NONE).save(
             out, "PNG", optimize=True)
         out.seek(0)
         return out
     except Exception:
         logging.exception("Drawing a replay moment failed")
-        return None
-
-
-def plan(beats: Tuple[Beat, ...]) -> List[Tuple[float, int, bool, int]]:
-    """The animation as (round time, beat, exact, ms on screen).
-
-    Every recorded moment is held, key ones longest. The time between them is
-    squeezed, so a quiet minute does not play as one.
-    """
-    gaps = [max(3, int(min(1.8, max(.4, (b.t - a.t) / 1000 * .2)) * FPS))
-            for a, b in zip(beats, beats[1:])]
-    spare = MAX_FRAMES - len(beats)
-    if sum(gaps) > spare:
-        gaps = [max(2, g * spare // sum(gaps)) for g in gaps]
-    frames = []
-    for i, beat in enumerate(beats):
-        hold = LAST_HOLD if i == len(beats) - 1 else KEY_HOLD if beat.key else HOLD
-        frames.append((beat.t, i, True, hold))
-        if i < len(gaps):
-            step = (beats[i + 1].t - beat.t) / gaps[i]
-            # Simultaneous events have nothing to move between.
-            frames += [(beat.t + step * j, i, False, 1000 // FPS // 10 * 10)
-                       for j in range(1, gaps[i]) if step > 0]
-    return frames
-
-
-def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
-    """The whole round as a looping GIF."""
-    try:
-        painter = _painter(replay, story, cast, assets)
-        if painter is None:
-            return None
-        frames = plan(story.beats)
-        sample = sorted({0, len(frames) // 3, len(frames) * 2 // 3, len(frames) - 1})
-        gif = _Gif(_palette((painter.frame(*frames[k][:3]) for k in sample), 160))
-        for t, beat, exact, ms in frames:
-            gif.add(painter.frame(t, beat, exact), ms)
-        return gif.finish()
-    except Exception:
-        logging.exception("Drawing a round replay failed")
         return None

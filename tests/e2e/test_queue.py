@@ -2,8 +2,11 @@
 
 import asyncio
 import contextlib
+import io
 import re
+import shutil
 import sys
+import threading
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -449,7 +452,7 @@ def played(launch, monkeypatch):
                 monkeypatch.setattr(sys.modules[module], 'database_manager', client.db)
             monkeypatch.setattr(sys.modules['valorant_client'], 'data_manager', dm_module.data_manager)
             monkeypatch.setattr(replay_view, 'assets', FakeAssets())
-            replay_view.replay_chart._grounds.clear()
+            sys.modules['replay_ground']._grounds.clear()
             replay_view._cache.clear()
             for uid, puuid in ((MING, 'red0'), (ALEX, 'red1')):
                 dm_module.data_manager.get_user(uid).link_valorant_account(f'riot{uid}', 'NA1', puuid)
@@ -468,6 +471,27 @@ def played(launch, monkeypatch):
     replay_view._cache.clear()
 
 
+def media(message):
+    return str([c.get('items') for c in walk(message['components'])])
+
+
+@pytest.fixture
+def slow_video(monkeypatch):
+    """Videos take until ``release`` is set, and cards say so almost at once."""
+    import replay_view
+    release = threading.Event()
+
+    def render(*_):
+        assert release.wait(10)
+        return io.BytesIO(b'video')
+    monkeypatch.setattr(replay_view.replay_video, 'render_round', render)
+    monkeypatch.setattr(replay_view.replay_video, 'available', lambda: True)
+    monkeypatch.setattr(sys.modules['trend_view'], 'PATIENCE', 0.05)
+    yield release
+    release.set()
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='ffmpeg is not installed')
 async def test_a_replay_steps_plays_and_changes_round(server, played):
     async with played():
         state = await server.slash(MING, 'shootyreplay')
@@ -485,8 +509,8 @@ async def test_a_replay_steps_plays_and_changes_round(server, played):
         await server.click(MING, card, 'go-ps')
         await server.until(lambda: '▸ `0:06`' in text_of(card), "one moment back")
         await server.click(MING, card, 'go-pl', timeout=20)
-        await server.until(lambda: any(
-            'gif' in str(c.get('items')) for c in walk(card['components'])), "the animation")
+        await server.until(lambda: 'round-2.mp4' in media(card), "the video")
+        assert 'scrub to 0:06' in text_of(card) and '▸' not in text_of(card)
         await server.click(MING, card, 'go-pl')
         await server.until(lambda: '▸' in text_of(card), "back to stepping")
         await server.click(MING, card, 'rep:round', ['1'])
@@ -507,6 +531,77 @@ async def test_someone_else_exploring_a_replay_gets_their_own(server, played):
         await server.until(lambda: theirs['followups'], "a private copy")
         assert theirs['followups'][0]['flags'] & 64 and '▸ `0:20`' in text_of(theirs['followups'][0])
         assert text_of(card) == before
+
+
+async def test_a_slow_video_says_so_and_stills_keep_working(server, played, slow_video):
+    async with played():
+        state = await server.slash(MING, 'shootyreplay')
+        await server.until(lambda: state['followups'], "the replay card")
+        card = state['followups'][0]
+        await server.click(MING, card, 'go-pl')
+        await server.until(lambda: 'Making the video' in text_of(card), "a progress note")
+        assert '.png' in media(card)
+        play = next(c for c in walk(card['components']) if 'go-pl' in (c.get('custom_id') or ''))
+        assert play['disabled']
+        slow_video.set()
+        await server.until(lambda: '.mp4' in media(card), "the video")
+        assert 'Making the video' not in text_of(card)
+
+
+async def test_moving_on_while_a_video_is_made_wins_over_it(server, played, slow_video):
+    async with played():
+        state = await server.slash(MING, 'shootyreplay')
+        await server.until(lambda: state['followups'], "the replay card")
+        card = state['followups'][0]
+        await server.click(MING, card, 'go-pl')
+        await server.until(lambda: 'Making the video' in text_of(card), "a progress note")
+        await server.click(MING, card, 'go-ns')
+        await server.until(lambda: '▸ `0:20`' in text_of(card), "the next moment")
+        slow_video.set()
+        await asyncio.sleep(.3)
+        assert '▸ `0:20`' in text_of(card) and '.png' in media(card)
+        # It was still made, so asking again is immediate.
+        await server.click(MING, card, 'go-pl')
+        await server.until(lambda: '.mp4' in media(card), "the finished video")
+
+
+async def test_someone_elses_video_arrives_in_their_own_copy(server, played, slow_video):
+    async with played():
+        state = await server.slash(MING, 'shootyreplay')
+        await server.until(lambda: state['followups'], "the replay card")
+        card = state['followups'][0]
+        before = text_of(card)
+        theirs = await server.click(ALEX, card, 'go-pl')
+        await server.until(lambda: theirs['followups'], "a private copy")
+        copy = theirs['followups'][0]
+        assert copy['flags'] & 64 and 'Making the video' in text_of(copy)
+        slow_video.set()
+        await server.until(lambda: '.mp4' in media(copy), "their video")
+        assert text_of(card) == before and '.png' in media(card) and len(theirs['followups']) == 1
+
+
+async def test_a_video_that_fails_leaves_the_still(server, played, monkeypatch):
+    import replay_view
+    monkeypatch.setattr(replay_view.replay_video, 'available', lambda: True)
+    monkeypatch.setattr(replay_view.replay_video, 'render_round', lambda *_: None)
+    async with played():
+        state = await server.slash(MING, 'shootyreplay')
+        await server.until(lambda: state['followups'], "the replay card")
+        card = state['followups'][0]
+        await server.click(MING, card, 'go-pl')
+        await server.until(lambda: "video couldn't be made" in text_of(card), "a reason")
+        assert '.png' in media(card) and '▸' in text_of(card)
+
+
+async def test_without_ffmpeg_the_video_button_is_off(server, played, monkeypatch):
+    import replay_view
+    monkeypatch.setattr(replay_view.replay_video, 'available', lambda: False)
+    async with played():
+        state = await server.slash(MING, 'shootyreplay')
+        await server.until(lambda: state['followups'], "the replay card")
+        card = state['followups'][0]
+        play = next(c for c in walk(card['components']) if 'go-pl' in (c.get('custom_id') or ''))
+        assert play['disabled'] and '.png' in media(card)
 
 
 async def test_the_recap_button_and_missing_replays(server, played):

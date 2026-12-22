@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from round_replay import Cast, build, key_rounds, our_team, stories, tell
+from round_replay import SPIKE, Cast, build, buy_type, key_rounds, our_team, stories, tell
 from tests.replays import raw_match, spot
 
 NAMES = {'red0': 'ming', 'red1': 'Alex'}
@@ -27,6 +27,8 @@ def test_the_saved_replay_is_plain_json_without_names():
     kill = replay['rounds'][0]['e'][0]
     assert (kill['t'], kill['w'], len(kill['p'])) == (5000, 'Vandal', 9)
     assert kill['at'] == [spot('blue0')['x'], spot('blue0')['y']]
+    assert kill['h'] == [1, 2, 0] and kill['as'] == [1]
+    assert replay['rounds'][0]['buy'][3] == [3900, 300, 'Phantom', 'Heavy Armor']
 
 
 @pytest.mark.parametrize('raw', [
@@ -145,8 +147,8 @@ def test_the_story_is_told_from_the_linked_players_side():
 
 def test_only_linked_players_are_named():
     told = story((5, 'red2', 'blue0'), (6, 'red0', 'blue1'))
-    assert told.beats[0].text == 'Teammate Sova killed enemy Jett with Vandal'
-    assert told.beats[1].text == 'ming (Jett) killed enemy Omen with Vandal'
+    assert told.beats[0].text == 'Teammate Sova killed enemy Jett with Vandal, headshot'
+    assert told.beats[1].text == 'ming (Jett) killed enemy Omen with Vandal, headshot'
     # Both teams can have a Raze, so a phrase always says whose.
     told = story(*((i + 1, 'blue4', f'red{i}') for i in range(5)), winner='blue')
     assert '1v5: our Raze' in tags(told.beats[3])
@@ -163,3 +165,55 @@ def test_key_rounds_are_the_most_telling_in_playing_order():
     told = stories(replay, Cast(replay, NAMES))
     assert [s.number for s in key_rounds(told, 2)] == [2, 4]
     assert [s.number for s in key_rounds(told, 9)] == [1, 2, 4]     # never an empty round
+
+
+def test_the_story_carries_the_score_the_buys_and_running_totals():
+    replay = build(raw_match(('red', (5, 'red0', 'blue0'), (9, 'blue1', 'red0')),
+                             ('blue', (4, 'red0', 'blue0')), ('red', (4, 'red0', 'blue0'))))
+    first, second, third = stories(replay, Cast(replay, NAMES))
+    assert [s.score for s in (first, second, third)] == [(0, 0), (1, 0), (1, 1)]
+    assert first.tally[0] == (0, 0, 0) and second.tally[0] == (1, 1, 0) and third.tally[0] == (2, 1, 0)
+    assert second.tally[1] == (0, 0, 1)                     # red1 assisted red0
+    assert buy_type(first, range(5)) == (19500, 'Pistol')
+    assert buy_type(second, range(5)) == (19500, 'Semi-buy')
+    assert second.beats[0].headshot and second.beats[0].text.endswith('with Vandal, headshot')
+
+
+def test_totals_are_unknown_after_a_round_with_an_untimed_kill():
+    raw = raw_match(('red', (5, 'red0', 'blue0')), ('red', (5, 'red0', 'blue0')))
+    raw['rounds'][0]['player_stats'][0]['kill_events'][0]['kill_time_in_round'] = None
+    replay = build(raw)
+    assert tell(replay, 1, Cast(replay, NAMES)).tally is not None
+    assert tell(replay, 2, Cast(replay, NAMES)).tally is None
+
+
+def test_dying_in_the_explosion_is_not_a_death_but_falling_is():
+    """Riot's scoreboard does the same; Henrik calls both a self-kill."""
+    replay = build(raw_match(
+        ('red', (10, 'plant', 'red0'), (30, 'blue1', 'blue1'), (55.1, 'blue0', 'blue0')), ('red',)))
+    fall, blast = (e for e in replay['rounds'][0]['e'] if e['k'] == 'kill')
+    assert 'w' not in fall and blast['w'] == SPIKE
+    boom, after = stories(replay, Cast(replay, NAMES))
+    assert boom.beats[2].text == 'Enemy Jett died to the spike'
+    assert after.tally[5] == (0, 0, 0) and after.tally[6] == (0, 1, 0)
+
+
+@pytest.mark.parametrize('events,end,ending', [
+    ([(5, 'red0', 'blue0')], 5000, 'Elimination'),
+    ([(5, 'plant', 'red0'), (20, 'defuse', 'blue0'), (22, 'red0', 'blue0')], 20000, 'Spike defused'),
+    ([(5, 'plant', 'red0'), (20, 'red0', 'blue0')], 50000, 'Spike detonated')])
+def test_when_and_how_a_round_ended(events, end, ending):
+    told = story(*events)
+    assert (told.end, told.ending) == (end, ending)
+
+
+def test_a_round_that_ran_out_of_time_lasts_to_the_whistle():
+    raw = raw_match(('red', (5, 'red0', 'blue0')))
+    raw['rounds'][0]['end_type'] = 'Round timer expired'
+    replay = build(raw)
+    assert tell(replay, 1, Cast(replay, NAMES)).end == 100_000
+
+
+def test_hits_are_left_out_when_one_player_killed_another_twice():
+    replay = build(raw_match(('red', (5, 'red0', 'blue0'), (15, 'red0', 'blue0')), revive=('blue0',)))
+    assert [e.get('h') for e in replay['rounds'][0]['e']] == [None, None]
