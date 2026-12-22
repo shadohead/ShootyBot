@@ -10,6 +10,7 @@ from datetime import datetime
 from match_tracker import get_match_tracker
 from match_stats_display import recap_view_from_embed
 from config import VALORANT_WEAPON_LIST
+from valorant_view import leaderboard_view, link_view
 
 
 # Shown wherever a stat was never measured. A missing value is not a zero.
@@ -79,12 +80,83 @@ async def weapon_autocomplete(
     matches = [w for w in VALORANT_WEAPON_LIST if current in w.lower()]
     return [app_commands.Choice(name=weapon, value=weapon) for weapon in matches[:25]]
 
+
+async def own_username_autocomplete(interaction: discord.Interaction, current: str
+                                    ) -> List[app_commands.Choice[str]]:
+    """The caller's linked accounts, by name."""
+    wanted = (current or "").lower()
+    accounts = valorant_client.get_all_linked_accounts(interaction.user.id)
+    return [app_commands.Choice(name=f"{a['username']}#{a['tag']}"[:100], value=a['username'])
+            for a in accounts if wanted in a['username'].lower()][:25]
+
+
+async def own_tag_autocomplete(interaction: discord.Interaction, current: str
+                               ) -> List[app_commands.Choice[str]]:
+    """The tags that go with the username already chosen."""
+    wanted = (current or "").lower().lstrip("#")
+    chosen = (getattr(interaction.namespace, 'username', None) or "").lower()
+    accounts = valorant_client.get_all_linked_accounts(interaction.user.id)
+    return [app_commands.Choice(name=f"{a['username']}#{a['tag']}"[:100], value=a['tag'])
+            for a in accounts
+            if wanted in a['tag'].lower() and (not chosen or a['username'].lower() == chosen)][:25]
+
+
+async def account_autocomplete(interaction: discord.Interaction, current: str
+                               ) -> List[app_commands.Choice[str]]:
+    """Linked accounts of the member the command is about."""
+    wanted = (current or "").lower()
+    member = getattr(interaction.namespace, 'member', None) or interaction.user
+    accounts = valorant_client.get_all_linked_accounts(member.id)
+    return [app_commands.Choice(name=f"{a['username']}#{a['tag']}"[:100], value=a['username'])
+            for a in accounts if wanted in a['username'].lower()][:25]
+
+
 class ValorantCommands(BaseCommandCog):
     """Commands for Valorant integration and account management"""
 
     def __init__(self, bot: commands.Bot) -> None:
         super().__init__(bot)
         self.match_tracker = get_match_tracker(bot)
+        # Right-click a member > Apps. Cogs can't declare these with a decorator.
+        self._user_menus = [
+            app_commands.ContextMenu(name=name, callback=callback)
+            for name, callback in (("Shooty stats", self._stats_menu),
+                                   ("Valorant rank", self._rank_menu),
+                                   ("Stat trends", self._trends_menu),
+                                   ("Compare with me", self._compare_menu))]
+        for menu in self._user_menus:
+            menu.guild_only = True
+
+    async def cog_load(self) -> None:
+        await super().cog_load()
+        for menu in self._user_menus:
+            self.bot.tree.add_command(menu)
+
+    async def cog_unload(self) -> None:
+        for menu in self._user_menus:
+            self.bot.tree.remove_command(menu.name, type=menu.type)
+        await super().cog_unload()
+
+    @staticmethod
+    async def _peek(interaction: discord.Interaction) -> commands.Context:
+        """A context for running a command as a private peek: everything the
+        command sends after this deferral is visible only to the caller."""
+        ctx = await commands.Context.from_interaction(interaction)
+        await ctx.defer(ephemeral=True)
+        return ctx
+
+    async def _stats_menu(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        await self.valorant_stats.callback(self, await self._peek(interaction), member)
+
+    async def _rank_menu(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        await self.valorant_rank.callback(self, await self._peek(interaction), member)
+
+    async def _trends_menu(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        trends_cog = self.bot.get_cog('TrendCommands')
+        await trends_cog.stat_trends.callback(trends_cog, await self._peek(interaction), member)
+
+    async def _compare_menu(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        await self.compare_players.callback(self, await self._peek(interaction), member)
     
     @commands.hybrid_command(
         name="shootylink",
@@ -92,17 +164,21 @@ class ValorantCommands(BaseCommandCog):
     )
     async def link_valorant(self, ctx: commands.Context, username: str, tag: str) -> None:
         """Link a Valorant account to Discord user"""
+        await self.defer_if_slash(ctx)
+        await self.link_account(ctx, ctx.author, username, tag)
+
+    async def link_account(self, target, user, username: str, tag: str) -> None:
+        """Link ``user``'s account and report to ``target`` (a context or an
+        already deferred interaction)."""
         try:
-            await self.defer_if_slash(ctx)
+            self.logger.info(f"Linking Valorant account {username}#{tag} for user {user.id}")
             
-            self.logger.info(f"Linking Valorant account {username}#{tag} for user {ctx.author.id}")
-            
-            result = await valorant_client.link_account(ctx.author.id, username, tag)
+            result = await valorant_client.link_account(user.id, username, tag)
             
             if result['success']:
                 thumbnail = result.get('card', {}).get('large')
                 await self.send_embed(
-                    ctx,
+                    target,
                     "✅ Valorant Account Linked",
                     f"Successfully linked **{result['username']}#{result['tag']}**",
                     color=0x00ff00,
@@ -110,14 +186,14 @@ class ValorantCommands(BaseCommandCog):
                 )
             else:
                 await self.send_error_embed(
-                    ctx,
+                    target,
                     "Link Failed",
                     f"Could not link account: {result['error']}"
                 )
                 
         except Exception as e:
-            self.logger.error(f"Error in shootylink command: {e}")
-            await self.send_error_embed(ctx, "Error Linking Account", str(e))
+            self.logger.error(f"Error linking account: {e}")
+            await self.send_error_embed(target, "Error Linking Account", str(e))
     
     @commands.hybrid_command(
         name="shootymanuallink", 
@@ -204,33 +280,36 @@ class ValorantCommands(BaseCommandCog):
     )
     async def add_alt_account(self, ctx: commands.Context, username: str, tag: str) -> None:
         """Add an additional Valorant account"""
+        await self.defer_if_slash(ctx)
+        await self.link_alt_account(ctx, ctx.author, username, tag)
+
+    async def link_alt_account(self, target, user, username: str, tag: str) -> None:
+        """``link_account``, keeping the user's current primary account."""
         try:
-            await self.defer_if_slash(ctx)
-            
-            self.logger.info(f"Adding alt Valorant account {username}#{tag} for user {ctx.author.id}")
+            self.logger.info(f"Adding alt Valorant account {username}#{tag} for user {user.id}")
             
             # Get current accounts count
-            user_data = data_manager.get_user(ctx.author.id)
+            user_data = data_manager.get_user(user.id)
             current_accounts = len(user_data.get_all_accounts())
             
             if current_accounts >= 5:  # Limit to 5 accounts per user
                 await self.send_error_embed(
-                    ctx,
+                    target,
                     "Account Limit Reached",
                     "You can only link up to 5 Valorant accounts. Use `/shootyremove` to remove an account first."
                 )
                 return
             
-            result = await valorant_client.link_account(ctx.author.id, username, tag)
+            result = await valorant_client.link_account(user.id, username, tag)
             
             if result['success']:
                 # Link as non-primary account
                 user_data.link_valorant_account(result['username'], result['tag'], result['puuid'], set_primary=False)
-                data_manager.save_user(ctx.author.id)
+                data_manager.save_user(user.id)
                 
                 thumbnail = result.get('card', {}).get('large')
                 await self.send_embed(
-                    ctx,
+                    target,
                     "✅ Alt Account Added",
                     f"Added **{result['username']}#{result['tag']}** as alternate account",
                     color=0x00ff00,
@@ -238,14 +317,14 @@ class ValorantCommands(BaseCommandCog):
                 )
             else:
                 await self.send_error_embed(
-                    ctx,
+                    target,
                     "Failed to Add Alt Account",
                     f"Could not add account: {result['error']}"
                 )
                 
         except Exception as e:
-            self.logger.error(f"Error in shootyaddalt command: {e}")
-            await self.send_error_embed(ctx, "Error Adding Alt Account", str(e))
+            self.logger.error(f"Error adding alt account: {e}")
+            await self.send_error_embed(target, "Error Adding Alt Account", str(e))
     
     @commands.hybrid_command(
         name="shootylist",
@@ -261,7 +340,8 @@ class ValorantCommands(BaseCommandCog):
                 ctx,
                 "📋 Valorant Accounts",
                 f"{target_user.display_name} has no linked Valorant accounts",
-                color=0x808080
+                color=0x808080,
+                view=link_view()
             )
         else:
             account_list = []
@@ -274,13 +354,15 @@ class ValorantCommands(BaseCommandCog):
                 f"📋 {target_user.display_name}'s Valorant Accounts",
                 "\n".join(account_list),
                 color=0xff4655,
-                footer="🌟 = Primary Account"
+                footer="🌟 = Primary Account",
+                view=link_view() if target_user == ctx.author else None
             )
     
     @commands.hybrid_command(
         name="shootyprimary",
         description="Set a Valorant account as your primary (e.g., /shootyprimary username tag)"
     )
+    @app_commands.autocomplete(username=own_username_autocomplete, tag=own_tag_autocomplete)
     async def set_primary_account(self, ctx: commands.Context, username: str, tag: str) -> None:
         """Set a Valorant account as primary"""
         try:
@@ -307,6 +389,7 @@ class ValorantCommands(BaseCommandCog):
         name="shootyremove",
         description="Remove a linked Valorant account (e.g., /shootyremove username tag)"
     )
+    @app_commands.autocomplete(username=own_username_autocomplete, tag=own_tag_autocomplete)
     async def remove_account(self, ctx: commands.Context, username: str, tag: str) -> None:
         """Remove a linked Valorant account"""
         try:
@@ -445,13 +528,15 @@ class ValorantCommands(BaseCommandCog):
             ctx,
             f"📊 Stats for {target_user.display_name}",
             color=0xff4655,
-            fields=fields
+            fields=fields,
+            view=None if all_accounts else link_view()
         )
     
     @commands.hybrid_command(
         name="shootystatsdetailed",
         description="Show detailed Valorant match statistics (KDA, KAST, headshot %, etc.)"
     )
+    @app_commands.autocomplete(account_name=account_autocomplete)
     async def detailed_valorant_stats(self, ctx: commands.Context, member: Optional[discord.Member] = None, account_name: Optional[str] = None) -> None:
         """Show detailed Valorant statistics from match history"""
         target_user = member or ctx.author
@@ -466,7 +551,8 @@ class ValorantCommands(BaseCommandCog):
                 await self.send_error_embed(
                     ctx,
                     "No Linked Accounts",
-                    f"{target_user.display_name} has no linked Valorant accounts"
+                    f"{target_user.display_name} has no linked Valorant accounts",
+                    view=link_view()
                 )
                 return
             
@@ -622,6 +708,7 @@ class ValorantCommands(BaseCommandCog):
         name="shootyrank",
         description="Show current Valorant rank, RR, and last game's RR change"
     )
+    @app_commands.autocomplete(account_name=account_autocomplete)
     async def valorant_rank(self, ctx: commands.Context, member: Optional[discord.Member] = None,
                             account_name: Optional[str] = None) -> None:
         """Show a player's current competitive rank and RR."""
@@ -634,7 +721,8 @@ class ValorantCommands(BaseCommandCog):
             if not accounts:
                 await self.send_error_embed(
                     ctx, "No Linked Accounts",
-                    f"{target_user.display_name} has no linked Valorant accounts"
+                    f"{target_user.display_name} has no linked Valorant accounts",
+                    view=link_view()
                 )
                 return
 
@@ -723,7 +811,8 @@ class ValorantCommands(BaseCommandCog):
                 if not account:
                     await self.send_error_embed(
                         ctx, "No Linked Accounts",
-                        f"{member.display_name} has no linked Valorant accounts"
+                        f"{member.display_name} has no linked Valorant accounts",
+                        view=link_view()
                     )
                     return
 
@@ -868,126 +957,24 @@ class ValorantCommands(BaseCommandCog):
         name="shootyleaderboard",
         description="Show server leaderboard for Valorant stats (kda, kd, winrate, headshot, acs)"
     )
+    @app_commands.choices(stat_type=[app_commands.Choice(name=title, value=key)
+                                     for key, (title, _, _) in LEADERBOARD_STATS.items()])
     async def valorant_leaderboard(self, ctx: commands.Context, stat_type: str = "kda") -> None:
         """Show server leaderboard for various Valorant stats"""
         await self.defer_if_slash(ctx)
         
-        valid_stats = list(LEADERBOARD_STATS)
-        if stat_type.lower() not in valid_stats:
+        stat_key = stat_type.lower()
+        if stat_key not in LEADERBOARD_STATS:
             await self.send_error_embed(
                 ctx,
                 "Invalid Stat Type",
-                f"Valid options: {', '.join(valid_stats)}"
+                f"Valid options: {', '.join(LEADERBOARD_STATS)}"
             )
             return
         
         try:
-            # Collect stats for all members with linked accounts (concurrently)
-            all_member_stats = await self._gather_member_stats(ctx.guild, size=10)
-            # Minimum 3 matches for leaderboard
-            member_stats = [
-                m for m in all_member_stats if m['stats'].get('total_matches', 0) >= 3
-            ]
-
-            if not member_stats:
-                await self.send_embed(
-                    ctx,
-                    "🏆 Server Valorant Leaderboard",
-                    "No qualifying players found (need 3+ recent matches)",
-                    color=0x808080
-                )
-                return
-            
-            # Rank by the requested stat. Members without a measured value for
-            # it are left off the board rather than ranked at zero.
-            stat_key = stat_type.lower()
-            title_stat, stat_value, format_func = LEADERBOARD_STATS[stat_key]
-            ranked = [(player_data, stat_value(player_data['stats'])) for player_data in member_stats]
-            ranked = [(player_data, value) for player_data, value in ranked if value is not None]
-            ranked.sort(key=lambda entry: entry[1], reverse=True)
-
-            if not ranked:
-                await self.send_embed(
-                    ctx,
-                    f"🏆 Server Leaderboard: {title_stat}",
-                    "No player has this stat measured in their recent matches yet",
-                    color=0x808080
-                )
-                return
-
-            # Create leaderboard embed
-            embed = discord.Embed(
-                title=f"🏆 Server Leaderboard: {title_stat}",
-                description=f"Top {min(10, len(ranked))} players based on recent matches",
-                color=0xff4655
-            )
-
-            # Add top players
-            leaderboard_text = []
-            for i, (player_data, value) in enumerate(ranked[:10]):
-                member = player_data['member']
-                stats = player_data['stats']
-
-                # Add rank emoji
-                rank_emoji = "🥇" if i == 0 else "🥈" if i == 1 else "🥉" if i == 2 else f"{i+1}."
-
-                # Additional context stats
-                matches = stats.get('total_matches', 0)
-                if stat_key in ["kda", "kd"]:
-                    context = f"({stats.get('avg_kills', 0):.1f}K avg, {matches}G)"
-                elif stat_key == "winrate":
-                    context = f"({stats.get('wins', 0)}W-{stats.get('losses', 0)}L, {matches}G)"
-                elif stat_key == "acs":
-                    context = f"({stats.get('kd_ratio', 0):.2f} KD, {matches}G)"
-                elif stat_key == "multikill":
-                    mk_breakdown = stats.get('multikills', {})
-                    aces = mk_breakdown.get('5k', 0)
-                    context = f"({aces} aces, {matches}G)" if aces > 0 else f"({matches}G)"
-                else:
-                    context = f"({matches}G)"
-
-                leaderboard_text.append(
-                    f"{rank_emoji} **{member.display_name}** - {format_func(value)} {context}"
-                )
-
-            embed.add_field(
-                name="🎆 Top Performers",
-                value="\n".join(leaderboard_text),
-                inline=False
-            )
-
-            # Server stats: the average member's value (a mean over the ranked
-            # members, not a pooled total)
-            total_matches = sum(p['stats'].get('total_matches', 0) for p, _ in ranked)
-            total_players = len(ranked)
-            avg_stat = sum(value for _, value in ranked) / total_players
-
-            embed.add_field(
-                name="📊 Server Stats",
-                value=f"**Players:** {total_players}\n**Total Matches:** {total_matches}\n**Server Average:** {format_func(avg_stat)}",
-                inline=True
-            )
-
-            # Add motivational message based on competition
-            if len(ranked) >= 5:
-                top_value = ranked[0][1]
-
-                if ((stat_key in ['kda', 'kd'] and top_value >= 2.0) or
-                    (stat_key == 'winrate' and top_value >= 70) or
-                    (stat_key == 'headshot' and top_value >= 30) or
-                    (stat_key == 'acs' and top_value >= 250) or
-                    (stat_key == 'clutch' and top_value >= 50) or
-                    (stat_key == 'multikill' and top_value >= 5)):
-                    embed.add_field(
-                        name="🔥 Competition Level",
-                        value="**FIERCE COMPETITION!** 🏆\nThis server has some serious talent!",
-                        inline=True
-                    )
-
-            embed.set_footer(text=f"🔄 Use /shootyleaderboard {' | '.join(valid_stats)} • Use /shootystatsdetailed for tracker.gg links")
-            
-            await ctx.send(embed=embed)
-        
+            await ctx.send(embed=await self._build_leaderboard(ctx.guild, stat_key),
+                           view=self._leaderboard_view(stat_key))
         except Exception as e:
             self.logger.error(f"Error in leaderboard command: {e}")
             await self.send_error_embed(
@@ -995,6 +982,127 @@ class ValorantCommands(BaseCommandCog):
                 "Leaderboard Error",
                 "Sorry, there was an error generating the leaderboard. Please try again later."
             )
+
+    @staticmethod
+    def _leaderboard_view(stat_key: str) -> discord.ui.View:
+        return leaderboard_view(stat_key, {key: title for key, (title, _, _)
+                                           in LEADERBOARD_STATS.items()})
+
+    async def switch_leaderboard(self, interaction: discord.Interaction, stat_key: str) -> None:
+        """Show another stat on a posted leaderboard."""
+        await interaction.response.defer()
+        try:
+            if stat_key not in LEADERBOARD_STATS:
+                stat_key = 'kda'
+            await interaction.edit_original_response(
+                embed=await self._build_leaderboard(interaction.guild, stat_key),
+                view=self._leaderboard_view(stat_key))
+        except Exception as e:
+            self.logger.error(f"Error switching leaderboard: {e}")
+            await interaction.followup.send(
+                "Couldn't load that leaderboard. Try again in a moment.", ephemeral=True)
+
+    async def _build_leaderboard(self, guild: discord.Guild, stat_key: str) -> discord.Embed:
+        """The server's ranking for one of ``LEADERBOARD_STATS``."""
+        # Collect stats for all members with linked accounts (concurrently)
+        all_member_stats = await self._gather_member_stats(guild, size=10)
+        # Minimum 3 matches for leaderboard
+        member_stats = [
+            m for m in all_member_stats if m['stats'].get('total_matches', 0) >= 3
+        ]
+
+        if not member_stats:
+            return discord.Embed(
+                title="🏆 Server Valorant Leaderboard",
+                description="No qualifying players found (need 3+ recent matches)",
+                color=0x808080
+            )
+        
+        # Rank by the requested stat. Members without a measured value for
+        # it are left off the board rather than ranked at zero.
+        title_stat, stat_value, format_func = LEADERBOARD_STATS[stat_key]
+        ranked = [(player_data, stat_value(player_data['stats'])) for player_data in member_stats]
+        ranked = [(player_data, value) for player_data, value in ranked if value is not None]
+        ranked.sort(key=lambda entry: entry[1], reverse=True)
+
+        if not ranked:
+            return discord.Embed(
+                title=f"🏆 Server Leaderboard: {title_stat}",
+                description="No player has this stat measured in their recent matches yet",
+                color=0x808080
+            )
+
+        # Create leaderboard embed
+        embed = discord.Embed(
+            title=f"🏆 Server Leaderboard: {title_stat}",
+            description=f"Top {min(10, len(ranked))} players based on recent matches",
+            color=0xff4655
+        )
+
+        # Add top players
+        leaderboard_text = []
+        for i, (player_data, value) in enumerate(ranked[:10]):
+            member = player_data['member']
+            stats = player_data['stats']
+
+            # Add rank emoji
+            rank_emoji = "🥇" if i == 0 else "🥈" if i == 1 else "🥉" if i == 2 else f"{i+1}."
+
+            # Additional context stats
+            matches = stats.get('total_matches', 0)
+            if stat_key in ["kda", "kd"]:
+                context = f"({stats.get('avg_kills', 0):.1f}K avg, {matches}G)"
+            elif stat_key == "winrate":
+                context = f"({stats.get('wins', 0)}W-{stats.get('losses', 0)}L, {matches}G)"
+            elif stat_key == "acs":
+                context = f"({stats.get('kd_ratio', 0):.2f} KD, {matches}G)"
+            elif stat_key == "multikill":
+                mk_breakdown = stats.get('multikills', {})
+                aces = mk_breakdown.get('5k', 0)
+                context = f"({aces} aces, {matches}G)" if aces > 0 else f"({matches}G)"
+            else:
+                context = f"({matches}G)"
+
+            leaderboard_text.append(
+                f"{rank_emoji} **{member.display_name}** - {format_func(value)} {context}"
+            )
+
+        embed.add_field(
+            name="🎆 Top Performers",
+            value="\n".join(leaderboard_text),
+            inline=False
+        )
+
+        # Server stats: the average member's value (a mean over the ranked
+        # members, not a pooled total)
+        total_matches = sum(p['stats'].get('total_matches', 0) for p, _ in ranked)
+        total_players = len(ranked)
+        avg_stat = sum(value for _, value in ranked) / total_players
+
+        embed.add_field(
+            name="📊 Server Stats",
+            value=f"**Players:** {total_players}\n**Total Matches:** {total_matches}\n**Server Average:** {format_func(avg_stat)}",
+            inline=True
+        )
+
+        # Add motivational message based on competition
+        if len(ranked) >= 5:
+            top_value = ranked[0][1]
+
+            if ((stat_key in ['kda', 'kd'] and top_value >= 2.0) or
+                (stat_key == 'winrate' and top_value >= 70) or
+                (stat_key == 'headshot' and top_value >= 30) or
+                (stat_key == 'acs' and top_value >= 250) or
+                (stat_key == 'clutch' and top_value >= 50) or
+                (stat_key == 'multikill' and top_value >= 5)):
+                embed.add_field(
+                    name="🔥 Competition Level",
+                    value="**FIERCE COMPETITION!** 🏆\nThis server has some serious talent!",
+                    inline=True
+                )
+
+        embed.set_footer(text="Use /shootystatsdetailed for tracker.gg links")
+        return embed
     
     @commands.hybrid_command(
         name="shootyweaponstats",
@@ -1180,6 +1288,8 @@ class ValorantCommands(BaseCommandCog):
         name="shootymatchtracker",
         description="Control the automatic match tracking system"
     )
+    @app_commands.choices(action=[app_commands.Choice(name=name.title(), value=name)
+                                  for name in ("status", "start", "stop")])
     @commands.has_permissions(administrator=True)
     async def match_tracker_control(self, ctx: commands.Context, action: str = "status") -> None:
         """Control match tracking (start/stop/status)"""
@@ -1351,7 +1461,8 @@ class ValorantCommands(BaseCommandCog):
                 await self.send_error_embed(
                     ctx,
                     "No Linked Accounts",
-                    f"{target_user.display_name} has no linked Valorant accounts"
+                    f"{target_user.display_name} has no linked Valorant accounts",
+                    view=link_view()
                 )
                 return
             

@@ -706,8 +706,7 @@ class TestCommandDisplays:
         unmeasured['extra']['analysis_valid'] = False
         stats = client.aggregate_match_rows([unmeasured] * 3)
         cog, ctx = await self.leaderboard({'Alpha': stats}, 'clutch')
-        ctx.send.assert_not_awaited()
-        assert 'measured' in cog.send_embed.call_args.args[2]
+        assert 'measured' in ctx.send.call_args.kwargs['embed'].description
 
     async def test_compare_shows_a_dash_and_awards_no_category_for_unmeasured(self, client):
         unmeasured = scored_row(client, 4000, 20, 1, kills=15, deaths=10)

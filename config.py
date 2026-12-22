@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Information
-APP_VERSION = "2.1.0"
+APP_VERSION = "3.0.0"
 
 # Discord Configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -82,24 +82,14 @@ VALORANT_WEAPON_LIST = [weapon for weapons in VALORANT_WEAPONS.values() for weap
 
 # Message Templates
 MESSAGES = {
-    "NO_ROLE": "First set the role for the bot to ping with ```$stsr <Role>```",
+    "NO_ROLE": "-# No role to ping yet. Set one with `/shootysetup`.",
     "COMMAND_NOT_FOUND": "Command not found. Use *$shootyhelp* for list of commands.",
-    "PARTY_EMPTY_SUFFIX": "sadge/{size} " + CUSTOM_EMOJI["PARTY_EMPTY"],
-    "PARTY_FULL_SUFFIX": " " + CUSTOM_EMOJI["PARTY_FULL"],
     "NO_MEMBERS": "No shooty boys to mention.",
-    "CLEARED_SESSION": "Cleared shooty session.",
     "RESTORED_SESSION": "Restoring shooty session to before it was cleared.",
     "PAST_TIME": "Shooty session cannot be scheduled in the past.",
     "TOO_FAR_FUTURE": "Shooty session can only be scheduled up to 4 hrs in advance.",
     "INVALID_TIME": "Must be a valid time. Try format HH:MM",
-    "HELP_MESSAGE": "📖 For comprehensive help with all commands, use `/shootyhelp` (or try `/shootyhelp valorant`, `/shootyhelp admin`, `/shootyhelp reactions` for specific categories)",
-    "NEED_GAME_NAME": "Set this channel's game name to see other queues with the same name ```$stsg <game name>```"
 }
 
 # File Paths (DATA_DIR is set once above, from the environment)
 CHANNEL_DATA_FILE = os.path.join(DATA_DIR, "channel_data.json")
-
-# Special Characters
-DEFAULT_MSG = "‎"  # Invisible character for message formatting
-
-

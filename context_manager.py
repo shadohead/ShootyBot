@@ -1,6 +1,4 @@
 import logging
-import json
-import os
 from typing import Dict, Set, Optional, List, Any
 from filelock import FileLock
 import discord
@@ -28,6 +26,9 @@ class ShootyContext:
         self.party_started_message_id: Optional[int] = None
         self.current_session_id: Optional[str] = None
         self.reaction_users: Dict[str, Set[int]] = {}
+
+        # When to announce "shooty time" (epoch seconds), if a time was set
+        self.scheduled_for: Optional[int] = None
 
         # Channel settings
         self.role_code: str = DEFAULT_SHOOTY_ROLE_CODE
@@ -67,6 +68,10 @@ class ShootyContext:
             logging.warning(f"No backup available for channel {self.channel_id}")
             return False
     
+    def has_backup(self) -> bool:
+        """Whether there is a previous party to restore"""
+        return bool(self._backup)
+
     def reset_users(self) -> None:
         """Clear all user sets"""
         self.bot_soloq_user_set.clear()
@@ -115,6 +120,13 @@ class ShootyContext:
     def remove_fullstack_user(self, user: str) -> None:
         self.bot_fullstack_user_set.discard(user)
     
+    def remove_user(self, user) -> None:
+        """Take one user out of the party, with their guests and ready mark"""
+        self.bot_soloq_user_set.discard(user)
+        self.bot_fullstack_user_set.discard(user)
+        self.bot_ready_user_set.discard(user)
+        self.remove_plus_ones(user)
+
     # Party Size Functions
     def set_party_max_size(self, size: int) -> None:
         self.party_max_size = size
@@ -149,27 +161,17 @@ class ShootyContext:
         plus_ones_count = self.get_total_plus_ones()
         return user_count + plus_ones_count
     
-    def remove_user_from_everything(self, user_names_list: List[str]) -> None:
-        """Remove users by name prefix from all sets"""
+    def remove_user_from_everything(self, user_names_list: List[str]) -> List[str]:
+        """Remove users by name prefix. Matches the username or the display
+        name, since the party card shows display names."""
         kicked_usernames_list = []
 
         for username in user_names_list:
-            # Check soloq users
-            for user in self.bot_soloq_user_set.copy():
-                if user.name.startswith(username):
-                    self.bot_soloq_user_set.remove(user)
-                    # Also remove plus ones when user is kicked
-                    self.remove_plus_ones(user)
-                    self.bot_ready_user_set.discard(user)
-                    kicked_usernames_list.append(user.name)
-
-            # Check fullstack users
-            for user in self.bot_fullstack_user_set.copy():
-                if user.name.startswith(username):
-                    self.bot_fullstack_user_set.remove(user)
-                    # Also remove plus ones when user is kicked
-                    self.remove_plus_ones(user)
-                    self.bot_ready_user_set.discard(user)
+            for user in self.bot_soloq_user_set | self.bot_fullstack_user_set:
+                shown = getattr(user, 'display_name', None)
+                names = [user.name] + ([shown] if isinstance(shown, str) else [])
+                if any(name.startswith(username) for name in names):
+                    self.remove_user(user)
                     kicked_usernames_list.append(user.name)
 
         return kicked_usernames_list
@@ -178,7 +180,7 @@ class ShootyContext:
     def bold_readied_user(self, user: str, display_hashtag: bool = False) -> str:
         """Format username with bold if ready or in voice channel"""
         is_ready = user in self.bot_ready_user_set
-        is_in_voice_channel = self._is_user_in_voice_channel(user)
+        is_in_voice_channel = self.is_in_voice(user)
 
         # Format name
         name = str(user) if display_hashtag else user.name
@@ -196,7 +198,7 @@ class ShootyContext:
         else:
             return name
     
-    def _is_user_in_voice_channel(self, user) -> bool:
+    def is_in_voice(self, user) -> bool:
         """Check if user is connected to any voice channel in the server"""
         guild = getattr(self.channel, "guild", None) if self.channel else None
         if guild is None:
@@ -232,22 +234,6 @@ class ShootyContext:
         except Exception:
             return 0
     
-    def get_user_list_string(self) -> str:
-        """Get formatted string of all users"""
-        result_string = ""
-        all_users_set = self.bot_soloq_user_set.union(self.bot_fullstack_user_set)
-        
-        for index, user in enumerate(all_users_set):
-            if user in self.bot_fullstack_user_set and user not in self.bot_soloq_user_set:
-                result_string += f"*{self.bold_readied_user(user)}*"
-            else:
-                result_string += self.bold_readied_user(user)
-            
-            if index < len(all_users_set) - 1:
-                result_string += ", "
-        
-        return result_string
-    
     def get_user_list_string_with_hashtag(self) -> str:
         """Get formatted string of all users with hashtags"""
         result_string = ""
@@ -275,6 +261,7 @@ class ShootyContext:
             'fullstack': sorted(user.id for user in self.bot_fullstack_user_set),
             'ready': sorted(user.id for user in self.bot_ready_user_set),
             'plus_ones': dict(self.plus_ones),
+            'scheduled_for': self.scheduled_for,
             'reaction_users': {emoji: sorted(ids) for emoji, ids in self.reaction_users.items()},
         }
 

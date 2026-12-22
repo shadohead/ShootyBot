@@ -12,11 +12,12 @@ from context_manager import ContextManager
 from database import DatabaseManager
 from config import EMOJI
 from bot import ShootyBot
+from tests.layouts import last_shown, shown
 
 
 def player(uid):
     user = Mock(id=uid, bot=False)
-    user.name = 'Player%s' % uid
+    user.name = user.display_name = 'Player%s' % uid
     return user
 
 
@@ -41,6 +42,7 @@ def world(tmp_path, monkeypatch):
     message = SimpleNamespace(id=discord.utils.time_snowflake(discord.utils.utcnow()),
                               author=bot.user, channel=channel, reactions=[], edit=AsyncMock())
     channel.fetch_message.return_value = message
+    channel.get_partial_message = Mock(return_value=message)
     bot.get_channel.return_value = channel
     people = {uid: player(uid) for uid in (1, 2, 3)}
     bot.fetch_user = AsyncMock(side_effect=lambda uid: people[uid])
@@ -73,7 +75,7 @@ async def test_restart_preserves_initiator_guests_and_manual_kick(world):
     assert restored.get_unique_user_count() == 4
     assert restored.current_session_id == 'live'
     assert w.db.get_party_state(123)['fullstack'] == [3]
-    assert 'Player1+2' in w.message.edit.call_args.kwargs['content']
+    assert '**Player1** +2' in last_shown(w.message)
     assert w.message.edit.call_args.kwargs['allowed_mentions'].everyone is False
 
 
@@ -146,7 +148,6 @@ async def test_rapid_add_remove_serializes_message_fetch(world):
     handler = reactions.ReactionHandler(w.bot)
     payload = SimpleNamespace(channel_id=123, message_id=w.message.id,
                               user_id=1, member=w.people[1], emoji='👍')
-    handler._track_session_participation = AsyncMock()
     added = asyncio.create_task(handler.on_raw_reaction_add(payload))
     await asyncio.wait_for(entered.wait(), 2)
     removed = asyncio.create_task(handler.on_raw_reaction_remove(payload))
@@ -156,7 +157,7 @@ async def test_rapid_add_remove_serializes_message_fetch(world):
     await asyncio.gather(added, removed)
     assert w.context.get_unique_user_count() == 0
     assert w.db.get_party_state(123)['soloq'] == []
-    assert 'Player1' not in w.message.edit.call_args.kwargs['content']
+    assert 'Player1' not in last_shown(w.message)
 
 
 @pytest.mark.asyncio
@@ -237,7 +238,6 @@ async def test_failed_recovery_retries_before_accepting_next_event(world):
     assert w.db.get_party_state(123)['plus_ones'] == {'1': 2}
     w.message.reactions = [reaction('5️⃣', [w.people[2]])]
     handler = reactions.ReactionHandler(w.bot)
-    handler._track_session_participation = AsyncMock()
     payload = SimpleNamespace(channel_id=123, message_id=w.message.id,
                               user_id=2, member=w.people[2], emoji='5️⃣')
     await handler.on_raw_reaction_add(payload)
@@ -266,7 +266,7 @@ async def test_queue_commands_update_existing_post_and_snapshot(world, monkeypat
         await party_cog.clear_session.callback(party_cog, ctx)
     elif operation == 'resize':
         await party_cog.set_session_size.callback(party_cog, ctx, '7')
-        assert '/7' in w.message.edit.call_args.kwargs['content']
+        assert '/7' in last_shown(w.message)
     elif operation == 'guests':
         await session_cog.set_plus_ones.callback(session_cog, ctx, 2)
     else:
@@ -289,6 +289,7 @@ async def test_end_retires_message_and_cannot_revive_from_old_reactions(world, m
     cog = session_module.SessionCommands(w.bot)
     await cog._end_current_session(w.context)
     assert w.context.current_st_message_id is None
+    assert 'over' in last_shown(w.message) and 'Player1' in last_shown(w.message)
     assert w.db.get_channel_settings(123)['current_st_message_id'] is None
     handler = reactions.ReactionHandler(w.bot)
     payload = SimpleNamespace(channel_id=123, message_id=w.message.id,
@@ -322,8 +323,7 @@ async def test_new_session_immediately_displays_and_persists_starter(world, monk
     manager.create_session.return_value = SimpleNamespace(session_id='next', party_size=5)
     monkeypatch.setattr(session_module, 'data_manager', manager)
     w.context.current_session_id = None
-    new_message = SimpleNamespace(id=w.message.id + 1, edit=AsyncMock(), add_reaction=AsyncMock())
-    w.channel.fetch_message.return_value = new_message
+    new_message = SimpleNamespace(id=w.message.id + 1, edit=AsyncMock())
     ctx = SimpleNamespace(channel=w.channel, author=w.people[1], interaction=None,
                           send=AsyncMock(return_value=new_message))
     cog = session_module.SessionCommands(w.bot)
@@ -331,8 +331,9 @@ async def test_new_session_immediately_displays_and_persists_starter(world, monk
     assert w.context.current_st_message_id == new_message.id
     assert w.context.current_session_id == 'next'
     assert w.db.get_party_state(123)['soloq'] == [1]
-    assert 'Player1' in new_message.edit.call_args.kwargs['content']
-    assert new_message.add_reaction.await_count == 4
+    ctx.send.assert_awaited_once()
+    assert 'Player1' in shown(ctx.send.call_args.kwargs['view'])
+    new_message.edit.assert_not_awaited()  # the first post is already complete
 
 
 @pytest.mark.asyncio
