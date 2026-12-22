@@ -84,6 +84,7 @@ VOICE, DEVICE, BEEP, BLAST = -18, -24, -32, -19
 # evened out by itself, above PUNCH times its loudness. The mix as a whole is
 # only held back above BUSY, where sounds pile up.
 PUNCH, BUSY, RATIO, RELEASE_MS, CEILING = 1, .5, 4, 120, .7
+VOLUME = -12                    # dB on the finished mix: turn everything up or down here
 CHIME_MS = 90                   # after the shot, which would otherwise bury it
 LINE_MS = 500                   # after what it is about
 PATIENCE_MS = 1_200             # a line that would come later than this is dropped
@@ -301,10 +302,11 @@ def save(path: str, heard: List[Cue], seconds: float,
     fade = min(len(track), RATE // 3)
     track[len(track) - fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
     _compress(track, BUSY)
+    volume = 32767 * 10 ** (VOLUME / 20)
     with wave.open(path, "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(RATE)
         for at in range(0, len(track), RATE):
-            part = np.clip(track[at:at + RATE], -CEILING, CEILING) * 32767
+            part = np.clip(track[at:at + RATE], -CEILING, CEILING) * volume
             out.writeframes(part.astype("<i2").tobytes())

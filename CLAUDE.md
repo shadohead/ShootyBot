@@ -809,12 +809,14 @@ Rules that are easy to break:
   `_detect_clutch` in `valorant_client.py` doesn't know about revives, so its clutch count can differ from the replay's.
 - **Kills after a defuse or the detonation decide nothing**: they get no trade, clutch or lead tags.
 - **A round with any untimed kill has no events**, because the order and head count would be guesses.
+- **The picture speaks for itself**: a card has a title, the picture and the controls.
+  A list of every kill under it was tried and dropped, because the kill feed and key moments already show it.
+  Words go under the picture only when something went wrong or the video is still being made.
 - **Good and bad are a shape as well as a colour**, and `_palette` keeps team, spike and mark colours in every palette so saving never shifts them.
 - **Video time is not round time.**
   The clock stands still on every kill, plant and defuse, runs normally around them and at `FAST` or more in the waits between, so convert with `replay_pace.Pace`, never by adding an offset.
   Kills at the same instant are shown one after the other.
   Everything in the picture shows round time (0:00 is when the barriers drop), except that the timeline is spaced like the player's scrub bar.
-  The card lists video times beside a video, because those are the ones to scrub to, and round times beside a still.
   The picture shows the speed whenever it isn't normal, and players must stay slow enough to follow.
 - **Only one kill is marked on the map at a time**, while the clock stands still, so it is always drawn on exact positions.
   The killer is larger with a solid name tag, the victim is greyed out with an outlined one, and the arrow between them has the killer's team colour.
@@ -841,6 +843,8 @@ Rules that are easy to break:
 - **Loudness is set by ear-weighted level, never by peak** (`replay_sound._loudness`).
   By peak, long heavy guns such as the Operator came out twice as loud as the rest.
   Each sound is compressed and levelled by itself, so the constants in dB at the top of the file are what is heard, and the whole mix is compressed again only where sounds pile up.
+  To make everything louder or quieter change only `VOLUME`, which leaves the balance alone.
+  It is low on purpose: louder was tried twice and was too loud.
 - **The kill chime steps up with each kill by the same player in the round**, for both teams, with the other team's quieter.
   The announcer speaks for whoever won, one line at a time, and a late line is dropped rather than talking over the next.
 - Bump `replay_assets.SOUND_VERSION` when a source or cut in `RECORDINGS` changes, or bots keep playing the old one.
