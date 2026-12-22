@@ -462,14 +462,14 @@ class Painter:
         bold = _font(15, True)
         named = ([] if alone else [beat.actor]) + [beat.victim]
         need = {i: d.textlength(self.cast.short(i), font=bold) for i in named}
-        if sum(need.values()) * 13 / 15 > room and any(i in self.cast.linked for i in named):
-            named = [i for i in named if i in self.cast.linked]     # they matter most
-        # Two names share the room by what each needs, so neither is cut early.
-        share = min(1, room / sum(need[i] for i in named))
-        names = {i: _fit(d, self.cast.short(i), 15, need[i] * share + 1, True, 12) for i in named}
+        # Both shrink alike. When that isn't enough only the longer one is cut.
+        scale = max(12 / 15, min(1, room / sum(need.values())))
+        want = {i: n * scale for i, n in need.items()}
+        names = {i: _fit(d, self.cast.short(i), 15, 1 + min(want[i], max(
+            room / len(want), room - sum(want.values()) + want[i])), True, 12) for i in named}
 
         x = left + 34
-        if not alone and beat.actor in names:
+        if not alone:
             x += d.textlength(names[beat.actor][0], font=names[beat.actor][1]) + 6
         split = left if alone else x + middle + 6
         strength = .6 if newest else .3
@@ -479,15 +479,13 @@ class Painter:
             d.rectangle((left, y - 12, left + 3, y + 12), fill=self.colour(beat.actor))
             face = self.face(beat.actor, 22)
             image.paste(face, (left + 6, y - 11), face)
-            if beat.actor in names:
-                text, font = names[beat.actor]
-                d.text((left + 34, y), text, font=font, fill=INK, anchor="lm")
+            text, font = names[beat.actor]
+            d.text((left + 34, y), text, font=font, fill=INK, anchor="lm")
         d.rectangle((right - 3, y - 12, right, y + 12), fill=self.colour(beat.victim))
         face = self.face(beat.victim, 22)
         image.paste(face, (right - 28, y - 11), face)
-        if beat.victim in names:
-            text, font = names[beat.victim]
-            d.text((right - 34, y), text, font=font, fill=INK, anchor="rm")
+        text, font = names[beat.victim]
+        d.text((right - 34, y), text, font=font, fill=INK, anchor="rm")
 
         for i in helpers:
             face = self.face(i, 16)

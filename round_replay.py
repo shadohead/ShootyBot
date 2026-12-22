@@ -18,7 +18,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from positions import _time, apply_side_resolver, normalize
 
-REPLAY_VERSION = 2
+REPLAY_VERSION = 3
 # The trade window KAST uses (ValorantClient.TRADE_WINDOW_MS).
 TRADE_WINDOW_MS = 3_000
 SPIKE_MS = 45_000               # plant to detonation
@@ -27,7 +27,7 @@ ROUND_MS = 100_000              # barriers down to time up; 0 is barriers down
 UNITS_PER_METRE = 100
 SWING_LEAD = 2                  # players up before losing counts as a lead lost
 KEY_WEIGHT = 50                 # tags at or above this are key moments
-RECAP_WEIGHT = 60               # rounds at or above this are worth posting unasked
+RECAP_WEIGHT = 60               # rounds at or above this stand out in a recap
 ROUND_MODES = ("competitive", "unrated", "premier", "swiftplay", "spikerush")
 # Second pistol round, counted from 0. Spike rush has no economy.
 HALF = {"competitive": 12, "unrated": 12, "premier": 12, "swiftplay": 4}
@@ -104,8 +104,9 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
     players = []
     for puuid, p in n["roster"].items():
         agent = p["agent"]
+        name = p["name"] if p["name"] != puuid else None
         players.append([puuid, agent.get("name") if isinstance(agent, dict) else agent,
-                        p["team"]])
+                        p["team"], name])
 
     def spots(positions):
         return [[index[q], round(p["x"]), round(p["y"]),
@@ -216,7 +217,7 @@ class Story(NamedTuple):
 
 def our_team(replay: Dict[str, Any], linked) -> str:
     """The team with the most linked players, else the winners."""
-    teams = [team for puuid, _, team in replay["players"] if puuid in linked]
+    teams = [team for puuid, _, team, _ in replay["players"] if puuid in linked]
     if teams:
         return max(sorted(set(teams)), key=teams.count)
     score = replay["score"]
@@ -226,14 +227,18 @@ def our_team(replay: Dict[str, Any], linked) -> str:
 class Cast:
     """Names for one match as the squad sees it.
 
-    Linked players go by name. Anyone else is only ever an agent, so
-    strangers' names stay out of pictures people may share.
+    Linked players go by the name the server knows them by, everyone else by
+    their in-game name, or by their agent when that can't be shown.
     """
 
-    def __init__(self, replay: Dict[str, Any], names: Dict[str, str], linked=None) -> None:
-        """``names`` are the players to name; ``linked`` everyone whose team is
-        ours, when that is more people than can be named here."""
+    def __init__(self, replay: Dict[str, Any], names: Dict[str, str], linked=None,
+                 others: Optional[Dict[str, str]] = None) -> None:
+        """``names`` are the linked players here; ``linked`` everyone whose team
+        is ours, when that is more people than are here; ``others`` in-game
+        names for the rest."""
         self.linked = {i: names[p[0]] for i, p in enumerate(replay["players"]) if p[0] in names}
+        self.names = {**{i: others[p[0]] for i, p in enumerate(replay["players"])
+                         if p[0] in (others or {})}, **self.linked}
         self.team = [p[2] for p in replay["players"]]
         self.agent = [p[1] or "Unknown" for p in replay["players"]]
         self.us = our_team(replay, names or linked or ())
@@ -243,19 +248,22 @@ class Cast:
 
     def short(self, i: int) -> str:
         """For under a portrait, where the side is already clear."""
-        return self.linked.get(i) or self.agent[i]
+        return self.names.get(i) or self.agent[i]
+
+    def _side(self, i: int, ally: str, start: bool) -> str:
+        """What goes before a name to say whose player it is. A teammate's own
+        name needs nothing, but both teams can have the same agent."""
+        side = "" if i in self.linked or (self.ours(i) and i in self.names) else (
+            f"{ally} " if self.ours(i) else "enemy ")
+        return side.capitalize() if start else side
 
     def who(self, i: int, start: bool = False) -> str:
-        """In a phrase. Both teams can have the same agent, so say whose."""
-        if i in self.linked:
-            return self.linked[i]
-        side = 'our' if self.ours(i) else 'enemy'
-        return f"{side.title() if start else side} {self.agent[i]}"
+        """In a phrase. ``start`` when it opens a sentence."""
+        return self._side(i, "our", start) + self.short(i)
 
-    def full(self, i: int) -> str:
-        if i in self.linked:
-            return f"{self.linked[i]} ({self.agent[i]})"
-        return f"{'teammate' if self.ours(i) else 'enemy'} {self.agent[i]}"
+    def full(self, i: int, start: bool = False) -> str:
+        agent = f" ({self.agent[i]})" if i in self.names else ""
+        return self._side(i, "teammate", start) + self.short(i) + agent
 
 
 def nearest_teammate(event: Dict[str, Any], victim: int, team: List[str]
@@ -508,19 +516,16 @@ def _alive_after_each(events, players: int) -> List[List[int]]:
 
 
 def _sentence(e: Dict[str, Any], enemy_kill: bool, cast: Cast) -> str:
-    def subject(i):             # never capitalise a player's own name
-        name = cast.full(i)
-        return name if i in cast.linked else name[0].upper() + name[1:]
     if e["k"] != "kill":
-        who = subject(e["a"]) if e["a"] is not None else "Someone"
+        who = cast.full(e["a"], True) if e["a"] is not None else "Someone"
         return f"{who} {'planted' if e['k'] == 'plant' else 'defused'} the spike"
     if enemy_kill:
         weapon = f" with {e['w']}" if e.get("w") else ""
         head = ", headshot" if e.get("h") and e["h"][0] else ""
-        return f"{subject(e['a'])} killed {cast.full(e['v'])}{weapon}{head}"
+        return f"{cast.full(e['a'], True)} killed {cast.full(e['v'])}{weapon}{head}"
     if e["a"] is None or e["a"] == e["v"]:
-        return f"{subject(e['v'])} died" + (" to the spike" if e.get("w") == SPIKE else "")
-    return f"{subject(e['v'])} was killed by {cast.full(e['a'])}, on their own team"
+        return f"{cast.full(e['v'], True)} died" + (" to the spike" if e.get("w") == SPIKE else "")
+    return f"{cast.full(e['v'], True)} was killed by {cast.full(e['a'])}, on their own team"
 
 
 def stories(replay: Dict[str, Any], cast: Cast) -> List[Story]:
@@ -536,13 +541,14 @@ def key_rounds(told: List[Story], limit: int = 3) -> List[Story]:
 
 def recap_rounds(told: List[Story]) -> List[Story]:
     """What to show with a match recap: the best round we won, then the most
-    telling one we lost. Either is left out when nothing much happened in it."""
+    telling one we lost. Either is left out when nothing much happened in it,
+    but a match always gets one if any of its rounds can be shown."""
     picked = []
     for won in (True, False):
         rounds = [s for s in told if s.won is won and s.beats and s.weight >= RECAP_WEIGHT]
         if rounds:
             picked.append(max(rounds, key=lambda s: (s.weight, s.number)))
-    return picked
+    return picked or key_rounds(told, 1)
 
 
 def clock(ms: float) -> str:

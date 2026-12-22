@@ -769,9 +769,10 @@ Rules that are easy to break:
   A still is exact.
   Movement between them is a guess: it follows the shortest walkable route, is drawn faded, and the picture says so.
   Never word it as what someone did.
-- **Only linked players in the server are named.**
-  Everyone else is "teammate Sova" or "enemy Sova", and the saved document holds PUUIDs but no names.
-  Both teams can have the same agent, so a phrase always says whose (`Cast.who`).
+- **Everyone is named**: linked players in the server by their name there, everyone else by their in-game name from the saved document.
+  A name the font can't draw falls back to the agent, as in "teammate Sova".
+  An opponent is always "enemy ..." in a phrase, and so is whose agent it is, since both teams can have the same one (`Cast.who`).
+  In-game names are strangers' text, so anything put in a message goes through `replay_view._plain`.
 - **Trades use the KAST window** (3 seconds, the killer killed by a teammate).
   "Not traded" is only said while a teammate was still alive to do it, and the distance beside it is a straight line that ignores walls.
 - **A player seen on the map after dying was revived**, and counts as standing again.
@@ -807,6 +808,9 @@ Rules that are easy to break:
   No recording was found for the headshot ping, the spike's beeps, its explosion or a knife, so those are made in `made`.
 - **A missing sound never costs anyone a video.**
   Without a recording a gun or chime falls back to one made here and anything else is silent, and if mixing fails the video is silent.
+- **Loudness is set by ear-weighted level, never by peak** (`replay_sound._loudness`).
+  By peak, long heavy guns such as the Operator came out twice as loud as the rest.
+  Each sound is compressed and levelled by itself, so the constants in dB at the top of the file are what is heard, and the whole mix is compressed again only where sounds pile up.
 - **The kill chime steps up with each kill by the same player in the round**, for both teams, with the other team's quieter.
   The announcer speaks for whoever won, one line at a time, and a late line is dropped rather than talking over the next.
 - Bump `replay_assets.SOUND_VERSION` when a source or cut in `RECORDINGS` changes, or bots keep playing the old one.
@@ -818,9 +822,12 @@ Rules that are easy to break:
 - `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).
 - Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
 - **Each recap is followed by the rounds worth watching** (`MatchTracker._post_rounds`, `RECAP_ROUNDS=0` turns it off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
-  A round under `RECAP_WEIGHT` is left out, so a quiet match may get one or none.
+  A round under `RECAP_WEIGHT` is left out, but a match always gets its most telling one if any can be shown.
   It is a silent reply posted once the videos are made; the recap never waits for it.
-  The menu under it opens any other round privately, because nobody owns a message the bot posted by itself.
+  The menu under it posts any other round as a card of its own.
+- **A replay belongs to the channel, unlike a stats card**: every card is public, and whoever uses a control moves it for everyone (`trend_view.show(..., shared=True)`).
+  Private copies were tried and dropped, because people want to watch a round together.
+  Only a problem is said privately, after taking back the public "thinking" (`replay_view._post`).
 - All state lives in custom ids (`shooty:rep:...:<match>:<round>:<step>:<play>`); round 0 and step 99 mean "the most telling one".
 
 ### Stats Site (`site/`, `site_export.py`)
