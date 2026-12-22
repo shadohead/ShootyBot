@@ -18,12 +18,13 @@ The bot follows a clean, modular architecture:
 - **commands/**: Command cogs organized by functionality (session, party, admin, valorant)
 - **queue_view.py**: The queue's emoji buttons and the private settings panel behind ⚙️ (see "The Queue")
 - **handlers/**: Reactions (`reaction_handler.py`), the queue's text (`message_formatter.py`), the queue's buttons and settings panel (`queue_controls.py`) and start times (`schedule.py`)
-- **setup_view.py / help_view.py / valorant_view.py**: The `/shootysetup` panel, the `/shootyhelp` card, and the account link form and leaderboard picker
+- **setup_view.py / help_view.py / valorant_view.py**: The `/shootysetup` panel, the `/shootyhelp` card, and the account link form
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **player_facts.py / player_card.py / player_view.py**: The pictures behind `/shootystats`, `/shootycompare` and `/shootyleaderboard` (see "Player Card, Comparison and Leaderboard")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them after a match (see "Every Round's Video")
 - **coach.py / coach_view.py**: Private match reviews and goals, `/shootycoach` (see "Coaching")
@@ -511,11 +512,8 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   PUUIDs starting with `manual_` are placeholders from `/shootymanuallink` and must not be
   sent to by-puuid endpoints (`ValorantClient._usable_puuid` handles this).
 - **Never mutate `base_url`** - endpoint paths carry their version prefix (`v1/...`, `v3/...`).
-- **Stats flow**: commands call `get_player_stats()` which discovers recent match ids via
-  lightweight endpoints, reuses `player_match_stats` rows, fetches only unseen matches
-  (one bulk matchlist call if >=3 missing, else per-match), and aggregates rows.
-  `calculate_player_stats()` is the pure in-memory equivalent (no API/DB) used by legacy
-  paths and tests.
+- **Stats flow**: the stats cards never fetch full matches while somebody waits.
+  They are drawn from saved rows, `sync_light_matches` adds the newest games with one cheap call, and `schedule_rich_backfill` analyses them for next time.
 - **Match tracker polling**: polls `get_recent_competitive_updates()` (few KB) for all
   stack members **concurrently** with `force_refresh=True` (the poll is the freshness
   source; the 60s response cache would only delay detection). The interval is adaptive:
@@ -860,6 +858,31 @@ Rules that are easy to break:
   A name inside an award goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
 - **What a player did far better than usual** comes from `coach_view.highs` (see "Coaching"); the card goes out without it when that is slow or fails.
+
+### Player Card, Comparison and Leaderboard
+
+`/shootystats [member]` is one picture with three views on buttons: Overview, Agents and maps, and Guns.
+`/shootycompare` puts two players next to each other, and `/shootyleaderboard [stat or gun]` ranks the server, with a select for the stat and one for the gun.
+They replaced `/shootystatsdetailed`, `/shootyrank`, `/shootyfun`, `/shootystatshelp` and `/shootyweaponstats`, whose names still work when typed (`aliases`).
+
+- **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, two players, and the ranking.
+- **`player_card.py`** - draws all of it with Pillow, in the match card's look and with its pieces.
+- **`player_view.py`** - loads the rows, fetches the art, and has the messages, their buttons and selects.
+
+Rules that are easy to break:
+
+- **All linked accounts count as one player**, and only full-length competitive games count (`coach.ranked_games`).
+- **A stat is summed over games**, never an average of averages, and one that can't be known is None and drawn as `-`.
+- **Up, "to work on" and a lead in a comparison need two standard errors** (`NOTABLE`), with the coach's own measure of luck.
+  By luck alone that marks about one stat in twenty.
+  Anything less is shown without a verdict, so don't call it a trend.
+- **A stat that is clearly down is shown as openly as one that is up**, in plain words and never as a joke.
+- **What a stat means stands next to it**, so there is no page that explains them.
+- **The card never waits for Henrik**: `trend_view.post` shows the saved games first, and the rank and newest games when they arrive.
+- **Ids**: `shooty:player:<view>:<user>`, `shooty:leaderboard` and `shooty:leaderboard:gun`.
+  `shooty:leaderboard` is also under the embeds from before the picture.
+  Those can't turn into one, so they answer privately, and `_RENAMED` knows the values they send.
+- **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW`, `VERSUS` or `BOARD`.
 
 ### Round Replays (`/shootyreplay`)
 

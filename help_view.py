@@ -32,9 +32,8 @@ TOPICS = {
 
 **🎮 Valorant**
 `/shootylink <username> <tag>` - Link your account
-`/shootystats` · `/shootystatsdetailed` · `/shootyrank`
-`/shootytrends` · `/shootyinsights` · `/shootystack`
-`/shootycompare` · `/shootyleaderboard` · `/shootywho`
+`/shootystats` · `/shootycompare` · `/shootyleaderboard`
+`/shootytrends` · `/shootyinsights` · `/shootystack` · `/shootywho`
 `/shootycoach` - Pick a stat to improve, privately
 `/shootyreplay` - Your last match's rounds on the map
 
@@ -63,13 +62,9 @@ Press the same one again to leave.
 `/shootyunlink` - Unlink your account
 
 **📊 Stats**
-`/shootystats [member]` - Session stats
-`/shootystatsdetailed [member] [account]` - Full match analysis
-`/shootyrank [member] [account]` - Rank, RR and last game's change
-`/shootycompare <player1> [player2]` - Head to head
-`/shootyfun [member]` - Fun stats and achievements
-`/shootyleaderboard [stat]` · `/shootyweaponstats <weapon>` - Server rankings
-`/shootystatshelp` - What every stat and badge means
+`/shootystats [member]` - Rank, last games, agents, maps, guns and records
+`/shootycompare <player1> [player2]` - Two players next to each other
+`/shootyleaderboard [stat or gun]` - Server rankings
 
 **📈 Charts**
 `/shootytrends [member] [stat] [mode]` - How a stat is moving
@@ -84,7 +79,7 @@ Press the same one again to leave.
 `/shootyhistory [limit]` - This channel's sessions
 `/shootyinfo` - API status
 
--# Right-click someone, then Apps, to see their stats, rank, trends or a comparison privately."""),
+-# Right-click someone, then Apps, to see their stats, trends or a comparison privately."""),
     'admin': Topic("Admin", "⚙️", "Channel setup and bot management", """\
 **🏠 This channel** (needs Manage Channels)
 `/shootysetup` - Set everything below from one panel
