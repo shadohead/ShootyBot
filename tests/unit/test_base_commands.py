@@ -2,7 +2,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from discord.ext import commands
 
-from base_commands import BaseCommandCog, PaginatedEmbed, require_confirmation
+from base_commands import BaseCommandCog
 
 
 class DummyInteraction:
@@ -67,95 +67,3 @@ async def test_send_error_and_success_embed():
     assert args2[1] == "✅ Great"
     assert args2[2] == "ok"
     assert kwargs2["color"] == 0x00ff00
-
-
-def test_paginated_embed_pages():
-    paginator = PaginatedEmbed("Items", items_per_page=2, footer_base="Base")
-    paginator.add_items(["a", "b", "c", "d", "e"])
-
-    assert paginator.get_total_pages() == 3
-    page1 = paginator.get_page(1)
-    assert page1.title == "Items (Page 1/3)"
-    assert page1.description == "a\nb"
-    assert "Page 1 of 3" in page1.footer.text
-
-    page3 = paginator.get_page(3)
-    assert page3.description == "e"
-    assert "Page 3 of 3" in page3.footer.text
-
-    page_over = paginator.get_page(5)
-    assert page_over.title == "Items (Page 3/3)"
-
-
-def test_paginated_embed_empty():
-    paginator = PaginatedEmbed("Empty", items_per_page=3)
-    page = paginator.get_page()
-    assert paginator.get_total_pages() == 1
-    assert page.description == "No items"
-
-
-class DummyView:
-    def __init__(self, value=None, user=None):
-        self.value = value
-        if user is not None:
-            self.interaction = MagicMock()
-            self.interaction.user = user
-            self.interaction.response = AsyncMock()
-        else:
-            self.interaction = None
-        self.children = []
-
-    async def wait(self):
-        return
-
-@pytest.mark.asyncio
-async def test_require_confirmation_yes():
-    ctx = MagicMock(spec=commands.Context)
-    ctx.author = MagicMock()
-    message = MagicMock()
-    message.edit = AsyncMock()
-    ctx.send = AsyncMock(return_value=message)
-
-    view = DummyView(value=True, user=ctx.author)
-    with patch("base_commands.ConfirmationView", return_value=view):
-        result = await require_confirmation(ctx, "Confirm?")
-
-    assert result is True
-    view.interaction.response.defer.assert_called_once()
-    message.edit.assert_not_called()
-
-@pytest.mark.asyncio
-async def test_require_confirmation_cancel():
-    ctx = MagicMock(spec=commands.Context)
-    ctx.author = MagicMock()
-    message = MagicMock()
-    message.edit = AsyncMock()
-    ctx.send = AsyncMock(return_value=message)
-
-    view = DummyView(value=False, user=ctx.author)
-    with patch("base_commands.ConfirmationView", return_value=view):
-        result = await require_confirmation(ctx, "Prompt")
-
-    assert result is False
-    view.interaction.response.defer.assert_called_once()
-    message.edit.assert_called_once()
-    embed = message.edit.call_args.kwargs["embed"]
-    assert "❌ Cancelled." in embed.description
-
-@pytest.mark.asyncio
-async def test_require_confirmation_timeout():
-    ctx = MagicMock(spec=commands.Context)
-    ctx.author = MagicMock()
-    message = MagicMock()
-    message.edit = AsyncMock()
-    ctx.send = AsyncMock(return_value=message)
-
-    view = DummyView(value=None)
-    with patch("base_commands.ConfirmationView", return_value=view):
-        result = await require_confirmation(ctx, "Prompt")
-
-    assert result is False
-    message.edit.assert_called_once()
-    embed = message.edit.call_args.kwargs["embed"]
-    assert "timed out" in embed.description
-

@@ -131,7 +131,6 @@ class ValorantCommands(BaseCommandCog):
             # Store account info without API verification
             user_data = data_manager.get_user(ctx.author.id)
             user_data.link_valorant_account(username, tag, f"manual_{username}_{tag}")
-            data_manager.save_user(ctx.author.id)
             
             await self.send_success_embed(
                 ctx,
@@ -231,7 +230,6 @@ class ValorantCommands(BaseCommandCog):
             if result['success']:
                 # Link as non-primary account
                 user_data.link_valorant_account(result['username'], result['tag'], result['puuid'], set_primary=False)
-                data_manager.save_user(user.id)
                 
                 thumbnail = result.get('card', {}).get('large')
                 await self.send_embed(
@@ -295,7 +293,6 @@ class ValorantCommands(BaseCommandCog):
             user_data = data_manager.get_user(ctx.author.id)
             
             if user_data.set_primary_account(username, tag):
-                data_manager.save_user(ctx.author.id)
                 await self.send_success_embed(
                     ctx,
                     "Primary Account Set",
@@ -322,7 +319,6 @@ class ValorantCommands(BaseCommandCog):
             user_data = data_manager.get_user(ctx.author.id)
             
             if user_data.remove_valorant_account(username, tag):
-                data_manager.save_user(ctx.author.id)
                 await self.send_success_embed(
                     ctx,
                     "Account Removed",

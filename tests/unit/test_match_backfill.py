@@ -421,7 +421,7 @@ async def test_games_analysed_with_made_up_rounds_are_done_again(world, db):
     old = world.client.build_match_stats_row(surrendered(), 'ana')
     del old['extra']['only_played_rounds']      # as saved before they were left out
     assert old['extra']['analysis_valid'] and old['rounds_played'] == 5
-    db.store_player_match_stats('ana', 'surrender', old)
+    db.store_player_match_stats_bulk([('ana', 'surrender', old)])
     (before,) = db.get_trend_rows(['ana'])      # the scoreboard says two rounds
     assert not before['has_rich'] and trends.needs_analysis(before)
     await world.run(1)

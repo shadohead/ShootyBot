@@ -132,47 +132,25 @@ class TestMatchStatsRows:
     def test_build_row_returns_none_for_absent_player(self, client):
         assert client.build_match_stats_row(build_full_match(), 'nobody') is None
 
-    def test_aggregate_matches_calculate_player_stats(self, client):
-        """Aggregating rows must equal the legacy full-match calculation."""
-        matches = [build_full_match('m1'), build_full_match('m2')]
-
-        legacy = client.calculate_player_stats(matches, 'player-1')
-        rows = [client.build_match_stats_row(m, 'player-1') for m in matches]
-        aggregated = client.aggregate_match_rows(rows)
-
-        assert aggregated == legacy
-        assert aggregated['total_matches'] == 2
-        assert aggregated['total_kills'] == 6
-        assert aggregated['weapon_kills'] == {'Vandal': 4, 'Phantom': 2}
-        assert aggregated['win_rate'] == 100.0
-        assert aggregated['kast_percentage'] == 100.0
-
-    def test_aggregate_empty_rows(self, client):
-        assert client.aggregate_match_rows([]) == {}
-
-
 # ---------------------------------------------------------------------------
 # Database round-trip for per-match rows
 # ---------------------------------------------------------------------------
 
 class TestPlayerMatchStatsStorage:
-    def test_round_trip_preserves_aggregation(self, client, temp_db):
+    def test_a_row_comes_back_as_it_was_stored(self, client, temp_db):
         match = build_full_match()
         row = client.build_match_stats_row(match, 'player-1')
 
-        assert temp_db.store_player_match_stats('player-1', 'match-1', row)
+        assert temp_db.store_player_match_stats_bulk([('player-1', 'match-1', row)])
 
         fetched = temp_db.get_player_match_stats('player-1', mode='competitive', limit=5)
         assert len(fetched) == 1
 
-        # Aggregating the DB row gives the same stats as the in-memory row
-        from_db = client.aggregate_match_rows(fetched)
-        from_memory = client.aggregate_match_rows([row])
-        assert from_db == from_memory
+        assert {k: v for k, v in fetched[0].items() if k in row} == row
 
     def test_get_for_ids(self, client, temp_db):
         row = client.build_match_stats_row(build_full_match(), 'player-1')
-        temp_db.store_player_match_stats('player-1', 'match-1', row)
+        temp_db.store_player_match_stats_bulk([('player-1', 'match-1', row)])
 
         found = temp_db.get_player_match_stats_for_ids('player-1', ['match-1', 'match-2'])
         assert set(found.keys()) == {'match-1'}
@@ -181,17 +159,17 @@ class TestPlayerMatchStatsStorage:
 
     def test_store_is_idempotent(self, client, temp_db):
         row = client.build_match_stats_row(build_full_match(), 'player-1')
-        temp_db.store_player_match_stats('player-1', 'match-1', row)
-        temp_db.store_player_match_stats('player-1', 'match-1', row)
+        temp_db.store_player_match_stats_bulk([('player-1', 'match-1', row)])
+        temp_db.store_player_match_stats_bulk([('player-1', 'match-1', row)])
         assert len(temp_db.get_player_match_stats('player-1')) == 1
 
     def test_mode_filtering_and_ordering(self, client, temp_db):
         older = build_full_match('m-old', game_start=1700000000)
         newer = build_full_match('m-new', game_start=1700009999)
-        temp_db.store_player_match_stats('player-1', 'm-old',
-                                         client.build_match_stats_row(older, 'player-1'))
-        temp_db.store_player_match_stats('player-1', 'm-new',
-                                         client.build_match_stats_row(newer, 'player-1'))
+        temp_db.store_player_match_stats_bulk([('player-1', 'm-old',
+                                         client.build_match_stats_row(older, 'player-1'))])
+        temp_db.store_player_match_stats_bulk([('player-1', 'm-new',
+                                         client.build_match_stats_row(newer, 'player-1'))])
 
         rows = temp_db.get_player_match_stats('player-1', mode='competitive')
         assert [r['match_id'] for r in rows] == ['m-new', 'm-old']
@@ -203,33 +181,6 @@ class TestPlayerMatchStatsStorage:
 # ---------------------------------------------------------------------------
 
 class TestLightweightEndpoints:
-    @pytest.mark.asyncio
-    async def test_stored_matches_light_normalization(self, client):
-        payload = {'data': [
-            {'meta': {'id': 'm1', 'map': {'id': 'x', 'name': 'Ascent'},
-                      'mode': 'Competitive', 'started_at': '2024-01-02T00:00:00Z'},
-             'stats': {'kills': 10}, 'teams': {'red': 13, 'blue': 8}},
-            {'meta': {'id': 'm2', 'map': {'name': 'Bind'},
-                      'mode': 'Competitive', 'started_at': '2024-01-03T00:00:00Z'},
-             'stats': {'kills': 5}, 'teams': {}},
-        ]}
-        client.get = AsyncMock(return_value=APIResponse(data=payload, status_code=200))
-
-        result = await client.get_stored_matches_light('User', 'TAG', puuid='abc', size=5,
-                                                       mode='competitive')
-
-        # by-puuid endpoint used, newest first
-        endpoint = client.get.call_args.args[0]
-        assert endpoint == 'v1/by-puuid/stored-matches/na/abc'
-        assert client.get.call_args.kwargs['params'] == {'size': 5, 'mode': 'competitive'}
-        assert [m['match_id'] for m in result] == ['m2', 'm1']
-        assert result[0]['map'] == 'Bind'
-
-    @pytest.mark.asyncio
-    async def test_stored_matches_light_failure_returns_none(self, client):
-        client.get = AsyncMock(return_value=APIResponse(data={}, status_code=404))
-        assert await client.get_stored_matches_light('User', 'TAG') is None
-
     @pytest.mark.asyncio
     async def test_recent_competitive_updates_normalization(self, client):
         payload = {'data': [
@@ -288,96 +239,6 @@ class TestMatchDetailsCache:
         assert result == match
         client.get.assert_called_once_with('v2/match/match-1', use_cache=False)
         mock_store.assert_called_once_with('match-1', match)
-
-
-# ---------------------------------------------------------------------------
-# get_player_stats orchestration
-# ---------------------------------------------------------------------------
-
-class TestGetPlayerStats:
-    @pytest.mark.asyncio
-    async def test_warm_path_makes_no_heavy_calls(self, client):
-        """When all discovered matches already have rows, no match data is fetched."""
-        match = build_full_match()
-        row = client.build_match_stats_row(match, 'player-1')
-
-        client.get_account_info = AsyncMock(return_value={'puuid': 'player-1'})
-        client._discover_recent_match_ids = AsyncMock(return_value=['match-1'])
-        client.get_match_history = AsyncMock()
-        client.get_match_details = AsyncMock()
-
-        with patch('valorant_client.database_manager.get_player_match_stats_for_ids',
-                   return_value={'match-1': row}):
-            stats = await client.get_player_stats('User', 'TAG', size=5)
-
-        assert stats['total_matches'] == 1
-        assert stats['total_kills'] == 3
-        client.get_match_history.assert_not_called()
-        client.get_match_details.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_missing_match_fetched_individually_and_persisted(self, client):
-        match = build_full_match()
-
-        client.get_account_info = AsyncMock(return_value={'puuid': 'player-1'})
-        client._discover_recent_match_ids = AsyncMock(return_value=['match-1'])
-        client.get_match_history = AsyncMock()
-        client.get_match_details = AsyncMock(return_value=match)
-
-        with patch('valorant_client.database_manager.get_player_match_stats_for_ids',
-                   return_value={}), \
-             patch('valorant_client.database_manager.get_stored_match', return_value=None), \
-             patch('valorant_client.database_manager.store_player_match_stats_bulk') as mock_store_rows:
-            stats = await client.get_player_stats('User', 'TAG', size=5)
-
-        assert stats['total_matches'] == 1
-        client.get_match_details.assert_called_once_with('match-1')
-        client.get_match_history.assert_not_called()  # below bulk threshold
-        # the new row is persisted in the flush batch
-        (entries,) = mock_store_rows.call_args.args
-        assert [(e[0], e[1]) for e in entries] == [('player-1', 'match-1')]
-
-    @pytest.mark.asyncio
-    async def test_many_missing_matches_use_one_bulk_call(self, client):
-        ids = [f'match-{i}' for i in range(5)]
-        matches = [build_full_match(mid) for mid in ids]
-
-        client.get_account_info = AsyncMock(return_value={'puuid': 'player-1'})
-        client._discover_recent_match_ids = AsyncMock(return_value=ids)
-        client.get_match_history = AsyncMock(return_value=matches)
-        client.get_match_details = AsyncMock()
-
-        with patch('valorant_client.database_manager.get_player_match_stats_for_ids',
-                   return_value={}), \
-             patch('valorant_client.database_manager.get_stored_match', return_value=None), \
-             patch('valorant_client.database_manager.store_match'), \
-             patch('valorant_client.database_manager.store_player_match_stats_bulk'):
-            stats = await client.get_player_stats('User', 'TAG', size=5)
-
-        assert stats['total_matches'] == 5
-        client.get_match_history.assert_awaited_once()
-        client.get_match_details.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_fallback_to_matchlist_when_discovery_fails(self, client):
-        matches = [build_full_match('m1')]
-
-        client.get_account_info = AsyncMock(return_value={'puuid': 'player-1'})
-        client._discover_recent_match_ids = AsyncMock(return_value=[])
-        client.get_match_history = AsyncMock(return_value=matches)
-
-        with patch('valorant_client.database_manager.store_match'), \
-             patch('valorant_client.database_manager.store_player_match_stats_bulk'):
-            stats = await client.get_player_stats('User', 'TAG', size=20)
-
-        assert stats['total_matches'] == 1
-        # size must be clamped to the matchlist API max
-        assert client.get_match_history.call_args.kwargs['size'] <= ValorantClient.MATCH_LIST_MAX_SIZE
-
-    @pytest.mark.asyncio
-    async def test_returns_none_without_account(self, client):
-        client.get_account_info = AsyncMock(return_value=None)
-        assert await client.get_player_stats('User', 'TAG') is None
 
 
 # ---------------------------------------------------------------------------

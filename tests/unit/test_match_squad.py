@@ -40,7 +40,8 @@ def test_looking_for_members_asks_once_and_adds_nobody(server, monkeypatch):
     monkeypatch.setattr(server.db, '_get_connection', lambda: asked.append(1) or connect())
     members_in(server.guild, game('r'))
     assert len(asked) == 1
-    assert server.db.get_database_stats()['users'] == 1
+    with server.db._get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize('match', [{}, {'players': {}}, {'players': {'all_players': [{'name': 'x'}]}}])
