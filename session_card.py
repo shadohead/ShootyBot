@@ -114,10 +114,11 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
     sheet.y = HEAD + 6
     _games(sheet, night.games, art)
     sheet.y += 22
-    if any(m.usual for m in night.members):
-        table_head(sheet.d, sheet.y, "is best, grey is their usual")
-    else:
-        table_head(sheet.d, sheet.y)
+    squad = len(night.members) > 1
+    grey = "grey is their usual" if any(m.usual for m in night.members) else ""
+    table_head(sheet.d, sheet.y, squad * ("is best, " + grey if grey else "is best of the squad"))
+    if not squad:
+        sheet.text(PAD, sheet.y, grey.capitalize(), TINY, INK2)
     sheet.y += 24
     best = squads_best(night.members, len(night.games))
     for m in night.members:
@@ -127,7 +128,7 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
                       lambda left, at, m=m: _climb(sheet, m.climb, left, at),
                       notes.get(m.puuid, ()), art, m.usual,
                       f"{m.games} game{'s' * (m.games != 1)}" if m.games < len(night.games) else "")
-        if m is mvp and len(night.members) > 1:
+        if m is mvp and squad:
             _crown(sheet, y)
     sheet.y -= GAP
     return sheet.finish()
