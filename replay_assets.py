@@ -1,4 +1,4 @@
-"""Minimap art, icons and sounds for replays.
+"""Minimap art, icons and sounds for replays, and what role an agent plays.
 
 Pictures come from valorant-api.com, and ``replay_sound`` says where each sound
 does. Everything is cached under ``DATA_DIR/replay_assets`` and read from there,
@@ -35,7 +35,7 @@ MAX_SOUND_BYTES = 1_000_000
 SOUND_SECONDS = 30              # to fetch and cut one
 ICON_PIXELS = 128
 MAP_PIXELS = 1024
-INDEX_VERSION = 2               # what parse_index keeps
+INDEX_VERSION = 3               # what parse_index keeps
 SOUND_VERSION = 1               # bump when a recording's source or cut changes
 _UUID = re.compile(r"[0-9a-f-]{36}")
 _TRANSFORM = ("xMultiplier", "yMultiplier", "xScalarToAdd", "yScalarToAdd")
@@ -107,8 +107,10 @@ def parse_index(maps, agents, weapons, gear) -> dict:
                                ("armour", gear, "displayIcon")):
         for item in source.get("data") or []:
             if _UUID.fullmatch(str(item.get("uuid"))) and item.get(icon):
-                index[kind][_key(item.get("displayName"))] = {
-                    "uuid": item["uuid"], "url": item[icon]}
+                entry = {"uuid": item["uuid"], "url": item[icon]}
+                if kind == "agents":
+                    entry["role"] = _key((item.get("role") or {}).get("displayName")) or None
+                index[kind][_key(item.get("displayName"))] = entry
     if not index["maps"] or not index["agents"]:
         raise ValueError("no usable maps or agents")
     return index
@@ -136,6 +138,11 @@ class Assets:
     def agent_icon(self, name):
         entry = self._find("agents", name)
         return entry and self._image("agent", entry, ICON_PIXELS)
+
+    def agent_role(self, name) -> Optional[str]:
+        """Lower case, such as "duelist". None for an agent nobody has listed yet."""
+        entry = self._find("agents", name)
+        return entry.get("role") if entry else None
 
     def weapon_icon(self, name):
         entry = self._find("weapons", name)
