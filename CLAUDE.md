@@ -752,6 +752,7 @@ It opens on a still of one recorded moment, and Play turns it into a video to pa
 - **`replay_ground.py`** - the map cropped to where people can walk, routes on it, and where everyone is at any instant.
 - **`replay_chart.py`** - `Painter`, which draws any instant of a round at 1280x720 with Pillow; a still is one frame of the video.
 - **`replay_pace.py`** - pure: how fast the video runs at each point, and the conversion between video and round time.
+- **`replay_magnifier.py`** - pure: which fights are too tight to read on the map, and where their magnifier goes.
 - **`replay_video.py`** - pipes the frames through the system `ffmpeg` into an H.264 MP4.
 - **`replay_view.py`** - the card, its state (`ReplayState`) and controls.
 
@@ -775,10 +776,18 @@ Rules that are easy to break:
 - **A round with any untimed kill has no events**, because the order and head count would be guesses.
 - **Good and bad are a shape as well as a colour**, and `_palette` keeps team, spike and mark colours in every palette so saving never shifts them.
 - **Video time is not round time.**
-  Kills, plants and defuses play at normal speed and the waits between them at `FAST` or more, so convert with `replay_pace.Pace`, never by adding an offset.
+  The clock stands still on every kill, plant and defuse, runs normally around them and at `FAST` or more in the waits between, so convert with `replay_pace.Pace`, never by adding an offset.
+  Kills at the same instant are shown one after the other.
   Everything in the picture shows round time (0:00 is when the barriers drop), except that the timeline is spaced like the player's scrub bar.
   The card lists video times beside a video, because those are the ones to scrub to, and round times beside a still.
   The picture shows the speed whenever it isn't normal, and players must stay slow enough to follow.
+- **Only one kill is marked on the map at a time**, while the clock stands still, so it is always drawn on exact positions.
+  The killer is larger with a solid name tag, the victim is greyed out with an outlined one, and the arrow between them has the killer's team colour.
+  Don't add other lines or white rings to the map.
+- **A kill among people who are bunched up is shown in a magnifier beside the fight, and the map itself never moves.**
+  Zooming the whole map was tried and dropped: about half of those kills have someone alone elsewhere, and a lurker or the other half of a split went out of sight.
+  The magnifier goes where it covers the fewest players, a fight shares one, and a kill in it is marked only there.
+  Anything drawn on the map goes through `Painter.point`, which works for both.
 - **Before the first event players start at their spawn, and wait where they are first seen when the side is unknown** (overtime without a plant).
   Both are guesses and are drawn faded.
 - **Henrik gives hits per victim for the whole round, not per bullet**, so the headshot mark means "hit at least one headshot", never "the last shot was one".

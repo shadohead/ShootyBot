@@ -21,7 +21,8 @@ from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from replay_ground import BG, EDGE, FLOOR, SITE, SIZE, Ground, Tracks, ground_for
-from replay_pace import AFTER_MS, Pace
+from replay_magnifier import GLASS, WIDE, Magnifiers
+from replay_pace import Pace
 from round_replay import (ROUND_MS, SPIKE, SPIKE_MS, Beat, Cast, Story, add_kill, buy_type, clock)
 
 WIDTH, HEIGHT = 1280, 720
@@ -32,8 +33,9 @@ CARD, CARD_STEP = 62, 68        # a player's card, and from one to the next
 LIST_TOP = TOP + 8 + 5 * CARD_STEP + 12
 LIST_END = TOP + SIZE
 FEED_ROW = 27
-KILL_MS = AFTER_MS              # how long a kill stays marked on the map
+GROW_MS = 200                   # how fast a shot's arrow reaches its victim
 DISC = 15                       # radius of a player on the map
+HALF = 40                       # half the box a player is drawn in, pointer included
 
 INK, INK2, CHIP, DOWN = (255, 255, 255), (195, 194, 183), (48, 48, 46), (36, 36, 34)
 US, THEM, SPIKE_INK = (57, 135, 229), (230, 103, 103), (250, 178, 25)
@@ -103,17 +105,9 @@ def _mark(d, x, y, tone):
         d.ellipse((x - 5, y - 5, x + 5, y + 5), fill=c)
 
 
-def _dashed(d, a, b, fill, width=2, dash=8):
-    length = math.dist(a, b)
-    if length < 1:
-        return
-    ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
-    at = 0.0
-    while at < length:
-        end = min(at + dash, length)
-        d.line((a[0] + ux * at, a[1] + uy * at, a[0] + ux * end, a[1] + uy * end),
-               fill=fill, width=width)
-        at += dash * 2
+def _tint(colour, strength: float):
+    """A team's colour as a background dark enough for white text."""
+    return tuple(round(c * strength + b * (1 - strength)) for c, b in zip(colour, BG))
 
 
 def _headshot(d, x, y):
@@ -207,16 +201,19 @@ class Painter:
         self.moments = moments(story, cast)
         self.pace = Pace(story)
         self.over = self.pace.over
+        self.magnifiers = Magnifiers(story, self.pace, self.tracks)
+        self.view = WIDE                    # the map or a magnifier, whichever is being drawn
+        self._last_close: Tuple = (None, None)
         self._sprites: Dict[Tuple, object] = {}
         self._last_scene: Tuple = (None, None)
-        self._seen: Dict[int, dict] = {}
 
     def colour(self, i):
         return US if self.cast.ours(i) else THEM
 
     def point(self, at):
+        """Where a spot is on what is being drawn, the map or a magnifier."""
         x, y = self.ground.pixel(at)
-        return x + SIDE, y + TOP
+        return (x - self.view.left) * self.view.zoom, (y - self.view.top) * self.view.zoom
 
     # -- icons ----------------------------------------------------------------
 
@@ -259,16 +256,21 @@ class Painter:
             self._sprites[key] = art or None
         return self._sprites[key]
 
-    def disc(self, i, angle, strength: float, ringed: bool):
-        """A player on the map: portrait, team ring and a pointer for facing."""
+    def disc(self, i, angle, strength: float, ringed: bool, big: bool = False,
+             down: bool = False):
+        """A player on the map: portrait, team ring and a pointer for facing.
+        ``big`` is the killer of the moment and ``down`` their victim."""
         from PIL import ImageDraw
         turn = None if angle is None else round(angle * 5) % 31
-        key = ("disc", i, turn, round(strength * 4), ringed)
+        size = DISC + 5 * big
+        key = ("disc", i, turn, round(strength * 4), ringed, size, down)
         if key not in self._sprites:
-            z, box = 4, 64
+            if len(self._sprites) > 600:        # they are quick to draw again
+                self._sprites.clear()
+            z, box = 4, 2 * HALF
             image = self.Image.new("RGBA", (box * z, box * z), (0, 0, 0, 0))
             d = ImageDraw.Draw(image)
-            c, r = box * z / 2, DISC * z
+            c, r = box * z / 2, size * z
 
             def circle(radius, fill):
                 d.ellipse((c - radius, c - radius, c + radius, c + radius), fill=fill)
@@ -281,9 +283,16 @@ class Painter:
                 circle(r + 4 * z, INK)
             circle(r + z, BG)
             circle(r, self.colour(i))
+            inner = size - 3
+            if down:
+                circle(inner * z, BG)
             image = image.resize((box, box), self.Image.LANCZOS)
-            inner = DISC - 3
-            image.alpha_composite(self.face(i, 2 * inner), (box // 2 - inner,) * 2)
+            face = self.face(i, 2 * inner)
+            if down:                # grey, though not as dark as on their card
+                grey = face.convert("L").convert("RGBA")
+                grey.putalpha(face.getchannel("A").point(lambda v: v * 3 // 4))
+                face = grey
+            image.alpha_composite(face, (box // 2 - inner,) * 2)
             if strength < 1:
                 image.putalpha(image.getchannel("A").point(lambda v: int(v * strength)))
             self._sprites[key] = image
@@ -296,7 +305,6 @@ class Painter:
         if self._last_scene[0] == (n, over):
             return self._last_scene[1]
         image = self.Image.new("RGB", (WIDTH, HEIGHT), BG)
-        image.paste(self.ground.picture, (SIDE, TOP))
         d = ImageDraw.Draw(image)
         done = self.story.beats[:n + 1]
         fallen = done[-1].fallen if done else frozenset()
@@ -304,15 +312,7 @@ class Painter:
         self._cards(image, d, done, fallen)
         self._moments(d, done[-1].t if done else 0, over)
         self._feed(image, d, done)
-        for died, i, at in self.tracks.deaths:
-            if done and died <= done[-1].t:
-                _cross(d, *self.point(at), self.colour(i), 6, 3)
-        for e in self.events[:n + 1]:
-            if e["k"] == "plant" and "at" in e:
-                _spike(d, *self.point(self.ground.place(*e["at"])))
         self._foot(d)
-        if over:
-            self._result(d)
         self._last_scene = ((n, over), image)
         return image
 
@@ -449,39 +449,47 @@ class Painter:
                            k == len(rows) - 1)
 
     def _feed_row(self, image, d, beat: Beat, left, right, y, newest) -> None:
-        """When, who, with what (and a headshot mark), whom."""
+        """When, who, with what (and a headshot mark), whom. As in the game's
+        own feed the killer's half is their team's colour and so is the victim's."""
         d.text((left, y), clock(beat.t), font=_font(15, True), fill=INK2, anchor="lm")
         left += 42
-        d.rounded_rectangle((left, y - 12, right, y + 12), 4, fill=(66, 66, 63) if newest else CHIP)
         alone = beat.actor is None or beat.actor == beat.victim
-
-        def end(i, x, flip):
-            d.rectangle((x - 4 * flip, y - 12, x + 4 * (not flip), y + 12), fill=self.colour(i))
-            face = self.face(i, 22)
-            image.paste(face, (int(x - 28 if flip else x + 6), y - 11), face)
-        end(beat.victim, right, True)
-        if not alone:
-            end(beat.actor, left, False)
-
         icon = self.icon("weapon", beat.weapon, 52, 16)
-        helpers = beat.assists[:2]
-        middle = (icon.width if icon else 18) + 22 * beat.headshot
-        room = right - left - 2 * 34 - middle - 16 - 18 * len(helpers)
-        named = [i for i in ([] if alone else [beat.actor]) + [beat.victim]]
-        if any(i in self.cast.linked for i in named):   # their names matter most
-            named = [i for i in named if i in self.cast.linked]
-        x = left + 34
+        helpers = () if alone else beat.assists[:2]
+        middle = 4 + (icon.width if icon else 18) + 22 * beat.headshot + 18 * len(helpers)
+        room = right - left - 2 * 34 - middle - 12
+
+        bold = _font(15, True)
+        named = ([] if alone else [beat.actor]) + [beat.victim]
+        need = {i: d.textlength(self.cast.short(i), font=bold) for i in named}
+        if sum(need.values()) * 13 / 15 > room and any(i in self.cast.linked for i in named):
+            named = [i for i in named if i in self.cast.linked]     # they matter most
         # Two names share the room by what each needs, so neither is cut early.
-        need = {i: d.textlength(self.cast.short(i), font=_font(15, True)) for i in named}
-        share = min(1, room / sum(need.values()))
-        for i in named:
-            text, font = _fit(d, self.cast.short(i), 15, need[i] * share + 1, True, 12)
-            if i == beat.actor and not alone:
-                d.text((x, y), text, font=font, fill=INK, anchor="lm")
-                x += d.textlength(text, font=font) + 6
-            else:
-                d.text((right - 34, y), text, font=font, fill=INK, anchor="rm")
-        for i in helpers if not alone else ():
+        share = min(1, room / sum(need[i] for i in named))
+        names = {i: _fit(d, self.cast.short(i), 15, need[i] * share + 1, True, 12) for i in named}
+
+        x = left + 34
+        if not alone and beat.actor in names:
+            x += d.textlength(names[beat.actor][0], font=names[beat.actor][1]) + 6
+        split = left if alone else x + middle + 6
+        strength = .6 if newest else .3
+        d.rectangle((left, y - 12, right, y + 12), fill=_tint(self.colour(beat.victim), strength))
+        if not alone:
+            d.rectangle((left, y - 12, split, y + 12), fill=_tint(self.colour(beat.actor), strength))
+            d.rectangle((left, y - 12, left + 3, y + 12), fill=self.colour(beat.actor))
+            face = self.face(beat.actor, 22)
+            image.paste(face, (left + 6, y - 11), face)
+            if beat.actor in names:
+                text, font = names[beat.actor]
+                d.text((left + 34, y), text, font=font, fill=INK, anchor="lm")
+        d.rectangle((right - 3, y - 12, right, y + 12), fill=self.colour(beat.victim))
+        face = self.face(beat.victim, 22)
+        image.paste(face, (right - 28, y - 11), face)
+        if beat.victim in names:
+            text, font = names[beat.victim]
+            d.text((right - 34, y), text, font=font, fill=INK, anchor="rm")
+
+        for i in helpers:
             face = self.face(i, 16)
             image.paste(face, (int(x), y - 8), face)
             x += 18
@@ -497,15 +505,16 @@ class Painter:
         if beat.headshot:
             _headshot(d, x + 13, y)
 
-    def _result(self, d) -> None:
+    def _result(self, d, close) -> None:
         won = self.story.won
         title = "Round won" if won else "Round lost" if won is False else "Round over"
         wide = max(d.textlength(title, font=_font(24, True)),
                    d.textlength(self.story.ending, font=_font(16))) + 56
         # Away from where it ended.
         last = next((e["at"] for e in reversed(self.events) if "at" in e), None)
-        low = not last or self.point(self.ground.place(*last))[1] < TOP + SIZE / 2
-        x, y = WIDTH / 2, LIST_END - 74 if low else TOP + 8
+        low = not last or self.ground.pixel(self.ground.place(*last))[1] < SIZE / 2
+        y = SIZE - 74 if low else 8
+        x, y = SIDE + self._middle(close, y, 66), TOP + y
         d.rounded_rectangle((x - wide / 2, y, x + wide / 2, y + 66), 8, fill=BG, outline=EDGE)
         if won is not None:
             d.rounded_rectangle((x - wide / 2, y, x - wide / 2 + 7, y + 66), 3,
@@ -515,15 +524,16 @@ class Painter:
 
     # -- the timeline, laid out like the video player's own bar --------------------
 
-    def _across(self, t):
-        return 40 + (WIDTH - 80) * min(self.pace.to_video(max(t, 0)) / self.pace.length, 1)
+    def _across(self, video):
+        return 40 + (WIDTH - 80) * min(max(video, 0) / self.pace.length, 1)
 
     def _foot(self, d) -> None:
         y, beats = LIST_END + 32, self.story.beats
         d.line((40, y, WIDTH - 40, y), fill=EDGE, width=3)
         taken: List[float] = []
-        for beat in sorted((b for b in beats if b.key), key=lambda b: -b.tags[0].weight):
-            x = self._across(beat.t)
+        for beat, at in sorted(((b, at) for b, at in zip(beats, self.pace.beats) if b.key),
+                               key=lambda pair: -pair[0].tags[0].weight):
+            x = self._across(at)
             if all(abs(x - other) > 46 for other in taken):
                 taken.append(x)
                 d.text((x, y - 19), clock(beat.t), font=_font(14), fill=INK2, anchor="mm")
@@ -546,12 +556,12 @@ class Painter:
         d.text((WIDTH - 40, y), "Faded players: position estimated", font=_font(14), fill=INK2,
                anchor="rm")
 
-    def _ticks(self, d, t) -> None:
+    def _ticks(self, d, video) -> None:
         y = LIST_END + 32
-        here = self._across(t)
+        here = self._across(video)
         d.line((40, y, here, y), fill=INK2, width=5)
-        for beat in self.story.beats:
-            x, r = self._across(beat.t), 7 if beat.key else 5
+        for beat, at in zip(self.story.beats, self.pace.beats):
+            x, r = self._across(at), 7 if beat.key else 5
             if beat.kind == "plant":
                 _spike(d, x, y, 8)
                 continue
@@ -562,12 +572,11 @@ class Painter:
 
     # -- every frame ------------------------------------------------------------
 
-    def _clock(self, d, t, n, still=False) -> None:
+    def _clock(self, d, t, n, speed) -> None:
         """Time into the round, how fast it is passing, and below them what
         the game itself was showing."""
         d.text((WIDTH / 2, 38), clock(t), font=_font(32, True), fill=INK, anchor="mm")
-        speed = self.pace.speed(t)
-        if speed > 1 and not still:
+        if speed > 1:
             for x in (693, 701):
                 d.polygon(((x, 23), (x + 8, 29), (x, 35)), fill=INK2)
             d.text((701, 46), f"{speed:.0f}x", font=_font(14, True), fill=INK2, anchor="mm")
@@ -583,73 +592,177 @@ class Painter:
             d.text((WIDTH / 2, 64), f"In game {clock(max(0, ROUND_MS - now) + 999)}",
                    font=_font(14), fill=INK2, anchor="mm")
 
-    def _kill(self, d, beat: Beat, age: float) -> None:
-        """Who got whom from where, with the trade or the missing one."""
-        if beat.t not in self._seen:
-            self._seen[beat.t] = self.tracks.at(beat.t)
-        places = {i: self.point(s.at) for i, s in self._seen[beat.t].items()}
-        fell = places.get(beat.victim)
-        if not fell:
+    def _kill(self, image, d, beat: Beat, spots, grown: float) -> None:
+        """Who got whom: the killer, larger and named in their team's solid
+        colour, an arrow in that colour, and the victim greyed out under it."""
+        if beat.victim not in spots:
             return
-        if beat.helper and beat.helper[0] in places and any(
-                tag.key == "untraded" for tag in beat.tags):
-            mate = places[beat.helper[0]]
-            _dashed(d, fell, mate, INK, 2)
-            if math.dist(fell, mate) > 90:
-                d.text(((fell[0] + mate[0]) / 2, (fell[1] + mate[1]) / 2),
-                       f"{beat.helper[1]} m", font=_font(16, True), fill=INK, anchor="mm",
-                       stroke_width=4, stroke_fill=BG)
-        if beat.actor in places and beat.actor != beat.victim:
-            d.line((*places[beat.actor], *fell), fill=INK, width=3)
-        if beat.avenged is not None:
-            spot = next((self.point(at) for died, i, at in reversed(self.tracks.deaths)
-                         if i == beat.avenged and died < beat.t), None)
-            if spot:
-                d.ellipse((spot[0] - 14, spot[1] - 14, spot[0] + 14, spot[1] + 14),
-                          outline=INK, width=3)
-        r = 12 + min(age, 500) / 40
-        d.ellipse((fell[0] - r, fell[1] - r, fell[0] + r, fell[1] + r), outline=INK, width=2)
+        fell = self.point(spots[beat.victim].at)
+        sprite = self.disc(beat.victim, None, 1, False, down=True)
+        image.paste(sprite, (round(fell[0]) - HALF, round(fell[1]) - HALF), sprite)
+        killer = beat.actor if beat.actor in spots and beat.actor != beat.victim else None
+        from_ = self.point(spots[killer].at) if killer is not None else None
+        if from_:
+            sprite = self.disc(killer, spots[killer].angle, 1, False, big=True)
+            image.paste(sprite, (round(from_[0]) - HALF, round(from_[1]) - HALF), sprite)
+        _cross(d, *fell, INK, 7, 3)
+        if from_:
+            self._arrow(image, from_, fell, self.colour(killer), grown)
+            self._name(d, from_, killer, "trade" if beat.avenged is not None else "",
+                       True, from_[1] <= fell[1])
+        lost = any(tag.key == "untraded" for tag in beat.tags)
+        self._name(d, fell, beat.victim, "not traded" if lost else "", False,
+                   bool(from_) and from_[1] > fell[1])
 
-    def frame(self, t: float, n: int, still: bool = False):
-        """The round at ``t`` ms, when beat ``n`` (-1 for none) was the latest.
-
-        A ``still`` stands on a recorded moment and shows only that one; the
-        video leaves each kill marked for a moment."""
+    def _arrow(self, image, a, b, colour, grown: float) -> None:
+        """From one player's edge to the other's. Shoulder to shoulder there is
+        only room for its head, between them."""
         from PIL import ImageDraw
-        beats = self.story.beats
-        over = t >= self.over
-        image = self._scene(n, over).copy()
-        d = ImageDraw.Draw(image)
-        for beat in beats[n:n + 1] if still else beats[:n + 1]:
-            if beat.kind == "kill" and t - beat.t < KILL_MS:
-                self._kill(d, beat, t - beat.t)
+        length = math.dist(a, b)
+        if length < 1:
+            return
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        start, tip = DISC + 8, length - DISC - 2
+        if tip - start < 14:
+            start, tip = 0, (length + 14) / 2
+        else:
+            tip = start + 14 + (tip - start - 14) * grown
+        z, pad = 2, 14                      # drawn double size for smooth edges
+        left, top = min(a[0], b[0]) - pad, min(a[1], b[1]) - pad
+        size = (int(abs(a[0] - b[0]) + 2 * pad), int(abs(a[1] - b[1]) + 2 * pad))
+        layer = self.Image.new("RGBA", (size[0] * z, size[1] * z), (*colour, 0))
+        d = ImageDraw.Draw(layer)
 
-        latest = beats[n] if n >= 0 else None
+        def at(along, aside=0.0):
+            return ((a[0] + ux * along - uy * aside - left) * z,
+                    (a[1] + uy * along + ux * aside - top) * z)
+        for edge, fill in ((3, BG), (0, colour)):       # a dark edge, then the arrow
+            if start:
+                d.polygon([at(start - edge, -3 - edge), at(tip - 10, -3 - edge),
+                           at(tip - 10, 3 + edge), at(start - edge, 3 + edge)], fill=(*fill, 255))
+            d.polygon([at(tip + 1.6 * edge), at(tip - 14 - edge, -9 - 1.6 * edge),
+                       at(tip - 14 - edge, 9 + 1.6 * edge)], fill=(*fill, 255))
+        layer = layer.resize(size, self.Image.LANCZOS)
+        image.paste(layer, (round(left), round(top)), layer)
+
+    def _name(self, d, at, i, note: str, solid: bool, above: bool) -> None:
+        """A name tag over or under a player: solid for the killer, an outline
+        for the victim."""
+        side, small, note = self.view.side, _font(14), f" · {note}" if note else ""
+        rest = d.textlength(note, font=small) + 16
+        text, font = _fit(d, self.cast.short(i), 15, min(170, side - 8 - rest), True, 13)
+        wide = d.textlength(text, font=font)
+        full = wide + rest
+        away = DISC + (24 if solid else 20)
+        x = min(max(at[0] - full / 2, 4), side - 4 - full)
+        y = min(max(at[1] + (-away if above else away), 15), side - 15)
+        d.rounded_rectangle((x, y - 11, x + full, y + 11), 6, width=2,
+                            fill=self.colour(i) if solid else BG,
+                            outline=BG if solid else self.colour(i))
+        ink = BG if solid else INK
+        d.text((x + 8, y), text, font=font, fill=ink, anchor="lm")
+        d.text((x + 8 + wide, y), note, font=small, fill=ink, anchor="lm")
+
+    @staticmethod
+    def _middle(close, top: float, height: float) -> float:
+        """The middle of the map, or of what a magnifier leaves free of it."""
+        if not close or close.at[1] >= top + height or close.at[1] + GLASS <= top:
+            return SIZE / 2
+        return (SIZE + GLASS) / 2 if close.at[0] < SIZE / 2 else (SIZE - GLASS) / 2
+
+    def _players(self, view, ground, t: float, n: int, over: bool, kill, grown: float):
+        """``ground`` with everything on it. ``kill`` is the one to mark, if any."""
+        from PIL import ImageDraw
+        self.view = view
+        image = ground.copy()
+        d = ImageDraw.Draw(image)
+        latest = self.story.beats[n] if n >= 0 else None
         fallen = latest.fallen if latest else frozenset()
+        for died, i, at in self.tracks.deaths:
+            if latest and died <= latest.t:
+                _cross(d, *self.point(at), self.colour(i), 6, 3)
+        for e in self.events[:n + 1]:
+            if e["k"] == "plant" and "at" in e:
+                _spike(d, *self.point(self.ground.place(*e["at"])))
         stand = latest and not over and min(latest.us, latest.them) == 1
         spots = self.tracks.at(t)
-        for i in sorted(spots, key=lambda i: (i not in fallen, not self.cast.ours(i), i)):
-            if i in fallen and not still:
+        for i in sorted(spots, key=lambda i: (not self.cast.ours(i), i)):
+            if i in fallen or (kill and i == kill.actor):
                 continue
             spot = spots[i]
             x, y = self.point(spot.at)
-            alone = stand and i not in fallen and (
-                latest.us if self.cast.ours(i) else latest.them) == 1
+            alone = stand and (latest.us if self.cast.ours(i) else latest.them) == 1
             sprite = self.disc(i, spot.angle, max(.5, 1 - spot.guess / 6000), alone)
-            image.paste(sprite, (round(x - 32), round(y - 32)), sprite)
-        if still and latest and latest.kind == "kill" and latest.victim in spots:
-            _cross(d, *self.point(spots[latest.victim].at), INK, 10)
-        if stand and latest.us and latest.them:
-            who = next(i for i in range(len(self.cast.team)) if i not in fallen and (
+            image.paste(sprite, (round(x) - HALF, round(y) - HALF), sprite)
+        if kill:
+            self._kill(image, d, kill, spots, grown)
+        return image
+
+    def _magnify(self, stage, close, strength: float, *moment) -> None:
+        """The fight, larger, beside it, and a box around where it is."""
+        from PIL import ImageDraw
+        if self._last_close[0] is not close:
+            self._last_close = (close, self.ground.view(*close.view))
+        glass = self._players(close.view, self._last_close[1], *moment)
+        before = stage.copy() if strength < 1 else None
+        d = ImageDraw.Draw(stage)
+        left, top, size, _ = close.view
+        d.rectangle((left, top, left + size, top + size), outline=INK, width=2)
+        x, y = (round(v) for v in close.at)
+        d.rectangle((x - 3, y - 3, x + GLASS + 2, y + GLASS + 2), fill=BG)
+        d.rectangle((x - 2, y - 2, x + GLASS + 1, y + GLASS + 1), fill=INK)
+        stage.paste(glass, (x, y))
+        if before:
+            stage.paste(self.Image.blend(before, stage, strength))
+
+    def _stage(self, t: float, n: int, over: bool, kill, grown: float, close, strength: float):
+        """The map, with a magnifier on it when a fight needs one."""
+        from PIL import ImageDraw
+        inside = kill and close and self.magnifiers.of[n] is close
+        stage = self._players(WIDE, self.ground.picture, t, n, over,
+                              None if inside else kill, grown)
+        if close:
+            self._magnify(stage, close, strength, t, n, over, kill if inside else None, grown)
+        latest = self.story.beats[n] if n >= 0 else None
+        if latest and not over and min(latest.us, latest.them) == 1:
+            who = next(i for i in range(len(self.cast.team)) if i not in latest.fallen and (
                 self.cast.ours(i) if latest.us == 1 else not self.cast.ours(i)))
             other = max(latest.us, latest.them)
             text = f"1v{other}: {self.cast.who(who, True)}" if other > 1 else "1v1"
-            wide = d.textlength(text, font=_font(18, True)) + 32
-            d.rounded_rectangle((WIDTH / 2 - wide / 2, TOP + 6, WIDTH / 2 + wide / 2, TOP + 38),
-                                8, fill=BG, outline=EDGE)
-            d.text((WIDTH / 2, TOP + 22), text, font=_font(18, True), fill=INK, anchor="mm")
-        self._clock(d, t, n, still)
-        self._ticks(d, t)
+            d = ImageDraw.Draw(stage)
+            wide, x = d.textlength(text, font=_font(18, True)) + 32, self._middle(close, 6, 32)
+            d.rounded_rectangle((x - wide / 2, 6, x + wide / 2, 38), 8, fill=BG, outline=EDGE)
+            d.text((x, 22), text, font=_font(18, True), fill=INK, anchor="mm")
+        return stage
+
+    def frame(self, video: float):
+        """The picture ``video`` ms into the video."""
+        t, n = self.pace.at(video)
+        over = video >= self.pace.result
+        # The clock stands still on a kill, so everyone is exactly in place.
+        beat = self.story.beats[n] if n >= 0 and not self.pace.speed(video) else None
+        kill = beat if beat and beat.kind == "kill" else None
+        grown = min(1, (video - self.pace.beats[n]) / GROW_MS) if kill else 1
+        close, strength = self.magnifiers.at(video)
+        if over or not strength:
+            close = None
+        return self._draw(t, n, over, kill, grown, close, strength, video, self.pace.speed(video))
+
+    def still(self, step: int):
+        """The picture of one recorded moment, exactly as it was."""
+        beat = self.story.beats[step]
+        return self._draw(beat.t, step, beat.t >= self.over, beat if beat.kind == "kill" else None,
+                          1, self.magnifiers.of[step], 1, self.pace.beats[step], 1)
+
+    def _draw(self, t, n, over, kill, grown, close, strength, video, speed):
+        from PIL import ImageDraw
+        image = self._scene(n, over).copy()
+        image.paste(self._stage(t, n, over, kill, grown, close, strength), (SIDE, TOP))
+        d = ImageDraw.Draw(image)
+        if over:
+            self._result(d, close)
+        self._clock(d, t, n, speed)
+        self._ticks(d, video)
         return image
 
 
@@ -683,7 +796,7 @@ def render_moment(replay, story: Story, cast: Cast, step: int, assets) -> Option
         painter = painter_for(replay, story, cast, assets)
         if painter is None:
             return None
-        image = painter.frame(story.beats[step].t, step, still=True)
+        image = painter.still(step)
         out = BytesIO()
         image.quantize(palette=_palette(image), dither=Image.Dither.NONE).save(
             out, "PNG", optimize=True)

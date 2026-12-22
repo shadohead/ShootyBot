@@ -22,7 +22,7 @@ MAX_SPEED = 8.0                 # metres a second; faster means a teleport
 BG, FLOOR, SITE, EDGE = (26, 26, 25), (62, 62, 60), (84, 80, 58), (120, 119, 114)
 
 _ART = 1024                     # map art is square, this many pixels
-_CELL = 8                       # walking grid, in art pixels
+CELL = 8                        # walking grid, in art pixels
 _MARGIN = 26                    # art pixels kept around the playable area
 
 
@@ -51,7 +51,7 @@ class Ground:
         picture = Image.new("RGB", image.size, BG)
         picture.paste(shade, (0, 0), alpha)
 
-        n = _ART // _CELL
+        n = _ART // CELL
         cells = alpha.point(lambda v: 255 if v > 40 else 0).resize((n, n), Image.BOX).load()
         self.walk = {(x, y) for x in range(n) for y in range(n) if cells[x, y] > 150}
         # Hugging a wall costs a little extra, which keeps routes in the open.
@@ -62,7 +62,7 @@ class Ground:
         # Art has empty borders. Cut to the playable square so the map is as
         # large as it can be.
         xs, ys = zip(*self.walk) if self.walk else ((0, n - 1), (0, n - 1))
-        left, top, right, bottom = (_CELL * v for v in (
+        left, top, right, bottom = (CELL * v for v in (
             min(xs), min(ys), max(xs) + 1, max(ys) + 1))
         side = max(right - left, bottom - top) + 2 * _MARGIN
         self.left, self.top = (left + right - side) / 2, (top + bottom - side) / 2
@@ -70,6 +70,18 @@ class Ground:
         self.picture = Image.new("RGB", (SIZE, SIZE), BG)
         whole = picture.resize((round(_ART * self.scale),) * 2, Image.LANCZOS)
         self.picture.paste(whole, (round(-self.left * self.scale), round(-self.top * self.scale)))
+        self._art = picture         # as sharp as it comes, to magnify
+
+    def view(self, left: float, top: float, size: float, side: int):
+        """A square of the picture, given in its pixels, ``side`` pixels large."""
+        from PIL import Image
+        if (left, top, size, side) == (0, 0, SIZE, SIZE):
+            return self.picture
+        step = size / side / self.scale
+        return self._art.transform(
+            (side, side), Image.AFFINE,
+            (step, 0, self.left + left / self.scale, 0, step, self.top + top / self.scale),
+            resample=Image.BICUBIC, fillcolor=BG)
 
     def place(self, x: float, y: float) -> Tuple[float, float]:
         """World units to art pixels."""
@@ -82,8 +94,8 @@ class Ground:
 
     def clear(self, a, b) -> bool:
         steps = max(1, int(math.dist(a, b) / 3))
-        return all((int((a[0] + (b[0] - a[0]) * i / steps) // _CELL),
-                    int((a[1] + (b[1] - a[1]) * i / steps) // _CELL)) in self.walk
+        return all((int((a[0] + (b[0] - a[0]) * i / steps) // CELL),
+                    int((a[1] + (b[1] - a[1]) * i / steps) // CELL)) in self.walk
                    for i in range(steps + 1))
 
     def route(self, a, b) -> Optional[List[Tuple[float, float]]]:
@@ -113,7 +125,7 @@ class Ground:
         cells = [goal]
         while cells[-1] != start:
             cells.append(previous[cells[-1]])
-        points = [a] + [((x + .5) * _CELL, (y + .5) * _CELL) for x, y in reversed(cells)] + [b]
+        points = [a] + [((x + .5) * CELL, (y + .5) * CELL) for x, y in reversed(cells)] + [b]
         path, i = [a], 0
         while i < len(points) - 1:      # pull the string tight
             j = len(points) - 1
@@ -124,7 +136,7 @@ class Ground:
         return path
 
     def _cell(self, p):
-        c = (int(p[0] // _CELL), int(p[1] // _CELL))
+        c = (int(p[0] // CELL), int(p[1] // CELL))
         return c if c in self.walk else min(
             self.walk, key=lambda w: (w[0] - c[0]) ** 2 + (w[1] - c[1]) ** 2)
 

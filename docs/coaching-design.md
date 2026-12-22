@@ -299,7 +299,9 @@ It names every linked player in the match and singles nobody out, so each pictur
    Back and Next step through the round, and every step is exact.
    This is the one to use for coaching.
 2. **The round played back.**
-   The whole round as a video, at normal speed around every kill, plant and defuse and sped up in between.
+   The whole round as a video that stops for a second on every kill, runs at normal speed around it and is sped up in between.
+   Each stop names the killer and the victim and draws an arrow in the killer's team colour, so it is plain who shot whom.
+   When people are bunched up a magnifier opens beside the fight, and the map stays whole so lurkers and the other site are never out of sight.
    That makes a typical round about 30 seconds instead of over a minute.
    Beside it the card lists the video's times, so any moment can be scrubbed to.
    Around the map it shows who is alive, what everyone bought, the kill feed with weapons and headshots, and the key moments.
@@ -332,10 +334,10 @@ It would show where the whole squad died in a match, and later across many games
 
 | | Measured on a Mac |
 |---|---|
-| A 1:17 round as a 36 second video | 1.4 MB, against Discord's 10 MB default for bots |
-| The longest round in seven matches, 2:12 | 48 seconds, 1.9 MB |
-| Memory while making it | About 40 MB in the bot and 75 to 120 MB in `ffmpeg` |
-| Time to make it | About 2 seconds for either round |
+| A 1:17 round as a 40 second video | 1.6 MB, against Discord's 10 MB default for bots |
+| The longest round in seven matches, 2:12 | 48 seconds, 2.1 MB |
+| Memory while making it | About 60 MB in the bot and 75 MB in `ffmpeg` |
+| Time to make it | About 3 seconds for either round |
 | Saved replay for a whole match | 5 to 15 KB compressed |
 
 The Pi will be several times slower and has not been measured.
