@@ -106,6 +106,24 @@ class TestStats:
         # Only the analysed match's rounds are in the denominator
         assert trends.STATS['kast'].compute(rich) == pytest.approx(75)
 
+    def test_round_stats_pool_over_the_rounds_they_were_seen_in(self):
+        rows = [row(rounds=20, assists=6, has_rich=1, first_deaths=3, multikills_2k=4,
+                    multikills_3k=1, multikills_4k=1, multikills_5k=0),
+                row(rounds=30, assists=4, has_rich=1, first_deaths=2, multikills_2k=2,
+                    multikills_3k=0, multikills_4k=0, multikills_5k=2),
+                row(rounds=25, assists=5, first_deaths=None),         # not analysed
+                row('deathmatch', rounds=None, assists=9)]            # no rounds at all
+        totals = trends.accumulate(rows)
+        assert trends.STATS['fdr'].compute(totals) == 10              # 5 of 50 rounds
+        assert trends.STATS['mk2'].compute(totals) == 20              # 10 of 50 rounds
+        assert trends.STATS['apr'].compute(totals) == 0.2             # 15 in 75 rounds
+        for key in ('fdr', 'mk2', 'apr'):
+            assert not trends.totals_contribute(key, trends.accumulate(rows[3:]))
+            assert trends.STATS[key].compute(trends.accumulate(rows[3:])) is None
+
+    def test_the_stats_fit_in_one_discord_menu(self):
+        assert len(trends.STATS) <= 25
+
     def test_every_rich_stat_is_registered(self):
         assert trends.RICH_STATS <= set(trends.STATS)
 
@@ -376,12 +394,13 @@ class TestLightStorage:
         assert temp_db.store_player_match_light_bulk([('p1', 'm1', light), ('p1', 'm2', other)]) == 2
         temp_db.store_player_match_stats('p1', 'm2', {
             'mode': 'competitive', 'started_at': other['started_at'], 'rounds_played': 20,
-            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1,
+            'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1, 'multikills_2k': 4,
             'extra': {'analysis_version': trends.ANALYSIS_VERSION, 'analysis_valid': True}})
 
         rows = temp_db.get_trend_rows(['p1'])
         assert [r['match_id'] for r in rows] == ['m1', 'm2']
         assert (rows[0]['has_rich'], rows[0]['kast_rounds']) == (0, None)
+        assert (rows[0]['multikills_2k'], rows[1]['multikills_2k']) == (None, 4)
         assert (rows[1]['has_rich'], rows[1]['kast_rounds'], rows[1]['first_bloods']) == (1, 15, 3)
         assert temp_db.get_known_light_match_ids('p1', ['m1', 'zzz']) == {'m1'}
         assert temp_db.count_player_match_light('p1') == 2
@@ -505,30 +524,6 @@ class TestSync:
             assert client.record_match_stats_for_players(build_full_match(), ['player-1']) == 1
         (r,) = temp_db.get_trend_rows(['player-1'])
         assert (r['mode'], r['has_rich'], r['headshots']) == ('competitive', 1, 2)
-
-    @pytest.mark.asyncio
-    async def test_rich_backfill_analyses_newest_first_once(self, client, temp_db):
-        from tests.unit.test_henrik_efficiency import build_full_match
-        client.RICH_BACKFILL_BATCH = 1
-        client.get_match_details = AsyncMock(
-            return_value=build_full_match(match_id='new', player_puuid='p1'))
-        rows = [{'match_id': 'old', 'puuid': 'p1', 'started_at': '2026-01-01'},
-                {'match_id': 'new', 'puuid': 'p1', 'started_at': '2026-02-01'}]
-        with patch('valorant_client.database_manager', temp_db):
-            assert client.schedule_rich_backfill(rows) is True
-            assert client.schedule_rich_backfill(rows) is False  # one run at a time
-            await client._rich_backfill_task
-        client.get_match_details.assert_awaited_once_with('new')
-        assert temp_db.get_player_match_stats_for_ids('p1', ['new'])
-
-    @pytest.mark.asyncio
-    async def test_rich_backfill_does_not_retry_failures(self, client, temp_db):
-        client.get_match_details = AsyncMock(return_value=None)
-        rows = [{'match_id': 'gone', 'puuid': 'p1', 'started_at': '2026-01-01'}]
-        with patch('valorant_client.database_manager', temp_db):
-            client.schedule_rich_backfill(rows)
-            await client._rich_backfill_task
-            assert client.schedule_rich_backfill(rows) is False
 
 
 # ---------------------------------------------------------------------------

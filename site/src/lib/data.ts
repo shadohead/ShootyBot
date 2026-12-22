@@ -37,7 +37,6 @@ export type Meta = {
 
 /** Extra counters an analysed match carries beyond the trend row. */
 export type MatchExtras = {
-  multikills_2k: number | null;
   eco_rounds_won: number | null;
   eco_rounds_played: number | null;
   clutches_attempted: number[] | null;

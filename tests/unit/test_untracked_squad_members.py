@@ -1,8 +1,15 @@
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 from match_tracker import MatchTracker
+
+
+@pytest.fixture(autouse=True)
+def no_rank_updates():
+    with patch('match_tracker.valorant_client.get_recent_competitive_updates',
+               AsyncMock(return_value=[])):
+        yield
 
 
 @pytest.mark.asyncio

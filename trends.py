@@ -90,7 +90,7 @@ _LIGHT_FIELDS = ('kills', 'deaths', 'assists', 'score', 'headshots', 'bodyshots'
                  'legshots', 'damage_made', 'damage_received')
 # Round-analysis columns, present only for matches with processed full details.
 _RICH_FIELDS = ('kast_rounds', 'first_bloods', 'first_deaths', 'rounds_survived',
-                'multikills_3k', 'multikills_4k', 'multikills_5k')
+                'multikills_2k', 'multikills_3k', 'multikills_4k', 'multikills_5k')
 # Attack/defense split, present only for matches analysed with side tracking.
 _SIDE_FIELDS = ('atk_rounds', 'atk_wins', 'atk_kills', 'atk_deaths',
                 'def_rounds', 'def_wins', 'def_kills', 'def_deaths')
@@ -117,6 +117,7 @@ def accumulate(rows: Sequence[Dict[str, Any]]) -> Totals:
             # has a round count to divide by.
             t['round_score'] += row.get('score') or 0
             t['round_kills'] += row.get('kills') or 0
+            t['round_assists'] += row.get('assists') or 0
             t['round_damage_made'] += row.get('damage_made') or 0
             t['round_damage_received'] += row.get('damage_received') or 0
         if row.get('won') is not None:
@@ -172,6 +173,8 @@ STATS: Dict[str, Stat] = {s.key: s for s in (
          decimals=0, signed=True),
     Stat('kpr', 'Kills per round', 'Kills per round played',
          lambda t: _ratio(t['round_kills'], t['rounds']), decimals=2),
+    Stat('apr', 'Assists per round', 'Assists per round played',
+         lambda t: _ratio(t['round_assists'], t['rounds']), decimals=2),
     Stat('win', 'Win rate', 'Share of matches won',
          lambda t: _ratio(t['wins'], t['decided'], 100), unit='%', decimals=0),
     Stat('kast', 'KAST', 'Rounds with a kill, assist, survival or trade',
@@ -179,6 +182,9 @@ STATS: Dict[str, Stat] = {s.key: s for s in (
     Stat('fbd', 'First blood diff', 'First kills minus first deaths, per game',
          lambda t: _ratio(t['first_bloods'] - t['first_deaths'], t['rich_games']),
          decimals=2, signed=True),
+    Stat('fdr', 'First death %', 'Share of rounds you were the first to die in (lower is better)',
+         lambda t: _ratio(t['first_deaths'], t['rich_rounds'], 100), unit='%',
+         higher_is_better=False),
     Stat('surv', 'Survival %', 'Share of rounds you were alive at the end',
          lambda t: _ratio(t['rounds_survived'], t['rich_rounds'], 100), unit='%', decimals=0),
     Stat('atk', 'Attack round win %', 'Share of attacking rounds your team won',
@@ -192,6 +198,11 @@ STATS: Dict[str, Stat] = {s.key: s for s in (
     Stat('pistol', 'Pistol round win %', 'Share of pistol rounds your team won',
          lambda t: _ratio(t['pistol_rounds_won'], t['pistol_rounds_played'], 100),
          unit='%', decimals=0),
+    # Each multikills_* column counts rounds with exactly that many kills
+    # (5k: five or more), so the four never overlap.
+    Stat('mk2', '2+ kill rounds %', 'Share of rounds with two or more kills',
+         lambda t: _ratio(t['multikills_2k'] + t['multikills_3k'] + t['multikills_4k']
+                          + t['multikills_5k'], t['rich_rounds'], 100), unit='%'),
     Stat('mk', 'Multikills per game', 'Rounds with 3+ kills, per game',
          lambda t: _ratio(t['multikills_3k'] + t['multikills_4k'] + t['multikills_5k'],
                           t['rich_games']), decimals=2),
@@ -213,15 +224,18 @@ _STAT_PRESENCE: Dict[str, Tuple[str, ...]] = {
     'adr': ('rounds',),
     'dd': ('rounds',),
     'kpr': ('rounds',),
+    'apr': ('rounds',),
     'win': ('decided',),
     'kast': ('rich_rounds',),
     'fbd': ('rich_games',),
+    'fdr': ('rich_rounds',),
     'surv': ('rich_rounds',),
     'atk': ('atk_rounds',),
     'def': ('def_rounds',),
     'atkkd': ('atk_kills', 'atk_deaths'),
     'defkd': ('def_kills', 'def_deaths'),
     'pistol': ('pistol_rounds_played',),
+    'mk2': ('rich_rounds',),
     'mk': ('rich_games',),
 }
 
@@ -237,13 +251,17 @@ def row_contributes(stat_key: str, row: Dict[str, Any]) -> bool:
 
 # Stats computed from round-by-round analysis of the full match payload. They
 # only exist for matches the bot has fetched and processed in full.
-RICH_STATS = frozenset({'kast', 'fbd', 'surv', 'mk', 'atk', 'def', 'atkkd',
-                        'defkd', 'pistol'})
+RICH_STATS = frozenset({'kast', 'fbd', 'fdr', 'surv', 'mk2', 'mk', 'atk', 'def',
+                        'atkkd', 'defkd', 'pistol'})
 # ...of which these also need the attack/defense split.
 SIDE_STATS = frozenset({'atk', 'def', 'atkkd', 'defkd'})
 
 
 ANALYSIS_VERSION = 3
+# How many of a player's newest competitive games the bot keeps analysed in
+# full, however long ago they were played (see match_backfill). Coaching needs
+# about 100 to tell a real change from luck.
+ANALYSED_GAMES = 120
 
 
 def needs_analysis(row: Dict[str, Any]) -> bool:
