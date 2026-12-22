@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Information
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 
 # Discord Configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -56,7 +56,7 @@ EMOJI = {
     "FULL_STACK": "5️⃣", 
     "REFRESH": "🔄",
     "MENTION": "📣",
-    "READY": "✅"
+    "SETTINGS": "⚙️"
 }
 
 # Custom Emojis (server-specific)
@@ -84,6 +84,8 @@ VALORANT_WEAPON_LIST = [weapon for weapons in VALORANT_WEAPONS.values() for weap
 MESSAGES = {
     "NO_ROLE": "-# No role to ping yet. Set one with `/shootysetup`.",
     "COMMAND_NOT_FOUND": "Command not found. Use *$shootyhelp* for list of commands.",
+    "PARTY_EMPTY_SUFFIX": "sadge/{size} " + CUSTOM_EMOJI["PARTY_EMPTY"],
+    "PARTY_FULL_SUFFIX": " " + CUSTOM_EMOJI["PARTY_FULL"],
     "NO_MEMBERS": "No shooty boys to mention.",
     "RESTORED_SESSION": "Restoring shooty session to before it was cleared.",
     "PAST_TIME": "Shooty session cannot be scheduled in the past.",
@@ -93,3 +95,8 @@ MESSAGES = {
 
 # File Paths (DATA_DIR is set once above, from the environment)
 CHANNEL_DATA_FILE = os.path.join(DATA_DIR, "channel_data.json")
+
+# Special Characters
+DEFAULT_MSG = "‎"  # Invisible character for message formatting
+
+

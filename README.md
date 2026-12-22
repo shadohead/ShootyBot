@@ -2,7 +2,7 @@
 
 A Discord bot for getting a Valorant stack together, plus a stats site built from the same match data.
 
-- **Sessions**: `/st` posts a live party card that people join with a tap, `/shootytime` opens one with a start time, and `/stend` ends it and posts a recap.
+- **Sessions**: `/st` posts a queue that people join with a tap, `/shootytime` opens one with a start time, and `/stend` ends it and posts a recap.
 - **Setup**: `/shootysetup` picks a channel's ping role, voice channel, party size and game.
 - **Stats**: `/shootystats`, `/shootytrends`, `/shootyinsights` and `/shootystack` chart how players and stacks are doing.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).

@@ -16,7 +16,7 @@ from help_view import DYNAMIC_ITEMS as HELP_DYNAMIC_ITEMS
 from match_stats_display import AdvancedStatsButton
 from economy_chart import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
-from party_view import DYNAMIC_ITEMS as PARTY_DYNAMIC_ITEMS
+from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
 from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
 from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
@@ -151,8 +151,8 @@ class ShootyBot(commands.Bot):
         self._ready_lock = asyncio.Lock()
         self._party_state_ready = asyncio.Event()
         await self.load_cogs()
-        # The queue's own controls, plus the help, setup and Valorant ones.
-        self.add_dynamic_items(*PARTY_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
+        # The queue's buttons and settings, plus the help, setup and Valorant controls.
+        self.add_dynamic_items(*QUEUE_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
                                *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
         # Persistent recap button: lets "📊 Advanced Stats" keep working across
         # restarts by reloading the match from the cache via its custom id.
@@ -312,8 +312,8 @@ class ShootyBot(commands.Bot):
         # Process commands first
         await self.process_commands(message)
 
-        # Only opening or bumping a session assigns the active message. Never
-        # infer it from a message's content here: a /sts copy is not the queue.
+        # Only /st and 🔄 assign the active message. Never infer it from a
+        # message's content here: a /sts reply is not the queue.
 
     async def on_command_error(
         self, ctx: commands.Context, error: commands.CommandError
@@ -377,7 +377,8 @@ class ShootyBot(commands.Bot):
             "commands.valorant_commands",
             "commands.trend_commands",
             "handlers.reaction_handler",
-            "handlers.party_controls",
+            "handlers.schedule",
+            "handlers.queue_controls",
         ]
 
         loaded = 0

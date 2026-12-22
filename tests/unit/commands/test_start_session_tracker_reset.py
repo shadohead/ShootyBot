@@ -22,12 +22,12 @@ def session_cog():
 
 
 @pytest.mark.asyncio
-@patch('commands.session_commands.party_layout')
+@patch('commands.session_commands.party_status_message', return_value="ping")
 @patch('commands.session_commands.data_manager')
 @patch('commands.session_commands.context_manager')
-async def test_start_session_resets_tracker_state(mock_cm, mock_dm, _layout,
+async def test_start_session_resets_tracker_state(mock_cm, mock_dm, _ping,
                                                   session_cog, mock_discord_context):
-    context = MagicMock(channel_id=mock_discord_context.channel.id)
+    context = MagicMock()
     context.current_session_id = None
     mock_cm.get_context.return_value = context
     mock_dm.create_session.return_value = Mock(session_id="sess-new")
@@ -41,14 +41,14 @@ async def test_start_session_resets_tracker_state(mock_cm, mock_dm, _layout,
 
 
 @pytest.mark.asyncio
-@patch('commands.session_commands.party_layout')
+@patch('commands.session_commands.party_status_message', return_value="ping")
 @patch('commands.session_commands.data_manager')
 @patch('commands.session_commands.context_manager')
-async def test_start_session_without_tracker(mock_cm, mock_dm, _layout,
+async def test_start_session_without_tracker(mock_cm, mock_dm, _ping,
                                              session_cog, mock_discord_context):
     """The tracker starts after on_ready; /st must still work without it."""
     session_cog.bot.match_tracker = None
-    context = MagicMock(channel_id=mock_discord_context.channel.id)
+    context = MagicMock()
     context.current_session_id = None
     mock_cm.get_context.return_value = context
     mock_dm.create_session.return_value = Mock(session_id="sess-new")

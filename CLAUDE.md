@@ -16,8 +16,8 @@ The bot follows a clean, modular architecture:
 - **context_manager.py**: State management with database persistence
 - **data_manager.py**: User data and session persistence with comprehensive statistics
 - **commands/**: Command cogs organized by functionality (session, party, admin, valorant)
-- **party_view.py**: Draws the party card and defines its controls (see "Party Card")
-- **handlers/**: What the party card's controls do (`party_controls.py`) and reaction handling (`reaction_handler.py`)
+- **queue_view.py**: The queue's emoji buttons and the private settings panel behind ⚙️ (see "The Queue")
+- **handlers/**: Reactions (`reaction_handler.py`), the queue's text (`message_formatter.py`), the queue's buttons and settings panel (`queue_controls.py`) and start times (`schedule.py`)
 - **setup_view.py / help_view.py / valorant_view.py**: The `/shootysetup` panel, the `/shootyhelp` card, and the account link form and leaderboard picker
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
@@ -72,7 +72,7 @@ pytest --cov=. --cov-report=html
 # Run specific test modules
 pytest tests/unit/test_valorant_client.py -v      # API integration tests
 pytest tests/e2e -v                               # The real bot against a local fake Discord
-pytest tests/unit/test_party_view.py -v           # Party card rendering and size limits
+pytest tests/unit/handlers -v                    # Reactions, queue text, settings panel, schedules
 
 # Test individual components
 pytest tests/unit/test_context_manager.py -v     # State management tests
@@ -99,7 +99,7 @@ For features not covered by unit tests:
 ### Discord Integration:
 - **Hybrid commands**: Use Discord.py's hybrid approach (slash + traditional prefix)
 - **Cog architecture**: Commands organized in separate cog files with `setup()` functions
-- **Party card**: `/st` is a Components V2 card with buttons (see "Party Card"); reacting with 👍, 5️⃣, ✅, 🔄 or 📣 still works but the bot no longer adds those reactions itself
+- **Emoji buttons**: `/st` posts a plain message with one row of buttons, 👍 5️⃣ 🔄 📣 ⚙️ (see "The Queue"); reacting with the first four still works
 - **State management**: Per-channel context in `shooty_context_dict`
 
 ### Data Management:
@@ -190,27 +190,33 @@ in-progress session. Two cooperating mechanisms:
   best-effort. Without passwordless sudo it logs the one command to run by hand;
   the process-signal restart fallback needs no sudo.
 
-### Party Card (`/st`)
+### The Queue (`/st`)
 
-- **`party_view.py` only draws, `handlers/party_controls.py` only acts.** Both commands and controls change the same `ShootyContext` and end in the same render.
-- **Controls are `DynamicItem`s whose custom id holds the action and the session** (`shooty:party:<action>:<session>`), registered in `bot.setup_hook`.
-  Nothing lives in memory, so cards keep working across restarts, a `/sts` copy drives the same queue, and a control from an ended session is recognised and retired.
-  Don't rename an action: posted cards still refer to it.
-- **A click is answered by redrawing the clicked card in the interaction response**, which is one request and isn't subject to the message-edit rate limit.
+- **Keep it a plain message: the count, the names on one line, and one row of emoji-only buttons.**
+  Version 3.0.0 made it a boxed card with labelled buttons, a tagline and a coloured bar; the people using it found that bigger and more burdensome, so it was undone.
+  Seeded reactions next to a ⚙️ button looked odd, so the reactions became buttons too.
+  A row holds five buttons and it is full; anything else goes in the private panel behind ⚙️.
+- **👍 and 5️⃣ toggle**: the first press joins or switches, pressing the same one again leaves.
+  The press is answered by redrawing the queue in the interaction response, which is one request.
+- **There is no ready state.** A name is bold when that person is in a voice channel, and nothing else marks them.
+- **The ⚙️ panel lists when each person last did something with the queue** (`ShootyContext.last_active`), so stale ones are easy to spot.
+  Don't put the times on the message itself; that was tried and was too much.
+  It is a `<t:...:R>` timestamp that Discord keeps current, so it needs no edits.
+  A button press, a reaction added or removed, `/stplus` and a settings change all count; joining voice doesn't.
+- **Controls are `DynamicItem`s whose custom id holds their state** (`shooty:panel:b:<action>:<session>`), registered in `bot.setup_hook`.
+  Nothing lives in memory, so they keep working across restarts, and a panel from an ended session is recognised.
   Discord drops an interaction after 3 seconds, so anything that has to wait for a lock defers first (`party_busy`).
   A modal must be the first response, so it can never wait.
-- **`/st` sends one finished card.** It is drawn from a draft copy before the live queue is touched, so a failed send changes nothing.
-- **Only the post that opens a session may ping the role.** Every edit, repost and status copy passes `AllowedMentions.none()`; mentions in a card's text ping otherwise.
+- **`/st` sends one finished message.** It is written from a draft copy before the live queue is touched, so a failed send changes nothing.
+- **Only the post that opens a session may ping the role.** Edits and reposts pass `AllowedMentions.none()`.
 - **`/shootytime` stores `scheduled_for` in the saved queue** and a 5 second loop announces it, so a restart doesn't lose it.
   The time is cleared and saved before the announcement is sent, and one more than 30 minutes late is dropped.
-- **Components V2 is permanent on a message**: it can't go back to plain content.
-  Turning an old text post into a card needs `content=None, embeds=[]` in the edit (`edit_to_layout`).
-  A card may hold 40 components and 4000 characters; `tests/unit/test_party_view.py` checks the worst case.
+- **Components V2 is permanent on a message**: a 3.0.0 card can't become plain text, so recovery reposts that queue without pinging (`repost_party_message`).
 
 ### Session persistence (restart-safe)
 - **`/st` and explicit reposts own the active message ID.** Never infer ownership
   in `on_message`: that redirects changes away from the real queue.
-- **Queue snapshots:** `party_state` stores player IDs, ready state, guests,
+- **Queue snapshots:** `party_state` stores player IDs, guests, last activity,
   session/message IDs, the scheduled time, and the last processed reaction membership. Context
   settings and the snapshot commit in one SQLite transaction before message edits.
   This includes the auto-added session starter, who need not react to join.
@@ -222,11 +228,11 @@ in-progress session. Two cooperating mechanisms:
   A deleted post (404) restores its matching saved snapshot without creating a
   replacement, so an explicit new `/st` remains available. A legacy deleted post
   with no snapshot also permits `/st`; permission/network errors remain pending.
-- **Concurrency:** queue commands, card controls and raw reactions share a per-channel
+- **Concurrency:** queue commands, the queue's buttons, the settings panel and raw reactions share a per-channel
   lock. Message edits also serialize and render the latest state after acquiring
-  their lock. Bump (or 🔄) reposts the queue below newer chat with mentions
-  disabled and collapses the old card to a link. It explicitly transfers the active message ID
-  while retaining members, guests, readiness and session identity. Its fresh
+  their lock. 🔄 reposts the queue below newer chat with mentions
+  disabled and takes the buttons off the old post. It explicitly transfers the active message ID
+  while retaining members, guests and session identity. Its fresh
   reaction baseline prevents a restart from treating old reactions as removals;
   `party_started_message_id` keeps the original session start across reposts.
   Repeated READY events neither rebuild live party state nor start another match tracker.
@@ -471,7 +477,7 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   With neither, it goes where the players queued, and otherwise nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
 - **Sessions persist until explicitly ended**: idle time, offline presence and
   queue age never end a session or clear its players. Startup recovery accepts open
-  sessions of any age, including their saved ready state and guests. `/stend` still
+  sessions of any age, including their saved guests. `/stend` still
   ends the session and posts its recap; an explicit new `/st` replaces the old one.
 - **4xx responses are returned, not retried** - only 429 (after waiting) and 5xx/network
   errors go through retry with backoff. Henrik's `x-ratelimit-remaining`/`x-ratelimit-reset`
