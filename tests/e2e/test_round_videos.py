@@ -45,7 +45,9 @@ def thread_rounds(server, recap):                                           # no
 
 
 async def settle(tracker):
-    await asyncio.wait_for(asyncio.gather(*tracker._background_tasks), 60)
+    """The limit only ends a hang. Making real videos takes over a minute on a Mac
+    that is busy with other things, where the updater runs these tests."""
+    await asyncio.wait_for(asyncio.gather(*tracker._background_tasks), 240)
 
 
 async def test_all_rounds_are_posted_in_the_recaps_thread(server, long_match, videos, finish):
