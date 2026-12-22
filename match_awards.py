@@ -1,4 +1,5 @@
-"""One award per squad member: always true, and always flattering or funny.
+"""One award per squad member, always true, and always flattering or funny, and
+what else stood out that no award was left for (``more``).
 
 Every rule counts one thing. Whoever in the squad did it most may get the
 award, never anyone else, so "Door kicker" is always the one with the most
@@ -14,7 +15,7 @@ No Discord, network, database or drawing here.
 """
 
 from collections import Counter
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from match_facts import Facts, Kill
 
@@ -30,6 +31,9 @@ GUNS = {
 RICHER = 1_500                  # credits of gear more than you counts as richer
 PER = 20                        # counts are compared as if every match had this many rounds
 LEAD_BONUS = 0.25               # for being the only one with the best number
+MORE = 3                        # lines about what else stood out
+STANDS_OUT = 0.5                # how far from usual to great it has to be
+UPSET, GREAT_UPSET = 7_250, 14_400      # like usual and great, for a team's biggest one
 
 
 class Award(NamedTuple):
@@ -49,7 +53,8 @@ class Rule(NamedTuple):
     middle and the top tenth of 94 real squads), per ``PER`` rounds if
     ``rate``. Under ``least`` it isn't worth a mention however short the match,
     and beyond ``most`` times as far above usual as great is, it stops counting
-    for more, so that one odd number can't push out everything else.
+    for more, so that one odd number can't push out everything else. A ``rare``
+    one is worth telling of whoever did it, not only of who did it most.
     """
     key: str
     title: str
@@ -60,6 +65,7 @@ class Rule(NamedTuple):
     rate: bool = True
     totals: bool = False
     most: float = 2
+    rare: bool = False
 
 
 class _Player:
@@ -239,13 +245,15 @@ def _gun(names: Tuple[str, ...]) -> Callable[[_Player], Found]:
 
 RULES: Tuple[Rule, ...] = (
     # Rare enough to be told whenever they happen
-    Rule("ace", "Ace", _ace, 2, 3, 5, rate=False, most=3),
+    Rule("ace", "Ace", _ace, 2, 3, 5, rate=False, most=3, rare=True),
     Rule("knife", "Up close and personal", lambda p: p.count(
-        lambda k: k.weapon == "Melee", "a knife kill", "{} knife kills"), 0, .6, 1, rate=False),
+        lambda k: k.weapon == "Melee", "a knife kill", "{} knife kills"), 0, .6, 1, rate=False,
+        rare=True),
     Rule("ninja", "Ninja", _spike("ninjas", "defused with an enemy still alive",
-                                  "defused {} with an enemy alive"), .4, 1.2, 1, rate=False),
-    Rule("clutch", "Clutch gene", _clutch, 1.5, 3, 2, rate=False),
-    Rule("army", "One-person army", _best_round, 3.6, 5, 4, rate=False),
+                                  "defused {} with an enemy alive"), .4, 1.2, 1, rate=False,
+         rare=True),
+    Rule("clutch", "Clutch gene", _clutch, 1.5, 3, 2, rate=False, rare=True),
+    Rule("army", "One-person army", _best_round, 3.6, 5, 4, rate=False, rare=True),
     # Fights
     Rule("first_kills", "Door kicker", lambda p: p.count(
         lambda k: k.opening, "a first kill", "{} first kills"), 4, 6.3, 3),
@@ -316,6 +324,17 @@ def _strength(rule: Rule, value: float, rounds: int) -> float:
     return (x - rule.usual) / (rule.great - rule.usual)
 
 
+def _counted(facts: Facts, players: Dict[int, _Player]
+             ) -> Iterator[Tuple[Rule, Dict[int, Found]]]:
+    """Each rule with everyone whose number is worth a mention. When not every
+    kill is known, only the rules that read the scoreboard."""
+    for rule in RULES if facts.rounds else ():
+        if facts.complete or rule.totals:
+            found = {i: rule.find(p) for i, p in players.items()}
+            yield rule, {i: f for i, f in found.items()
+                         if f and f[0] >= rule.least and f[0] > 0}
+
+
 def awards(facts: Facts, squad: List[int], who: Callable[[int], str]) -> Dict[int, Award]:
     """One award for each of ``squad``, no two the same. ``who`` names a player.
     When not every kill is known, only for whom the scoreboard has one."""
@@ -324,14 +343,10 @@ def awards(facts: Facts, squad: List[int], who: Callable[[int], str]) -> Dict[in
         return {}
     players = {i: _Player(facts, i, who) for i in squad}
     offers: List[List[Tuple[float, int, Award]]] = []       # per award: score, player, award
-    for rule in RULES:
-        if not facts.complete and not rule.totals:
+    for rule, found in _counted(facts, players):
+        if not found:
             continue
-        found = {i: rule.find(p) for i, p in players.items()}
-        found = {i: f for i, f in found.items() if f}
-        best = max((value for value, _ in found.values()), default=0)
-        if best < rule.least or best <= 0:
-            continue
+        best = max(value for value, _ in found.values())
         leaders = [i for i, (value, _) in found.items() if value == best]
         # Within reach of a squad's usual best is worth something, more is worth more.
         score = 1.5 + min(max(_strength(rule, best, facts.rounds), -1), rule.most)
@@ -357,3 +372,38 @@ def awards(facts: Facts, squad: List[int], who: Callable[[int], str]) -> Dict[in
     given = best_for[frozenset(squad)][1]
     return given if facts.complete else {
         i: award for i, award in given.items() if award.key != "support"}
+
+
+def more(facts: Facts, squad: List[int], who: Callable[[int], str],
+         given: Dict[int, Award]) -> List[Tuple[int, Award]]:
+    """What stood out as well, most of all first: the best number of the squad
+    that got no award, and any rare feat. One line a player and one a rule."""
+    told = {(i, award.text) for i, award in given.items()}
+    taken = {award.key for award in given.values()}
+    feats = []
+    for rule, found in _counted(facts, {i: _Player(facts, i, who) for i in squad[:8]}):
+        best = max((value for value, _ in found.values()), default=0)
+        for i, (value, text) in found.items():
+            strength = _strength(rule, value, facts.rounds)
+            if (strength >= STANDS_OUT and (i, text) not in told
+                    and (rule.rare or (value == best and rule.key not in taken))):
+                feats.append((min(strength, rule.most), i, Award(rule.key, rule.title, text)))
+    feats.sort(key=lambda feat: -feat[0])
+    lines: List[Tuple[int, Award]] = []
+    for _, i, award in feats:
+        if all(i != j and award.key != other.key for j, other in lines):
+            lines.append((i, award))
+    return lines[:MORE]
+
+
+def upset(facts: Facts, team: str) -> Optional[str]:
+    """The round ``team`` won against the most gear, if it was a lot more."""
+    foe = next((t for t in facts.team if t != team), None)
+    best = None
+    for number, rnd in enumerate(facts.replay["rounds"], 1):
+        ours, theirs = facts.loadout(number, team), facts.loadout(number, foe) if foe else None
+        if rnd["win"] == team and ours is not None and theirs is not None:
+            best = max(best or (0, 0), (theirs - ours, number))
+    if not best or best[0] < UPSET + STANDS_OUT * (GREAT_UPSET - UPSET):
+        return None
+    return f"won round {best[1]} with {best[0]:,} credits less gear"

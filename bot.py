@@ -2,14 +2,16 @@ import logging
 import sys
 import os
 import time
+from logging.handlers import RotatingFileHandler
 from typing import List, Optional
 import discord
 from discord.ext import commands, tasks
 import asyncio
 
 import chart_runtime
-from config import BOT_TOKEN, COMMAND_PREFIX, LOG_LEVEL, MESSAGES, APP_VERSION, DB_MATCH_STORAGE_WARN_MB, DB_PLAYER_STATS_WARN_MB
+from config import BOT_TOKEN, COMMAND_PREFIX, LOG_LEVEL, MESSAGES, APP_VERSION
 from context_manager import context_manager
+from database import database_manager
 from handlers.reaction_handler import restore_party_state_from_reactions
 from match_tracker import get_match_tracker
 from coach_view import DYNAMIC_ITEMS as COACH_DYNAMIC_ITEMS
@@ -17,13 +19,13 @@ from help_view import DYNAMIC_ITEMS as HELP_DYNAMIC_ITEMS
 from match_view import DYNAMIC_ITEMS as MATCH_DYNAMIC_ITEMS
 from chart_runtime import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
+from player_view import DYNAMIC_ITEMS as PLAYER_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
 from replay_view import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
 from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
 from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
 from utils import log_error
-from valorant_client import get_valorant_client
 from valorant_view import DYNAMIC_ITEMS as VALORANT_DYNAMIC_ITEMS
 
 
@@ -102,26 +104,12 @@ class ShootyBot(commands.Bot):
     async def storage_monitoring_task(self) -> None:
         """Monitor storage usage and log statistics every 6 hours."""
         try:
-            valorant_client = get_valorant_client()
-            stats = valorant_client.get_storage_stats()
-
-            total_size = stats.get("total_size_mb", 0)
+            stats = database_manager.get_henrik_storage_stats()
             logging.info(
                 f"📊 Henrik storage: {stats['stored_matches']} matches, "
-                f"{stats['stored_player_stats']} player stats, "
                 f"{stats['stored_accounts']} accounts "
-                f"({total_size:.1f}MB total)"
+                f"({stats['matches_size_mb'] + stats['accounts_size_mb']:.1f}MB total)"
             )
-
-            # Log if approaching size limits
-            if stats.get("matches_size_mb", 0) > DB_MATCH_STORAGE_WARN_MB:
-                logging.warning(
-                    f"⚠️ Match storage approaching limit: {stats['matches_size_mb']:.1f}MB"
-                )
-            if stats.get("player_stats_size_mb", 0) > DB_PLAYER_STATS_WARN_MB:
-                logging.warning(
-                    f"⚠️ Player stats storage approaching limit: {stats['player_stats_size_mb']:.1f}MB"
-                )
 
         except Exception as e:
             logging.error(f"Failed to monitor storage: {e}")
@@ -139,7 +127,8 @@ class ShootyBot(commands.Bot):
             format=log_format,
             handlers=[
                 logging.StreamHandler(sys.stdout),
-                logging.FileHandler("shooty_bot.log", encoding="utf-8"),
+                RotatingFileHandler("shooty_bot.log", maxBytes=10_000_000, backupCount=1,
+                                    encoding="utf-8"),
             ],
             force=True,
         )
@@ -156,6 +145,8 @@ class ShootyBot(commands.Bot):
         # The queue's buttons and settings, plus the help, setup and Valorant controls.
         self.add_dynamic_items(*QUEUE_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
                                *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
+        # The views of /shootystats and the choices of /shootyleaderboard.
+        self.add_dynamic_items(*PLAYER_DYNAMIC_ITEMS)
         # The recap's stats button and the match page it opens.
         self.add_dynamic_items(*MATCH_DYNAMIC_ITEMS)
         # Trend chart controls carry their whole state in their custom ids, so

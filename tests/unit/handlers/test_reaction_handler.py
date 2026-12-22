@@ -1,6 +1,6 @@
 from datetime import timedelta
 import pytest
-from unittest.mock import Mock, AsyncMock, patch, MagicMock, ANY
+from unittest.mock import Mock, AsyncMock, patch, ANY
 import discord
 from handlers.reaction_handler import (
     ReactionHandler,
@@ -175,13 +175,7 @@ class TestReactionHandler:
         mock_session = Mock()
         mock_session.session_id = "session_123"
         mock_session.add_participant = Mock()
-        mock_sessions = MagicMock()
-        mock_sessions.get.return_value = mock_session
-        mock_data_manager.sessions = mock_sessions
-        
-        # Setup user data
-        mock_user_data = Mock()
-        mock_data_manager.get_user.return_value = mock_user_data
+        mock_data_manager.get_session.return_value = mock_session
         
         # Test user
         user = Mock(id=123456789, name="TestUser")
@@ -191,9 +185,6 @@ class TestReactionHandler:
         
         # Verify tracking occurred
         mock_session.add_participant.assert_called_once_with(123456789)
-        mock_user_data.add_session_to_history.assert_called_once_with("session_123")
-        mock_data_manager.save_session.assert_called_once_with("session_123")
-        mock_data_manager.save_user.assert_called_once_with(123456789)
     
     @pytest.mark.asyncio
     @patch('handlers.reaction_handler.data_manager')
@@ -209,7 +200,7 @@ class TestReactionHandler:
         await track_session_participation(mock_context, user)
         
         # Verify nothing was tracked
-        mock_data_manager.sessions.get.assert_not_called()
+        mock_data_manager.get_session.assert_not_called()
     
     @pytest.mark.asyncio
     @patch('handlers.reaction_handler.context_manager')

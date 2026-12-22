@@ -101,8 +101,7 @@ async def restore_party_state_from_reactions(bot: commands.Bot) -> int:
             shooty_context.channel = channel
             shooty_context.current_st_message_id = message_id
             for attr in ("bot_soloq_user_set", "bot_fullstack_user_set",
-                         "plus_ones", "reaction_users", "party_started_message_id",
-                         "scheduled_for", "last_active"):
+                         "plus_ones", "reaction_users", "scheduled_for", "last_active"):
                 setattr(shooty_context, attr, getattr(staged, attr))
             shooty_context.current_session_id = open_session["session_id"]
             shooty_context.__dict__["_party_recovery_pending"] = False
@@ -235,7 +234,6 @@ async def repost_party_message(message, context):
         if message.id != context.current_st_message_id:
             return
         previous_id = context.current_st_message_id
-        previous_start_id = context.party_started_message_id
         previous_reactions = context.reaction_users
         replacement = None
         try:
@@ -243,7 +241,6 @@ async def repost_party_message(message, context):
                 party_status_message(False, context),
                 view=queue_view(), allowed_mentions=discord.AllowedMentions.none())
             context.current_st_message_id = replacement.id
-            context.party_started_message_id = previous_start_id or previous_id
             # Membership remains in the snapshot. Reactions on this new post
             # start empty, so recovery must not treat old reactions as removed.
             context.reaction_users = {}
@@ -251,7 +248,6 @@ async def repost_party_message(message, context):
                 raise RuntimeError("Could not persist reposted party message")
         except Exception:
             context.current_st_message_id = previous_id
-            context.party_started_message_id = previous_start_id
             context.reaction_users = previous_reactions
             if replacement is not None:
                 try:
@@ -271,15 +267,10 @@ async def repost_party_message(message, context):
 
 async def track_session_participation(context, user) -> None:
     """Record that ``user`` joined the current session."""
-    session = data_manager.sessions.get(context.current_session_id) if context.current_session_id else None
+    session = data_manager.get_session(context.current_session_id) if context.current_session_id else None
     if not session:
         return
     session.add_participant(user.id)
-    data_manager.save_session(session.session_id)
-
-    user_data = data_manager.get_user(user.id)
-    user_data.add_session_to_history(session.session_id)
-    data_manager.save_user(user.id)
     logging.info(f"Tracked participation for {user.name} in session {session.session_id}")
 
 
@@ -293,7 +284,6 @@ async def retire_party_message(channel, context):
         logging.warning("Could not refresh ended party in channel %s", context.channel_id)
     finally:
         context.current_st_message_id = None
-        context.party_started_message_id = None
         context.reaction_users = {}
         context_manager.save_context(context.channel_id)
 
@@ -362,7 +352,6 @@ async def _restore_snapshot(context, snapshot, bot):
         setattr(context, attr, {users[user_id] for user_id in snapshot[field]})
     context.plus_ones = {int(uid): count for uid, count in snapshot["plus_ones"].items()}
     context.reaction_users = {emoji: set(ids) for emoji, ids in snapshot["reaction_users"].items()}
-    context.party_started_message_id = snapshot.get('party_started_message_id') or snapshot['message_id']
     context.scheduled_for = snapshot.get('scheduled_for')
     context.last_active = {int(uid): when for uid, when in snapshot.get('last_active', {}).items()}
 

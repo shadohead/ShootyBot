@@ -8,7 +8,6 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..')))
 
 from handlers.message_formatter import (
-    get_ping_shooty_message,
     get_kicked_user_message, 
     get_max_party_size_message,
     bold,
@@ -18,25 +17,6 @@ from handlers.message_formatter import (
 
 class TestMessageFormatterHelpers:
     """Test simple helper functions"""
-    
-    def test_get_ping_shooty_message_with_role(self):
-        """Test ping message with role code"""
-        role_code = "<@&123456789>"
-        result = get_ping_shooty_message(role_code)
-        expected = "‎<@&123456789>"  # DEFAULT_MSG + role_code
-        assert result == expected
-    
-    def test_get_ping_shooty_message_no_role(self):
-        """Test ping message without role code"""
-        result = get_ping_shooty_message(None)
-        expected = "-# No role to ping yet. Set one with `/shootysetup`."
-        assert result == expected
-
-    def test_get_ping_shooty_message_blank_role(self):
-        """Test ping message when role code is blank"""
-        result = get_ping_shooty_message("")
-        expected = "-# No role to ping yet. Set one with `/shootysetup`."
-        assert result == expected
     
     def test_get_kicked_user_message_single_user(self):
         """Test kicked user message with single user"""

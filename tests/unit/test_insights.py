@@ -177,14 +177,14 @@ class TestSideStatsInMatchRow:
     def test_trend_rows_expose_sides_only_when_analysed(self, client, temp_db):
         match = self.match()
         stats_row = client.build_match_stats_row(match, 'p1')
-        temp_db.store_player_match_stats('p1', 'm1', stats_row)
+        temp_db.store_player_match_stats_bulk([('p1', 'm1', stats_row)])
         temp_db.store_player_match_light_bulk(
             [('p1', 'm1', client.light_row_from_match(match, 'p1'))])
         # A row analysed before side tracking existed: no side keys in extra.
         old = dict(stats_row, extra={k: v for k, v in stats_row['extra'].items()
                                      if k[:4] not in ('atk_', 'def_')})
         old['extra']['analysis_version'] = 0
-        temp_db.store_player_match_stats('p1', 'm0', old)
+        temp_db.store_player_match_stats_bulk([('p1', 'm0', old)])
         light_old = dict(client.light_row_from_match(match, 'p1'),
                          started_at='2020-01-01T00:00:00+00:00')
         temp_db.store_player_match_light_bulk([('p1', 'm0', light_old)])

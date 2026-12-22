@@ -392,10 +392,10 @@ class TestLightStorage:
         _, light = client.light_row_from_stored_entry(stored_entry('m1', days_ago=2))
         _, other = client.light_row_from_stored_entry(stored_entry('m2', days_ago=1))
         assert temp_db.store_player_match_light_bulk([('p1', 'm1', light), ('p1', 'm2', other)]) == 2
-        temp_db.store_player_match_stats('p1', 'm2', {
+        temp_db.store_player_match_stats_bulk([('p1', 'm2', {
             'mode': 'competitive', 'started_at': other['started_at'], 'rounds_played': 20,
             'kast_rounds': 15, 'first_bloods': 3, 'first_deaths': 1, 'multikills_2k': 4,
-            'extra': {'analysis_version': trends.ANALYSIS_VERSION, 'analysis_valid': True}})
+            'extra': {'analysis_version': trends.ANALYSIS_VERSION, 'analysis_valid': True}})])
 
         rows = temp_db.get_trend_rows(['p1'])
         assert [r['match_id'] for r in rows] == ['m1', 'm2']
@@ -403,7 +403,6 @@ class TestLightStorage:
         assert (rows[0]['multikills_2k'], rows[1]['multikills_2k']) == (None, 4)
         assert (rows[1]['has_rich'], rows[1]['kast_rounds'], rows[1]['first_bloods']) == (1, 15, 3)
         assert temp_db.get_known_light_match_ids('p1', ['m1', 'zzz']) == {'m1'}
-        assert temp_db.count_player_match_light('p1') == 2
 
     def test_rows_missing_mode_or_time_are_not_stored(self, temp_db):
         assert temp_db.store_player_match_light_bulk([
@@ -456,7 +455,7 @@ class TestSync:
         assert client.get.call_count == 3
         assert client.get.call_args.args[0] == 'v1/by-puuid/stored-matches/na/p1'
         assert client.get.call_args.kwargs['use_cache'] is False
-        assert temp_db.count_player_match_light('p1') == 5
+        assert len(temp_db.get_trend_rows(['p1'])) == 5
 
     @pytest.mark.asyncio
     async def test_routine_sync_stops_at_first_page_with_nothing_new(self, client, temp_db):

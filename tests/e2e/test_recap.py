@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 import chart_runtime
+import match_squad
 import match_view
-from match_tracker import MatchTracker
+import rank_ups
+import recap_posts
 from tests.e2e.fake_discord import CHANNEL, text_of, walk
 from tests.e2e.test_queue import (  # noqa: F401
     ALEX, MING, SAM, launch, media, played, server, videos)
@@ -22,18 +24,17 @@ def recap(played, monkeypatch):  # noqa: F811
     async def post(client, match):
         monkeypatch.setattr(chart_runtime, 'render', RENDER)
         monkeypatch.setattr(match_view, 'assets', FakeArt())
-        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
-        monkeypatch.setattr('match_tracker.database_manager', client.db)
-        monkeypatch.setattr('match_tracker.RECAP_ROUNDS', False)
+        monkeypatch.setattr(recap_posts, 'context_manager', client.contexts)
+        monkeypatch.setattr(recap_posts, 'database_manager', client.db)
+        monkeypatch.setattr(match_squad, 'database_manager', client.db)
+        monkeypatch.setattr(recap_posts, 'RECAP_ROUNDS', False)
+        monkeypatch.setattr(rank_ups, 'check', AsyncMock(return_value=({}, [])))
         valorant_client.record_match_stats_for_players(match, ['red0', 'red1'])
         guild = client.get_channel(CHANNEL).guild
-        tracker = MatchTracker(client)
-        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
         everyone = match['players']['all_players']
-        await tracker._send_match_results(guild, match, [
+        await recap_posts.RecapPosts(client).post(guild, match, [
             {'member': guild.get_member(uid), 'account': {'puuid': p['puuid']}, 'player_data': p}
             for uid, p in zip((MING, ALEX), everyone)])
-        return tracker
     return post
 
 

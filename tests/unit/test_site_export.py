@@ -451,7 +451,7 @@ class TestSync:
 class TestCommandLine:
     @pytest.fixture(autouse=True)
     def quiet_client(self, monkeypatch):
-        monkeypatch.setattr('valorant_client.close_valorant_client', AsyncMock())
+        monkeypatch.setattr('valorant_client.valorant_client.close', AsyncMock())
         monkeypatch.delenv('SHOOTY_ROSTER', raising=False)
 
     def test_no_roster_exits_with_2(self, db, tmp_path, capsys):
@@ -521,8 +521,6 @@ def test_the_data_directory_follows_the_environment(tmp_path):
     """The export job points DATA_DIR at a scratch folder; config must obey."""
     env = dict(os.environ, DATA_DIR=str(tmp_path / 'elsewhere'))
     out = subprocess.run(
-        [sys.executable, '-c', 'import config; print(config.DATA_DIR); '
-                               'print(config.CHANNEL_DATA_FILE)'],
+        [sys.executable, '-c', 'import config; print(config.DATA_DIR)'],
         cwd=REPO, env=env, capture_output=True, text=True, check=True).stdout.split()
-    assert out == [str(tmp_path / 'elsewhere'),
-                   str(tmp_path / 'elsewhere' / 'channel_data.json')]
+    assert out == [str(tmp_path / 'elsewhere')]

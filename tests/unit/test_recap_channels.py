@@ -9,8 +9,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
+import match_recap
+import rank_ups
+import recap_posts
 from coach_recap import Note
-from match_tracker import MatchTracker
+from context_manager import ContextManager, ShootyContext
 from tests.matches import FakeArt, game
 
 
@@ -24,10 +27,8 @@ def make_channel(channel_id, name):
 
 def make_context(members, hours_ago=0):
     """A queue holding ``members`` that was last used ``hours_ago``."""
-    context = MagicMock()
+    context = ShootyContext(0)
     context.bot_soloq_user_set = set(members)
-    context.bot_fullstack_user_set = set()
-    context.current_st_message_id = None
     context.last_active = {m.id: time.time() - hours_ago * 3600 for m in members}
     return context
 
@@ -54,15 +55,14 @@ def route():
         guild.name = 'Guild'
         guild.text_channels = channels
         guild.get_channel.side_effect = by_id.get
-        contexts = MagicMock()
+        contexts = ContextManager()
         contexts.contexts = {c.id: make_context(*queue) for c, *queue in (queues or [])}
         database = MagicMock()
         database.get_all_channel_settings.return_value = [
             {'channel_id': c.id, 'game_name': game} for c, game in (games or [])]
-        with patch('match_tracker.context_manager', contexts), \
-                patch('match_tracker.database_manager', database):
-            tracker = MatchTracker(MagicMock(spec=discord.Client))
-            found = tracker._recap_channels(guild, [{'member': A}, {'member': B}])
+        with patch('recap_posts.context_manager', contexts), \
+                patch('recap_posts.database_manager', database):
+            found = recap_posts.channels_for(guild, [{'member': A}, {'member': B}])
         return [c.name for c in found]
     return _route
 
@@ -116,27 +116,66 @@ def test_a_channel_set_to_another_game_never_gets_a_recap(route):
 
 def test_a_queue_without_activity_times_is_as_old_as_its_post():
     context = make_context([])
-    assert MatchTracker._queue_last_used(context) == 0
+    assert context.last_used() == 0
     now = time.time()
     context.current_st_message_id = discord.utils.time_snowflake(
         discord.utils.utcnow())
-    assert abs(MatchTracker._queue_last_used(context) - now) < 5
+    assert abs(context.last_used() - now) < 5
 
 
 def test_no_valorant_channel_and_no_queue_posts_nowhere(route):
     assert route([FITNESS, LFG]) == []
 
 
-@pytest.mark.asyncio
-async def test_send_match_results_posts_nothing_without_a_channel():
-    tracker = MatchTracker(MagicMock(spec=discord.Client))
-    guild = MagicMock(spec=discord.Guild)
-    guild.name = 'Guild'
-    fitness = make_channel(1, 'fitness')
-    guild.text_channels = [fitness]
-    with patch.object(tracker, '_recap_channels', return_value=[]):
-        await tracker._send_match_results(guild, {}, [{'member': A}])
-    fitness.send.assert_not_called()
+# --- posting it, and what follows ---------------------------------------------
+
+@pytest.fixture
+def post(monkeypatch):
+    """Post a match in these channels, with someone's rank not known yet."""
+    monkeypatch.setattr(rank_ups, 'check', AsyncMock(
+        side_effect=lambda squad, match_id: ({}, squad[:1])))
+    monkeypatch.setattr(rank_ups, 'follow_up', AsyncMock())
+    monkeypatch.setattr(recap_posts.replay_posts, 'follow', AsyncMock())
+    monkeypatch.setattr(recap_posts, 'RECAP_ROUNDS', True)
+    monkeypatch.setattr('match_view.assets', FakeArt())
+    monkeypatch.setattr('match_recap.coach_recap.notes', AsyncMock(
+        return_value={'red0': (Note('up', '38% headshots, usually 24%'),)}))
+    monkeypatch.setattr(match_recap, 'build', AsyncMock(side_effect=match_recap.build))
+
+    async def _post(*channels):
+        match = game('r' * 13)
+        monkeypatch.setattr(recap_posts, 'channels_for', lambda guild, members: list(channels))
+        posts = recap_posts.RecapPosts('the bot')
+        await posts.post(MagicMock(spec=discord.Guild), match, [
+            {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
+             'player_data': match['players']['all_players'][0]}], game_number=2)
+        await asyncio.gather(*posts._background_tasks)
+    return _post
+
+
+async def test_nothing_is_made_without_a_channel_for_it(post):
+    await post()
+    match_recap.build.assert_not_awaited()
+    recap_posts.replay_posts.follow.assert_not_awaited()
+
+
+async def test_what_follows_a_recap_knows_every_message_of_it(post):
+    one, two = make_channel(1, 'one'), make_channel(2, 'two')
+    await post(one, two)
+    messages = [one.send.return_value, two.send.return_value]
+    told, squad, match_id, promoted, pending = rank_ups.follow_up.await_args.args
+    assert (told, match_id, promoted, pending) == (messages, 'm1', {}, squad[:1])
+    assert len(squad) == 5
+    args = recap_posts.replay_posts.follow.await_args.args
+    assert args[:2] == (messages, 'm1') and args[3] == 'the bot'
+
+
+async def test_only_what_is_still_to_come_follows(post, monkeypatch):
+    monkeypatch.setattr(recap_posts, 'RECAP_ROUNDS', False)
+    rank_ups.check.side_effect = lambda squad, match_id: ({}, [])
+    await post(make_channel(1, 'one'))
+    rank_ups.follow_up.assert_not_awaited()
+    recap_posts.replay_posts.follow.assert_not_awaited()
 
 
 # --- a channel that doesn't take the recap -----------------------------------
@@ -148,7 +187,7 @@ def refusal(status=403):
 @pytest.mark.parametrize('error', [
     refusal(), aiohttp.ServerDisconnectedError(), ConnectionResetError()],
     ids=['not allowed', 'disconnected', 'reset'])
-async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(monkeypatch, error):
+async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, error):
     async def no_files(**message):
         if 'file' in message:
             raise error
@@ -156,23 +195,22 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(monkeyp
     shut, words, whole = (make_channel(i, f'valorant-{i}') for i in range(3))
     shut.send = AsyncMock(side_effect=error)
     words.send = AsyncMock(side_effect=no_files)
-    whole.send = AsyncMock(side_effect=lambda **message: MagicMock(**message))
-    match = game('rrrrrrrrrrrrr')
-    everyone = match['players']['all_players']
-    tracker = MatchTracker(MagicMock(spec=discord.Client))
-    tracker._check_rank_ups = AsyncMock(return_value=({}, []))
-    tracker._post_rounds = AsyncMock()
-    monkeypatch.setattr(tracker, '_recap_channels', lambda *_: [shut, words, whole])
-    monkeypatch.setattr('match_view.assets', FakeArt())
-    tracker._notes = AsyncMock(return_value={'red0': (Note('up', '38% headshots, usually 24%'),)})
-    monkeypatch.setattr('match_tracker.RECAP_ROUNDS', True)
-    await tracker._send_match_results(MagicMock(spec=discord.Guild), match, [
-        {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
-         'player_data': everyone[0]}])
+    await post(shut, words, whole)
     said = words.send.await_args.kwargs
-    fields = ' '.join(f"{f.name} {f.value}" for f in said['embed'].fields)
-    assert 'file' not in said and '13' in fields and '38% headshots, usually 24%' in fields
-    assert whole.send.await_args.kwargs['file'].filename == 'match.jpg'
-    await asyncio.gather(*tracker._background_tasks)
-    (posted, *_), _ = tracker._post_rounds.await_args
+    assert 'file' not in said and said['content'] == "🏆 **Victory 13-0** on Testmap"
+    fields = {f.name: f.value for f in said['embed'].fields}
+    assert 'riot-red1' in fields['👥 Squad']
+    assert fields['📈 Against their usual'] == "**Ming** ▲ 38% headshots, usually 24%"
+    whole = whole.send.await_args.kwargs
+    assert whole['file'].filename == 'match.jpg'
+    assert [f.name for f in whole['embed'].fields] == ['🏆 GG']
+    (posted, *_), _ = recap_posts.replay_posts.follow.await_args
     assert len(posted) == 2         # the rounds follow where there is a recap
+
+
+async def test_a_recap_nobody_can_see_is_followed_by_nothing(post):
+    channel = make_channel(1, 'one')
+    channel.send.side_effect = refusal()
+    await post(channel)
+    rank_ups.follow_up.assert_not_awaited()
+    recap_posts.replay_posts.follow.assert_not_awaited()

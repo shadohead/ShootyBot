@@ -165,10 +165,9 @@ class TestAccountLinking:
             return ValorantClient()
     
     @patch('data_manager.data_manager.get_user')
-    @patch('data_manager.data_manager.save_user')
     @patch.object(ValorantClient, 'get_account_info')
     @pytest.mark.asyncio
-    async def test_link_account_success(self, mock_get_account, mock_save_user, mock_get_user, client):
+    async def test_link_account_success(self, mock_get_account, mock_get_user, client):
         """Test successful account linking"""
         # Mock user data
         mock_user = Mock()
@@ -189,50 +188,10 @@ class TestAccountLinking:
         assert result['puuid'] == 'test-puuid'
         mock_get_account.assert_called_once_with("TestPlayer", "NA1")
         mock_user.link_valorant_account.assert_called_once_with("TestPlayer", "NA1", "test-puuid")
-        mock_save_user.assert_called_once_with(123456789)
-
-
-class TestMatchHistoryAPI:
-    """Parametrized tests for match history retrieval"""
-
-    @pytest.fixture
-    def client(self):
-        with patch('valorant_client.HENRIK_API_KEY', ''):
-            return ValorantClient()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("status_code,expected_none", [
-        (200, False),
-        (404, True),
-        (429, True),
-    ])
-    async def test_get_match_history_various_responses(self, status_code, expected_none, client):
-        with patch.object(ValorantClient, 'get_account_info', return_value={'puuid': 'abc'}), \
-             patch('valorant_client.database_manager.get_stored_player_stats', return_value=None), \
-             patch('valorant_client.database_manager.store_player_stats'), \
-             patch.object(ValorantClient, 'calculate_player_stats', return_value={}), \
-             patch.object(ValorantClient, 'get') as mock_get:
-
-            data = {'data': [{'id': 'match1'}]} if status_code == 200 else {}
-            mock_get.return_value = APIResponse(data=data, status_code=status_code, headers={})
-
-            result = await client.get_match_history("User", "TAG")
-
-            # PUUID is known, so the by-puuid matchlist endpoint is used
-            mock_get.assert_called_once_with(
-                'v3/by-puuid/matches/na/abc',
-                params={'size': 5},
-                cache_ttl=180
-            )
-
-            if expected_none:
-                assert result is None
-            else:
-                assert result == [{'id': 'match1'}]
 
 
 class TestWeaponKillTracking:
-    """Test per-weapon kill tracking in calculate_player_stats"""
+    """Test per-weapon kill tracking in a match's stat row"""
 
     @pytest.fixture
     def client(self):
@@ -296,28 +255,9 @@ class TestWeaponKillTracking:
             ],
         }
 
-    def test_weapon_kills_aggregated(self, client):
-        puuid = "player-1"
-        match = self._build_match(puuid)
-
-        with patch('valorant_client.database_manager.get_stored_player_stats', return_value=None), \
-             patch('valorant_client.database_manager.store_player_stats'):
-            stats = client.calculate_player_stats([match], puuid)
-
-        weapon_kills = stats.get('weapon_kills', {})
-        assert weapon_kills.get('Vandal') == 2
-        assert weapon_kills.get('Phantom') == 1
-
-    def test_weapon_kills_accumulate_across_matches(self, client):
-        puuid = "player-1"
-        matches = [self._build_match(puuid), self._build_match(puuid)]
-
-        with patch('valorant_client.database_manager.get_stored_player_stats', return_value=None), \
-             patch('valorant_client.database_manager.store_player_stats'):
-            stats = client.calculate_player_stats(matches, puuid)
-
-        assert stats['weapon_kills']['Vandal'] == 4
-        assert stats['weapon_kills']['Phantom'] == 2
+    def test_kills_are_counted_by_weapon(self, client):
+        row = client.build_match_stats_row(self._build_match("player-1"), "player-1")
+        assert row['weapon_kills'] == {'Vandal': 2, 'Phantom': 1}
 
     def test_extract_weapon_name_fallbacks(self, client):
         assert client._extract_weapon_name({"damage_weapon_name": "Sheriff"}) == "Sheriff"
@@ -325,13 +265,3 @@ class TestWeaponKillTracking:
             {"damage_weapon_assets": {"display_name": "Operator"}}) == "Operator"
         assert client._extract_weapon_name({"damage_weapon_id": "ability_id"}) == "ability_id"
         assert client._extract_weapon_name({}) is None
-
-
-class TestGlobalInstance:
-    """Test global instance"""
-    
-    def test_global_instance_exists(self):
-        """Test that global instance exists"""
-        from valorant_client import valorant_client
-        assert valorant_client is not None
-        assert isinstance(valorant_client, ValorantClient)

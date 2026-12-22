@@ -151,15 +151,13 @@ class TestLookUp:
         ]
         for response, expected in cases:
             client.get = AsyncMock(return_value=response)
-            with patch('valorant_client.valorant_client', client), \
-                    patch('valorant_client.close_valorant_client', AsyncMock()):
+            with patch('valorant_client.valorant_client', client):
                 assert await site_roster.look_up('A b', 'NA1') == expected
         client.get.assert_awaited_with('v1/account/A%20b/NA1', use_cache=False)
 
         for failure in (AsyncMock(return_value=APIResponse({}, 503)), AsyncMock(side_effect=OSError('down'))):
             client.get = failure
-            with patch('valorant_client.valorant_client', client), \
-                    patch('valorant_client.close_valorant_client', AsyncMock()):
+            with patch('valorant_client.valorant_client', client):
                 with pytest.raises(RuntimeError):
                     await site_roster.look_up('A b', 'NA1')
 
