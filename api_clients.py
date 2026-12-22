@@ -5,7 +5,7 @@ import aiohttp
 import logging
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, TypeVar, Generic
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 
 from utils import log_error, async_retry
@@ -35,7 +35,7 @@ class APIResponse(Generic[T]):
         self.headers = headers or {}
         self.rate_limit_info = rate_limit_info
         self.cached = cached
-        self.timestamp = datetime.utcnow()
+        self.timestamp = datetime.now(timezone.utc)
     
     @property
     def success(self) -> bool:
@@ -141,12 +141,12 @@ class BaseAPIClient(ABC):
             return False
         
         expiry = self._cache_ttl[cache_key] + timedelta(seconds=ttl_seconds)
-        return datetime.utcnow() < expiry
+        return datetime.now(timezone.utc) < expiry
     
     def _set_cache(self, cache_key: str, data: Any) -> None:
         """Set data in cache."""
         self._cache[cache_key] = data
-        self._cache_ttl[cache_key] = datetime.utcnow()
+        self._cache_ttl[cache_key] = datetime.now(timezone.utc)
     
     def _get_cache(self, cache_key: str) -> Optional[Any]:
         """Get data from cache."""
@@ -154,7 +154,7 @@ class BaseAPIClient(ABC):
     
     def _clear_expired_cache(self) -> None:
         """Clear expired cache entries."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         expired_keys = []
         
         for key, timestamp in self._cache_ttl.items():
@@ -167,7 +167,7 @@ class BaseAPIClient(ABC):
     
     async def _check_rate_limit(self) -> None:
         """Check and enforce rate limits."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
 
         # Honor the server-reported window first: if the API told us we have no
         # requests left, wait until its reset time instead of guessing locally.
@@ -180,7 +180,7 @@ class BaseAPIClient(ABC):
                     f"Server rate limit window down to {self._server_requests_remaining} "
                     f"requests, waiting {wait_time:.1f}s for reset")
                 await asyncio.sleep(wait_time)
-                now = datetime.utcnow()
+                now = datetime.now(timezone.utc)
             self._server_requests_remaining = None
             self._server_limit_resets_at = None
 
@@ -342,7 +342,7 @@ class BaseAPIClient(ABC):
             if reset is not None:
                 # Henrik reports seconds until the window resets
                 reset_seconds = min(int(float(reset)), 120)
-                self._server_limit_resets_at = datetime.utcnow() + timedelta(seconds=reset_seconds)
+                self._server_limit_resets_at = datetime.now(timezone.utc) + timedelta(seconds=reset_seconds)
         except (TypeError, ValueError):
             return None
         return self.rate_limit
@@ -367,7 +367,7 @@ class BaseAPIClient(ABC):
     def get_cache_stats(self) -> Dict[str, Any]:
         """Get cache statistics."""
         total_entries = len(self._cache)
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         
         fresh_entries = sum(
             1 for timestamp in self._cache_ttl.values()
