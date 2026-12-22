@@ -20,6 +20,10 @@
     </dict>
     <key>StartInterval</key>
     <integer>60</integer>
+    <!-- launchd throttles a job without a type. On a Mac that is busy with builds
+         the tests then took over ten minutes instead of one and a half. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <!-- The script writes update.log itself. -->
     <key>StandardOutPath</key>
     <string>/dev/null</string>
