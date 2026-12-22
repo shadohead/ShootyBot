@@ -464,6 +464,8 @@ def videos(tmp_path, monkeypatch):
     monkeypatch.setattr(studio, 'workers', 4)
     monkeypatch.setattr(studio, '_start', start)
     monkeypatch.setattr('replay_video.available', lambda: True)
+    # Nothing counts as slow, however busy this computer is; tests of that set their own.
+    monkeypatch.setattr(sys.modules['trend_view'], 'PATIENCE', 10)
     studio._memory.clear()
     return Videos
 

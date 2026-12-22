@@ -60,9 +60,13 @@ class Worker:
         env = {**os.environ, "DATA_DIR": os.path.abspath(config.DATA_DIR),
                "BOT_TOKEN": "", "HENRIK_API_KEY": ""}       # none of its business
         # In a session of its own, so it can be stopped together with its ffmpeg.
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, script, folder, env=env, start_new_session=True,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, script, folder, env=env, start_new_session=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        except BaseException:       # also when the bot stops just now
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
         return cls(process, folder)
 
     @property
