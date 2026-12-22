@@ -16,7 +16,9 @@ The bot follows a clean, modular architecture:
 - **context_manager.py**: State management with database persistence
 - **data_manager.py**: User data and session persistence with comprehensive statistics
 - **commands/**: Command cogs organized by functionality (session, party, admin, valorant)
-- **handlers/**: Reaction handling and message formatting
+- **party_view.py**: Draws the party card and defines its controls (see "Party Card")
+- **handlers/**: What the party card's controls do (`party_controls.py`) and reaction handling (`reaction_handler.py`)
+- **setup_view.py / help_view.py / valorant_view.py**: The `/shootysetup` panel, the `/shootyhelp` card, and the account link form and leaderboard picker
 - **valorant_client.py**: Henrik API integration for Valorant statistics and account linking
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
@@ -69,8 +71,8 @@ pytest --cov=. --cov-report=html
 
 # Run specific test modules
 pytest tests/unit/test_valorant_client.py -v      # API integration tests
-pytest tests/unit/commands/test_session_commands.py -v  # Discord command tests
-pytest tests/unit/handlers/test_message_formatter.py -v # Message formatting tests
+pytest tests/e2e -v                               # The real bot against a local fake Discord
+pytest tests/unit/test_party_view.py -v           # Party card rendering and size limits
 
 # Test individual components
 pytest tests/unit/test_context_manager.py -v     # State management tests
@@ -79,8 +81,9 @@ pytest tests/unit/test_data_manager.py -v        # Data persistence tests
 
 ### Test Coverage:
 - **valorant_client.py**: 94% coverage (38 tests) - Henrik API integration
-- **commands/session_commands.py**: 96% coverage (19 tests) - Discord commands
-- **handlers/message_formatter.py**: 100% coverage (18 tests) - Message formatting
+- **tests/e2e/**: runs the real client, cogs and SQLite against `fake_discord.py`, a local REST and gateway server.
+  It rejects what Discord rejects (Components V2 rules, duplicate custom ids, a second response to one interaction), and the `server` fixture fails a test on any rejection.
+  Add a step here whenever a control or command that posts a card changes.
 - **context_manager.py**: 92% coverage - State management
 - **data_manager.py**: 96% coverage - Data persistence
 
@@ -96,7 +99,7 @@ For features not covered by unit tests:
 ### Discord Integration:
 - **Hybrid commands**: Use Discord.py's hybrid approach (slash + traditional prefix)
 - **Cog architecture**: Commands organized in separate cog files with `setup()` functions
-- **Reaction handling**: Emojis (👍, 5️⃣, 🔄, 📣) drive user interactions
+- **Party card**: `/st` is a Components V2 card with buttons (see "Party Card"); reacting with 👍, 5️⃣, ✅, 🔄 or 📣 still works but the bot no longer adds those reactions itself
 - **State management**: Per-channel context in `shooty_context_dict`
 
 ### Data Management:
@@ -187,12 +190,28 @@ in-progress session. Two cooperating mechanisms:
   best-effort. Without passwordless sudo it logs the one command to run by hand;
   the process-signal restart fallback needs no sudo.
 
+### Party Card (`/st`)
+
+- **`party_view.py` only draws, `handlers/party_controls.py` only acts.** Both commands and controls change the same `ShootyContext` and end in the same render.
+- **Controls are `DynamicItem`s whose custom id holds the action and the session** (`shooty:party:<action>:<session>`), registered in `bot.setup_hook`.
+  Nothing lives in memory, so cards keep working across restarts, a `/sts` copy drives the same queue, and a control from an ended session is recognised and retired.
+  Don't rename an action: posted cards still refer to it.
+- **A click is answered by redrawing the clicked card in the interaction response**, which is one request and isn't subject to the message-edit rate limit.
+  Discord drops an interaction after 3 seconds, so anything that has to wait for a lock defers first (`party_busy`).
+  A modal must be the first response, so it can never wait.
+- **`/st` sends one finished card.** It is drawn from a draft copy before the live queue is touched, so a failed send changes nothing.
+- **Only the post that opens a session may ping the role.** Every edit, repost and status copy passes `AllowedMentions.none()`; mentions in a card's text ping otherwise.
+- **`/shootytime` stores `scheduled_for` in the saved queue** and a 5 second loop announces it, so a restart doesn't lose it.
+  The time is cleared and saved before the announcement is sent, and one more than 30 minutes late is dropped.
+- **Components V2 is permanent on a message**: it can't go back to plain content.
+  Turning an old text post into a card needs `content=None, embeds=[]` in the edit (`edit_to_layout`).
+  A card may hold 40 components and 4000 characters; `tests/unit/test_party_view.py` checks the worst case.
+
 ### Session persistence (restart-safe)
-- **`/st` and explicit refresh reposts own the active message ID.** Status replies
-  share an invisible prefix with session posts; never infer ownership from that
-  prefix in `on_message`. Doing so redirects reactions away from the real queue.
+- **`/st` and explicit reposts own the active message ID.** Never infer ownership
+  in `on_message`: that redirects changes away from the real queue.
 - **Queue snapshots:** `party_state` stores player IDs, ready state, guests,
-  session/message IDs, and the last processed reaction membership. Context
+  session/message IDs, the scheduled time, and the last processed reaction membership. Context
   settings and the snapshot commit in one SQLite transaction before message edits.
   This includes the auto-added session starter, who need not react to join.
 - **Recovery:** restore matching snapshots for open sessions of any age and reconcile
@@ -203,10 +222,10 @@ in-progress session. Two cooperating mechanisms:
   A deleted post (404) restores its matching saved snapshot without creating a
   replacement, so an explicit new `/st` remains available. A legacy deleted post
   with no snapshot also permits `/st`; permission/network errors remain pending.
-- **Concurrency:** queue commands and raw reactions share a per-channel
+- **Concurrency:** queue commands, card controls and raw reactions share a per-channel
   lock. Message edits also serialize and render the latest state after acquiring
-  their lock. The 🔄 control reposts the queue below newer chat with reaction
-  controls and mentions disabled. It explicitly transfers the active message ID
+  their lock. Bump (or 🔄) reposts the queue below newer chat with mentions
+  disabled and collapses the old card to a link. It explicitly transfers the active message ID
   while retaining members, guests, readiness and session identity. Its fresh
   reaction baseline prevents a restart from treating old reactions as removals;
   `party_started_message_id` keeps the original session start across reposts.
@@ -333,7 +352,7 @@ python3 test_database_fast.py
 
 ### Discord Bot Patterns:
 - **Hybrid commands**: Support both slash commands and traditional prefix commands
-- **Reaction UX**: Use reaction-based interfaces for quick user interactions
+- **Component UX**: Put quick actions on buttons, selects and modals built as `DynamicItem`s, and keep errors and personal panels ephemeral
 - **Context management**: Maintain per-channel state efficiently
 - **Permission handling**: Check user permissions before executing admin commands
 

@@ -4,8 +4,8 @@ from unittest.mock import Mock, AsyncMock, patch, MagicMock, ANY
 import discord
 from handlers.reaction_handler import (
     ReactionHandler,
-    add_react_options,
     restore_party_state_from_reactions,
+    track_session_participation,
 )
 from config import EMOJI, MESSAGES
 
@@ -35,29 +35,6 @@ def make_raw_payload(*, user_id=111, channel_id=222, message_id=555,
     payload.emoji = emoji  # str(emoji) yields the emoji string
     payload.member = member
     return payload
-
-
-class TestAddReactOptions:
-    """Test the add_react_options helper function"""
-    
-    @pytest.mark.asyncio
-    async def test_add_react_options(self):
-        """Test adding reaction options to a message"""
-        mock_message = AsyncMock()
-        
-        await add_react_options(mock_message)
-        
-        # Verify all required reactions were added
-        expected_reactions = [
-            EMOJI["THUMBS_UP"],
-            EMOJI["FULL_STACK"], 
-            EMOJI["REFRESH"],
-            EMOJI["MENTION"]
-        ]
-        
-        assert mock_message.add_reaction.call_count == len(expected_reactions)
-        for emoji in expected_reactions:
-            mock_message.add_reaction.assert_any_call(emoji)
 
 
 class TestReactionHandler:
@@ -120,7 +97,7 @@ class TestReactionHandler:
         handler.bot.get_channel.assert_not_called()
 
     @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.party_status_message', return_value="updated")
+    @patch('handlers.reaction_handler.party_layout', return_value="updated")
     @patch('handlers.reaction_handler.context_manager')
     async def test_raw_add_thumbs_up_adds_soloq(
         self, mock_context_manager, mock_status, handler
@@ -146,11 +123,12 @@ class TestReactionHandler:
         await handler.on_raw_reaction_add(payload)
 
         ctx.add_soloq_user.assert_called_once_with(member)
-        message.edit.assert_awaited_once_with(content="updated", allowed_mentions=ANY)
+        message.edit.assert_awaited_once_with(
+            content=None, embeds=[], view="updated", allowed_mentions=ANY)
         handler.bot.update_status_with_queue_count.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.party_status_message', return_value="updated")
+    @patch('handlers.reaction_handler.party_layout', return_value="updated")
     @patch('handlers.reaction_handler.context_manager')
     async def test_raw_remove_thumbs_up_removes_soloq(
         self, mock_context_manager, mock_status, handler
@@ -184,7 +162,8 @@ class TestReactionHandler:
         guild.get_member.assert_called_once_with(111)
         ctx.remove_soloq_user.assert_called_once_with(member)
         ctx.remove_plus_ones.assert_called_once_with(member)
-        message.edit.assert_awaited_once_with(content="updated", allowed_mentions=ANY)
+        message.edit.assert_awaited_once_with(
+            content=None, embeds=[], view="updated", allowed_mentions=ANY)
 
 
     @pytest.mark.asyncio
@@ -211,7 +190,7 @@ class TestReactionHandler:
         user = Mock(id=123456789, name="TestUser")
         
         # Call the method
-        await handler._track_session_participation(mock_context, user)
+        await track_session_participation(mock_context, user)
         
         # Verify tracking occurred
         mock_session.add_participant.assert_called_once_with(123456789)
@@ -230,7 +209,7 @@ class TestReactionHandler:
         user = Mock(id=123456789)
         
         # Call the method
-        await handler._track_session_participation(mock_context, user)
+        await track_session_participation(mock_context, user)
         
         # Verify nothing was tracked
         mock_data_manager.sessions.get.assert_not_called()
@@ -243,7 +222,7 @@ class TestReactionHandler:
         handler.bot.update_status_with_queue_count = AsyncMock()
         await handler._refresh_status(mock_discord_message)
         repost.assert_awaited_once_with(
-            mock_discord_message, mock_cm.get_context.return_value)
+            mock_discord_message.channel, mock_cm.get_context.return_value)
         handler.bot.get_context.assert_not_called()
 
     @pytest.mark.asyncio
@@ -375,7 +354,7 @@ class TestVoiceStateUpdate:
         handler.bot.update_status_with_queue_count.assert_not_called()
 
     @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.party_status_message', return_value="updated")
+    @patch('handlers.reaction_handler.party_layout', return_value="updated")
     @patch('handlers.reaction_handler.context_manager')
     async def test_refreshes_message_for_queued_member(
         self, mock_context_manager, mock_status, handler
@@ -396,7 +375,7 @@ class TestVoiceStateUpdate:
         message.id = 777
         channel = AsyncMock()
         channel.guild = guild
-        channel.fetch_message.return_value = message
+        channel.get_partial_message = Mock(return_value=message)
         handler.bot.get_channel.return_value = channel
 
         await handler.on_voice_state_update(
@@ -405,8 +384,10 @@ class TestVoiceStateUpdate:
             self._voice_state(Mock()),
         )
 
-        channel.fetch_message.assert_awaited_once_with(777)
-        message.edit.assert_awaited_once_with(content="updated", allowed_mentions=ANY)
+        channel.get_partial_message.assert_called_once_with(777)
+        channel.fetch_message.assert_not_awaited()  # editing by id needs no fetch
+        message.edit.assert_awaited_once_with(
+            content=None, embeds=[], view="updated", allowed_mentions=ANY)
         assert context.channel == channel
         handler.bot.update_status_with_queue_count.assert_awaited_once()
 
