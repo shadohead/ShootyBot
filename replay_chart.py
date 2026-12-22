@@ -21,6 +21,7 @@ from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from replay_ground import BG, EDGE, FLOOR, SITE, SIZE, Ground, Tracks, ground_for
+from replay_pace import AFTER_MS, Pace
 from round_replay import (ROUND_MS, SPIKE, SPIKE_MS, Beat, Cast, Story, add_kill, buy_type, clock)
 
 WIDTH, HEIGHT = 1280, 720
@@ -31,8 +32,7 @@ CARD, CARD_STEP = 62, 68        # a player's card, and from one to the next
 LIST_TOP = TOP + 8 + 5 * CARD_STEP + 12
 LIST_END = TOP + SIZE
 FEED_ROW = 27
-RESULT_MS = 4_000               # how long the result stays up after the round
-KILL_MS = 1_500                 # how long a kill stays marked on the map
+KILL_MS = AFTER_MS              # how long a kill stays marked on the map
 DISC = 15                       # radius of a player on the map
 
 INK, INK2, CHIP, DOWN = (255, 255, 255), (195, 194, 183), (48, 48, 46), (36, 36, 34)
@@ -205,8 +205,8 @@ class Painter:
         self.ours = [i for i in order if cast.ours(i)][:5]
         self.theirs = [i for i in order if not cast.ours(i)][:5]
         self.moments = moments(story, cast)
-        self.over = max(story.end, story.beats[-1].t if story.beats else 0)
-        self.length = self.over + RESULT_MS
+        self.pace = Pace(story)
+        self.over = self.pace.over
         self._sprites: Dict[Tuple, object] = {}
         self._last_scene: Tuple = (None, None)
         self._seen: Dict[int, dict] = {}
@@ -516,7 +516,7 @@ class Painter:
     # -- the timeline, laid out like the video player's own bar --------------------
 
     def _across(self, t):
-        return 40 + (WIDTH - 80) * min(max(t, 0) / self.length, 1)
+        return 40 + (WIDTH - 80) * min(self.pace.to_video(max(t, 0)) / self.pace.length, 1)
 
     def _foot(self, d) -> None:
         y, beats = LIST_END + 32, self.story.beats
@@ -562,10 +562,15 @@ class Painter:
 
     # -- every frame ------------------------------------------------------------
 
-    def _clock(self, d, t, n) -> None:
-        """Time into the round, which is also the time into the video. Below
-        it, what the game itself was showing."""
+    def _clock(self, d, t, n, still=False) -> None:
+        """Time into the round, how fast it is passing, and below them what
+        the game itself was showing."""
         d.text((WIDTH / 2, 38), clock(t), font=_font(32, True), fill=INK, anchor="mm")
+        speed = self.pace.speed(t)
+        if speed > 1 and not still:
+            for x in (693, 701):
+                d.polygon(((x, 23), (x + 8, 29), (x, 35)), fill=INK2)
+            d.text((701, 46), f"{speed:.0f}x", font=_font(14, True), fill=INK2, anchor="mm")
         planted = next((b.t for b in self.story.beats[:n + 1] if b.kind == "plant"), None)
         now = min(t, self.story.end)
         if planted is not None:
@@ -643,7 +648,7 @@ class Painter:
             d.rounded_rectangle((WIDTH / 2 - wide / 2, TOP + 6, WIDTH / 2 + wide / 2, TOP + 38),
                                 8, fill=BG, outline=EDGE)
             d.text((WIDTH / 2, TOP + 22), text, font=_font(18, True), fill=INK, anchor="mm")
-        self._clock(d, t, n)
+        self._clock(d, t, n, still)
         self._ticks(d, t)
         return image
 

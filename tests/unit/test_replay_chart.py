@@ -14,9 +14,10 @@ import replay_store
 import replay_video
 from database import DatabaseManager
 from replay_assets import Assets, parse_index
-from replay_chart import (HEIGHT, RESULT_MS, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
+from replay_chart import (HEIGHT, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
                           painter_for, render_moment)
 from replay_ground import SIZE, Ground, Tracks
+from replay_pace import Pace
 from round_replay import Cast, build, tell
 from tests.replays import FakeAssets, raw_match
 
@@ -55,6 +56,18 @@ def test_a_player_card_goes_dark_when_they_die_and_the_score_moves_at_the_end():
     playing, over = painter.frame(59_000, 4), painter.frame(61_000, 5)
     score = (WIDTH - 550, 15, WIDTH - 500, 60)                          # theirs: 0, then 1
     assert playing.crop(score).tobytes() != over.crop(score).tobytes()
+
+
+def test_only_the_video_says_when_it_is_sped_up():
+    painter = painter_for(*told(), FakeAssets())
+    badge = (690, 20, 712, 54)
+
+    def shown(*args, **more):
+        colours = painter.frame(*args, **more).crop(badge).getcolors()
+        return len(colours) > 1
+    assert painter.pace.speed(22_000) > 1 and shown(22_000, 2)
+    assert painter.pace.speed(12_500) == 1 and not shown(12_500, 1)
+    assert not shown(22_000, 2, still=True)
 
 
 def test_frames_need_no_economy_no_totals_and_no_icons():
@@ -108,13 +121,14 @@ def boxes(data):
 
 
 @needs_ffmpeg
-def test_the_video_runs_in_real_time_and_starts_before_it_has_loaded():
+def test_the_video_is_as_long_as_its_pace_and_starts_before_it_has_loaded():
     replay, story, cast = told()
     parts = boxes(replay_video.render_round(replay, story, cast, FakeAssets()).getvalue())
     assert list(parts)[0] == 'ftyp' and list(parts).index('moov') < list(parts).index('mdat')
     header = parts['moov'].index(b'mvhd') + 4
     scale, length = struct.unpack('>II', parts['moov'][header + 12:header + 20])
-    assert length / scale == pytest.approx((60_000 + RESULT_MS) / 1000, abs=.2)
+    assert length / scale == pytest.approx(Pace(story).length / 1000, abs=.1)
+    assert length / scale < 40                              # a 60 second round
     assert b'avc1' in parts['moov']
 
 

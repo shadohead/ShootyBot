@@ -510,7 +510,9 @@ async def test_a_replay_steps_plays_and_changes_round(server, played):
         await server.until(lambda: '▸ `0:06`' in text_of(card), "one moment back")
         await server.click(MING, card, 'go-pl', timeout=20)
         await server.until(lambda: 'round-2.mp4' in media(card), "the video")
-        assert 'scrub to 0:06' in text_of(card) and '▸' not in text_of(card)
+        # Beside the video the times are the video's: 0:06 of the round is 0:03 of it.
+        assert 'scrub to 0:03' in text_of(card) and '▸' not in text_of(card)
+        assert '`0:03` `5v3`' in text_of(card) and '`0:06`' not in text_of(card)
         await server.click(MING, card, 'go-pl')
         await server.until(lambda: '▸' in text_of(card), "back to stepping")
         await server.click(MING, card, 'rep:round', ['1'])
