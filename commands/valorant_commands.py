@@ -8,7 +8,6 @@ from valorant_client import valorant_client
 from data_manager import data_manager
 from datetime import datetime
 from match_tracker import get_match_tracker
-from match_stats_display import recap_view_from_embed
 from config import VALORANT_WEAPON_LIST
 from valorant_view import leaderboard_view, link_view
 
@@ -1268,10 +1267,10 @@ class ValorantCommands(BaseCommandCog):
             await self.defer_if_slash(ctx)
             
             # Use manual check to find recent match
-            embed = await self.match_tracker.manual_check_recent_match(ctx.guild, member, force_fresh=fresh)
+            recap = await self.match_tracker.manual_check_recent_match(ctx.guild, member, force_fresh=fresh)
             
-            if embed:
-                await ctx.send(embed=embed, view=recap_view_from_embed(embed))
+            if recap:
+                await ctx.send(**recap.message())
             else:
                 await self.send_embed(
                     ctx,

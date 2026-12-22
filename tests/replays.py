@@ -1,8 +1,15 @@
 """Small made-up matches for the round replay tests, in Henrik's v2 shape."""
 
+import asyncio
+import json
+import os
+import shutil
+
 from PIL import Image, ImageDraw
 
-from replay_assets import MapArt
+import replay_sound
+from replay_assets import INDEX_VERSION, SOUND_VERSION, MapArt
+from replay_studio import Video
 
 AGENTS = ('Jett', 'Omen', 'Sova', 'Sage', 'Raze')
 PLAYERS = [f"{team}{i}" for team in ('red', 'blue') for i in range(5)]
@@ -98,3 +105,56 @@ class FakeAssets:
 
     def sound(self, name):
         return None             # so every sound is one made in replay_sound
+
+
+def save_art(folder):
+    """Put ``FakeAssets`` where the real ones are cached, sounds included, so a
+    worker process finds everything without the network."""
+    folder.mkdir(parents=True, exist_ok=True)
+    art, fake = FakeAssets().map_art('Testmap'), FakeAssets()
+    index = {'version': INDEX_VERSION, 'maps': {}, 'agents': {}, 'weapons': {}, 'armour': {}}
+    names = [('maps', 'map', 'Testmap', art.image)]
+    names += [('agents', 'agent', a, fake.agent_icon(a)) for a in AGENTS]
+    names += [('weapons', 'weapon', w, fake.weapon_icon(w)) for w in ('Vandal', 'Phantom')]
+    names += [('armour', 'armour', 'Heavy Armor', fake.armour_icon('Heavy Armor'))]
+    for i, (kind, file, name, image) in enumerate(names):
+        uuid = f'{i:08d}-0000-0000-0000-000000000000'
+        index[kind][name.lower()] = {'uuid': uuid, 'url': ''}
+        image.save(folder / f'{file}-{uuid}.png')
+    index['maps']['testmap'].update(art.transform, spawns=art.spawns)
+    (folder / 'index.json').write_text(json.dumps(index))
+    for name in replay_sound.RECORDINGS:
+        (folder / f"sound{SOUND_VERSION}-{name.replace(' ', '-')}.s16").write_bytes(
+            b'\1\1' * (replay_sound.RATE // 10))
+
+
+def tiny_video(size=64, fill=b'v'):
+    """``size`` bytes that pass for a finished MP4."""
+    def box(kind, content):
+        return (len(content) + 8).to_bytes(4, 'big') + kind + content
+    head = box(b'ftyp', b'isom') + box(b'moov', b'')
+    return head + box(b'mdat', fill * (size - len(head) - 8))
+
+
+class FakeWorker:
+    """Stands in for a ``replay_worker`` process. ``render(replay, story, cast)``
+    gives the video's bytes, or None when it can't be made."""
+
+    def __init__(self, folder, render, rough=False):
+        self.folder, self.render, self.rough = folder, render, rough
+        self.alive = True
+
+    async def make(self, replay, story, cast):
+        data = self.render(replay, story, cast)
+        if asyncio.iscoroutine(data):
+            data = await data
+        if data is None:
+            return None
+        path = os.path.join(self.folder, 'finished.mp4')
+        with open(path, 'wb') as file:
+            file.write(data)
+        return Video(path, self.rough)
+
+    async def stop(self):
+        self.alive = False
+        shutil.rmtree(self.folder, ignore_errors=True)

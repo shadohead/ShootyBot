@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../.
 
 from api_clients import APIResponse
 from database import DatabaseManager
+from tests.unit.virtual_time import VirtualTime
 from valorant_client import ValorantClient
 
 
@@ -578,12 +579,14 @@ class TestServerReportedLimit:
 
     @pytest.mark.asyncio
     async def test_a_reserve_is_left_for_whoever_shares_the_key(self, client):
+        clock = VirtualTime()
         client.rate_reserve = 25
-        client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '25'}))
-        with patch('api_clients.asyncio.sleep', AsyncMock()) as sleep:
+
+        async def ask():
+            client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '25'}))
             await client._check_rate_limit()
-        sleep.assert_awaited_once()
-        assert 28 < sleep.await_args.args[0] <= 30
+        await clock.run(ask(), 'api_clients')
+        assert clock.seconds == 30
         assert client._server_requests_remaining is None    # the window was waited out
 
     @pytest.mark.asyncio
@@ -597,10 +600,12 @@ class TestServerReportedLimit:
     @pytest.mark.asyncio
     async def test_without_a_reserve_only_an_empty_window_waits(self, client):
         assert client.rate_reserve == 0
-        client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '1'}))
-        with patch('api_clients.asyncio.sleep', AsyncMock()) as sleep:
-            await client._check_rate_limit()
-            sleep.assert_not_awaited()
-            client._parse_rate_limit_headers(dict(self.HEADERS, **{'x-ratelimit-remaining': '0'}))
-            await client._check_rate_limit()
-            sleep.assert_awaited_once()
+        for remaining, waited in (('1', 0), ('0', 30)):
+            clock = VirtualTime()
+
+            async def ask():
+                client._parse_rate_limit_headers(
+                    dict(self.HEADERS, **{'x-ratelimit-remaining': remaining}))
+                await client._check_rate_limit()
+            await clock.run(ask(), 'api_clients')
+            assert clock.seconds == waited

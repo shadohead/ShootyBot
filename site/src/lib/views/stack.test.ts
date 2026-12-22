@@ -567,6 +567,12 @@ describe('trendView', () => {
     expect(view.series[1].color).toBe('var(--s2)');
   });
 
+  it('says who has the lowest of a stat where lower is better', () => {
+    const dies = (first_deaths: number) => ({ has_rich: 1, first_deaths });
+    const view = trendView(scopeOf(times(6, { who: ['ann', 'bo'], extra: { ann: dies(4), bo: dies(1) } })), 'fdr');
+    expect(view.title).toBe('Bo has the lowest First death % with the stack: 5.0% over 6 stack games');
+  });
+
   it('calls level leaders level', () => {
     const view = trendView(scopeOf(stackGames([4000, 4000, 4000, 4000, 4000, 4000])), 'acs');
     expect(view.title).toBe('Members are level at the top on ACS with the stack');

@@ -9,6 +9,7 @@ import zlib
 from datetime import datetime, timezone
 
 from round_replay import REPLAY_VERSION, build
+from trends import parse_started_at
 
 MAX_REPLAYS = 2_000
 
@@ -60,6 +61,46 @@ def is_current(db, match_id):
             return bool(row) and row["version"] == REPLAY_VERSION
         finally:
             conn.close()
+
+
+def newest(db):
+    """(match id, start) of every match whose replay needs no request, newest
+    first: the saved replays and the full matches still cached."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            rows = conn.execute("""
+                SELECT match_id, started_at FROM match_replays WHERE version = ?
+                UNION ALL
+                SELECT match_id, COALESCE((SELECT MAX(started_at) FROM player_match_stats s
+                                           WHERE s.match_id = m.match_id), stored_at)
+                FROM henrik_matches m""", (REPLAY_VERSION,)).fetchall()
+        finally:
+            conn.close()
+    found = {}
+    for match_id, started in rows:
+        start = parse_started_at(started)
+        if start and match_id not in found:
+            found[match_id] = start.timestamp()
+    return sorted(found.items(), key=lambda item: -item[1])
+
+
+def saved(db, match_id, side_resolver=None):
+    """The replay without asking Henrik: the saved one, or one built from the
+    full match if that is still cached. Being looked at here doesn't make the
+    cached match count as used."""
+    replay = load(db, match_id)
+    if replay is None:
+        with db._lock:
+            conn = db._get_connection()
+            try:
+                row = conn.execute("SELECT match_data FROM henrik_matches WHERE match_id=?",
+                                   (match_id,)).fetchone()
+            finally:
+                conn.close()
+        if row:
+            replay = record(db, match_id, json.loads(row["match_data"]), side_resolver)
+    return replay
 
 
 def load(db, match_id):

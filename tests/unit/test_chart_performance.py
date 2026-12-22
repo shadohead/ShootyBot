@@ -64,6 +64,15 @@ async def test_concurrent_render_jobs_use_one_worker():
     assert order == [(stage, i) for i in range(6) for stage in ('start', 'finish')]
 
 
+def test_warm_up_says_whether_charts_can_be_drawn():
+    try:
+        import matplotlib  # noqa: F401
+        available = True
+    except ImportError:
+        available = False
+    assert chart_runtime.warm_up() is available
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('broken', [False, True])
 async def test_setup_awaits_chart_warmup_and_survives_failure(monkeypatch, broken):
@@ -196,10 +205,11 @@ async def test_rich_writers_refresh_previously_cached_light_history(db, monkeypa
     monkeypatch.setattr('valorant_client.HENRIK_API_KEY', '')
     client = ValorantClient()
     match = build_full_match()
-    client.get_match_details = AsyncMock(return_value=match)
+    client.fetch_match = AsyncMock(return_value=match)
     if path == 'backfill':
-        assert client.schedule_rich_backfill(before)
-        await client._rich_backfill_task
+        monkeypatch.setattr('match_backfill.database_manager', db)
+        client.schedule_rich_backfill(before)
+        await client.backfill._task
     else:
         client.get_account_info = AsyncMock(return_value={'puuid': PLAYER})
         ids = [MATCH] if path == 'stats discovery' else []

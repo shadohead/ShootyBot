@@ -99,6 +99,19 @@ def check_message(payload, was_v2=False):
         raise Rejected(f"{type(e).__name__}: {e}")
 
 
+def check_uploads(payload, files, kept=()):
+    """Raise ``Rejected`` for files Discord refuses, or a picture that isn't there."""
+    try:
+        assert len(files) <= 10, f"{len(files)} files"
+        assert all(len(data) <= 10 * 1024 * 1024 for data in files.values()), "file too large"
+        for c in walk(payload.get('components') or []):
+            for item in c.get('items', []):
+                kind, _, name = item['media']['url'].partition('://')
+                assert kind != 'attachment' or name in files or name in kept, f"no file {name}"
+    except AssertionError as e:
+        raise Rejected(f"AssertionError: {e}")
+
+
 def check_modal(data):
     try:
         assert 1 <= len(data['title']) <= 45 and 1 <= len(data['custom_id']) <= 100
@@ -125,6 +138,9 @@ class FakeDiscord:
         self.people[BOT] = user(BOT, 'ShootyBot', bot=True)
         self.channel_name = 'valorant'
         self.messages = {}            # id -> message payload, as Discord stores it
+        self.uploads = {}             # message id -> {file name: bytes}
+        self.threads = {}             # id, the same as its first message's -> thread
+        self.denied = 0               # permission bits nobody has
         self.reactors = defaultdict(list)   # (message id, emoji) -> user ids
         self.interactions = {}        # token -> {'responses', 'original', 'message', ...}
         self.requests = []            # (method, path) in order
@@ -193,7 +209,8 @@ class FakeDiscord:
             'v': 10, 'user': self.people[BOT], 'session_id': 's', 'guilds': [{'id': str(GUILD), 'unavailable': True}],
             'resume_gateway_url': f'ws://127.0.0.1:{self.port}/gateway/',
             'application': {'id': str(BOT), 'flags': 0}})
-        role = {'id': str(GUILD), 'name': '@everyone', 'permissions': _ALL_PERMISSIONS, 'position': 0,
+        may = str(int(_ALL_PERMISSIONS) & ~(self.denied | (8 if self.denied else 0)))    # 8: admin
+        role = {'id': str(GUILD), 'name': '@everyone', 'permissions': may, 'position': 0,
                 'color': 0, 'colors': {'primary_color': 0}, 'hoist': False, 'managed': False,
                 'mentionable': False, 'flags': 0}
         await self.dispatch('GUILD_CREATE', {
@@ -216,13 +233,13 @@ class FakeDiscord:
     async def _rest(self, request):
         path = '/' + request.match_info['path'].split('/', 1)[1]
         self.requests.append((request.method, path))
-        body = await self._body(request)
+        body, files = await self._body(request)
         for i, (method, status) in enumerate(self.fail_next):
             if method == request.method:
                 del self.fail_next[i]
                 return reply({'code': 0, 'message': 'injected'}, status=status)
         try:
-            status, data = await self._route(request.method, path.strip('/').split('/'), body)
+            status, data = await self._route(request.method, path.strip('/').split('/'), body, files)
         except Rejected as e:
             self.rejections.append((request.method, path, str(e)))
             status, data = 400, {'code': 50035, 'message': f'Invalid Form Body: {e}'}
@@ -233,10 +250,11 @@ class FakeDiscord:
     async def _body(request):
         if request.content_type.startswith('multipart'):
             form = await request.post()
-            return json.loads(form['payload_json'])
-        return await request.json() if request.can_read_body else None
+            return json.loads(form['payload_json']), {
+                f.filename: f.file.read() for name, f in form.items() if name.startswith('files[')}
+        return await request.json() if request.can_read_body else None, {}
 
-    async def _route(self, method, parts, body):
+    async def _route(self, method, parts, body, files):
         key = (method, parts[0])
         if parts[:2] == ['users', '@me']:
             return 200, self.people[BOT]
@@ -255,16 +273,18 @@ class FakeDiscord:
                               description=c.get('description', ''), default_member_permissions=None)
                          for c in body]
         if parts[0] == 'channels' and parts[2] == 'messages':
-            return await self._channel_messages(method, parts, body)
+            return await self._channel_messages(method, parts, body, files)
         if parts[0] == 'interactions':
             return await self._callback(parts[2], body)
         if parts[0] == 'webhooks':
-            return await self._webhook(method, parts, body)
+            return await self._webhook(method, parts, body, files)
         raise Rejected(f"unhandled route {method} {'/'.join(parts)}")
 
-    async def _channel_messages(self, method, parts, body):
+    async def _channel_messages(self, method, parts, body, files):
+        if parts[-1] == 'threads':
+            return 201, self._open_thread(int(parts[1]), int(parts[3]), body)
         if method == 'POST':
-            return 200, self._create(body)
+            return 200, self._create(body, files=files, channel=int(parts[1]))
         message = self.messages.get(int(parts[3]))
         if message is None:
             return 404, {'code': 10008, 'message': 'Unknown Message'}
@@ -276,7 +296,7 @@ class FakeDiscord:
             return 200, [self.people[uid] for uid in reactors]
         if method == 'PATCH':
             await asyncio.sleep(self.edit_delay)
-            return 200, self._edit(message, body)
+            return 200, self._edit(message, body, files)
         if method == 'DELETE':
             del self.messages[int(parts[3])]
             return 204, None
@@ -285,11 +305,29 @@ class FakeDiscord:
              'count_details': {'normal': len(uids), 'burst': 0}, 'me_burst': False, 'burst_colors': []}
             for (mid, emoji), uids in self.reactors.items() if mid == message['id'] and uids]}
 
-    def _create(self, body, ephemeral=False, metadata=None):
+    def _open_thread(self, channel, message, body):
+        try:
+            assert 1 <= len(body['name']) <= 100, "thread name length"
+            assert body.get('auto_archive_duration', 60) in (60, 1440, 4320, 10080)
+            assert message in self.messages and message not in self.threads, "one thread a message"
+        except AssertionError as e:
+            raise Rejected(f"AssertionError: {e}")
+        self.threads[message] = {
+            'id': str(message), 'type': 11, 'guild_id': str(GUILD), 'parent_id': str(channel),
+            'owner_id': str(BOT), 'name': body['name'], 'message_count': 0, 'member_count': 1,
+            'last_message_id': None, 'rate_limit_per_user': 0, 'flags': 0,
+            'thread_metadata': {'archived': False, 'locked': False,
+                                'auto_archive_duration': body.get('auto_archive_duration', 1440),
+                                'archive_timestamp': '2026-12-21T00:00:00+00:00'}}
+        return self.threads[message]
+
+    def _create(self, body, ephemeral=False, metadata=None, files=None, channel=CHANNEL):
         check_message(body)
+        check_uploads(body, files or {})
         mid = next(self._ids)
+        self.uploads[mid] = files or {}
         message = {
-            'id': str(mid), 'channel_id': str(CHANNEL), 'author': self.people[BOT],
+            'id': str(mid), 'channel_id': str(channel), 'author': self.people[BOT],
             'content': body.get('content') or '', 'embeds': body.get('embeds') or [],
             'components': body.get('components') or [], 'attachments': [], 'type': 0, 'pinned': False,
             'flags': body.get('flags', 0) | (EPHEMERAL if ephemeral else 0), 'mentions': [],
@@ -303,7 +341,10 @@ class FakeDiscord:
         self.pings.append(self._pinged(body))
         return message
 
-    def _edit(self, message, body):
+    def _edit(self, message, body, files=None):
+        kept = self.uploads.get(int(message['id']), {}) if 'attachments' not in body else {}
+        check_uploads(body, files or {}, kept)
+        self.uploads[int(message['id'])] = {**kept, **(files or {})}
         was_v2 = bool(message['flags'] & V2_FLAG)
         if was_v2 or body.get('flags', 0) & V2_FLAG:
             # Fields left out keep their value, so an old text post only
@@ -356,7 +397,7 @@ class FakeDiscord:
             response['resource'] = {'type': kind, 'message': message}
         return 200, response
 
-    async def _webhook(self, method, parts, body):
+    async def _webhook(self, method, parts, body, files):
         state = self.interactions[parts[2]]
         if method == 'POST':
             if not state['responses']:
@@ -365,13 +406,15 @@ class FakeDiscord:
             first = (state['responses'][0][0] == 5 and state['original'] is None
                      and not state['deleted'])
             ephemeral = state.get('deferred_ephemeral') if first else bool(body.get('flags', 0) & EPHEMERAL)
-            message = self._create(body, ephemeral, state['metadata'])
+            message = self._create(body, ephemeral, state['metadata'], files)
             state['followups'].append(message)
             if first:
                 state['original'] = message
             return 200, message
         if method == 'PATCH':
-            return 200, self._edit(state['original'], body)
+            message = (state['original'] if parts[4] == '@original' else
+                       self.messages[int(parts[4])])
+            return 200, self._edit(message, body, files)
         if method == 'DELETE':          # also takes back a "thinking" nobody has filled in
             state['deleted'] = True
             if state['original']:
@@ -506,7 +549,12 @@ class FakeDiscord:
 
     def visible(self):
         """Channel posts everyone sees, oldest first."""
-        return [m for _, m in sorted(self.messages.items()) if not m['flags'] & EPHEMERAL]
+        return [m for _, m in sorted(self.messages.items())
+                if not m['flags'] & EPHEMERAL and int(m['channel_id']) not in self.threads]
+
+    def in_thread(self, message):
+        """What was posted in the thread on ``message``, oldest first."""
+        return [m for _, m in sorted(self.messages.items()) if m['channel_id'] == message['id']]
 
     def count(self, since=0):
         tally = defaultdict(int)

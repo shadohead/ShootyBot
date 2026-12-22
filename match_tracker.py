@@ -2,19 +2,45 @@ import asyncio
 import logging
 import time
 import discord
+from collections import Counter
 from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional, Any
+from io import BytesIO
+from typing import Dict, Iterable, List, NamedTuple, Optional, Any
 from valorant_client import valorant_client, ValorantClient, get_player_rank, rank_emoji
 import random
-from utils import log_error, format_time_ago, parse_henrik_timestamp
+from utils import SEND_ERRORS, log_error, format_time_ago, parse_henrik_timestamp
 from context_manager import context_manager
 from database import database_manager
 from match_stats_display import (
     player_display_stats,
     recap_view,
 )
+from match_awards import GUNS
+from match_view import MatchCard, headline, match_card
 from config import RECAP_ROUNDS
-from replay_view import build_recap_rounds
+import coach_recap
+import replay_posts
+
+
+class Recap(NamedTuple):
+    """A match recap, ready to be sent to any number of channels."""
+    embed: discord.Embed
+    match_id: Optional[str]
+    rank_ups: Dict[Any, Optional[str]]  # member id to new tier
+    pending: List[Dict]                 # squad members whose new rank isn't known yet
+    notes: coach_recap.Notes            # what the coach says about each player
+    card: Optional[MatchCard] = None
+    headline: Optional[str] = None      # goes with the card, for notifications
+
+    def message(self) -> Dict[str, Any]:
+        """The arguments of one send. Views and files can't be sent twice."""
+        parts = {'embed': self.embed, 'view': recap_view(self.match_id)}
+        if self.card:
+            parts.update(content=self.headline, file=discord.File(
+                BytesIO(self.card.picture), filename="match.jpg",
+                description=self.card.description))
+        return parts
+
 
 class UnlinkedPlayer:
     """Stand-in for a squad teammate who hasn't linked a Discord account.
@@ -67,6 +93,22 @@ class MatchTracker:
     FIRST_RANKED_TIER = 3
     # Name prefix of the recap's squad field (located again to edit it in place)
     SQUAD_FIELD_PREFIX = "👥 Squad"
+    RANK_FIELD = "⬆️ Rank up!"
+    # Under a match card only the best highlights are worth the words, and none
+    # that the card tells already: in its columns, in its line about the match
+    # or in the award of the same player.
+    CARD_HIGHLIGHTS = 3
+    NOTES_SECONDS = 5  # the most a recap waits for what the coach says about it
+    CARD_HIGHLIGHT_SCORE = 50
+    ON_CARD = frozenset({
+        'top_fragger', 'feeder', 'survivor', 'assists', 'kda', 'kd', 'acs', 'headshots',
+        'kast_high', 'kast_low', 'comeback', 'overtime', 'stomp'})
+    AWARD_HIGHLIGHTS = {
+        'ace': 'multikill', 'army': 'multikill', 'hat_trick': 'multikill', 'knife': 'knife',
+        'ninja': 'ninja', 'clutch': 'clutch', 'first_kills': 'first_bloods',
+        'openings': 'first_bloods', 'damage': 'damage', 'taken': 'damage_tank',
+        'spent': 'spender', 'casts': 'util_max', 'plants': 'plants', 'defuses': 'defuses',
+        'far': 'long_range', 'early': 'fastest_kill'}
 
     # Weapon-personality recap highlights, as
     # (category, weapon names, min kills, interest score, message template).
@@ -487,29 +529,49 @@ class MatchTracker:
             return
 
         try:
-            match_id = match.get('metadata', {}).get('matchid')
+            recap = await self._build_recap(match, discord_members, game_number)
+            match_id = recap.match_id
             squad = discord_members + self._unlinked_teammates(match, discord_members)
-            rank_ups, pending = await self._check_rank_ups(squad, match_id)
             logging.info(
                 f"Posting recap for match {match_id}: rank-ups="
-                f"{[dm['member'].display_name for dm in squad if dm['member'].id in rank_ups]}, "
-                f"awaiting mmr-history={[dm['member'].display_name for dm in pending]}")
+                f"{[dm['member'].display_name for dm in squad if dm['member'].id in recap.rank_ups]}, "
+                f"awaiting mmr-history={[dm['member'].display_name for dm in recap.pending]}")
 
-            embed = await self._create_match_embed(
-                match, discord_members, game_number, rank_ups=rank_ups)
             messages = []
-            for ch in target_channels:
-                # A fresh view per send avoids reusing one View across messages.
-                messages.append(await ch.send(embed=embed, view=recap_view(match_id)))
+            for channel in target_channels:
+                message = await self._post_recap(channel, recap, match, discord_members, game_number)
+                if message:
+                    messages.append(message)
 
-            if pending and messages and match_id:
+            if recap.pending and messages and match_id:
                 self._in_background(self._follow_up_rank_ups(
-                    messages, match, discord_members, match_id, rank_ups, pending))
+                    messages, match, discord_members, match_id, recap.rank_ups, recap.pending))
             if messages and match_id and RECAP_ROUNDS:
                 self._in_background(self._post_rounds(messages, guild, match_id))
 
         except Exception as e:
             log_error("sending match results", e)
+
+    async def _post_recap(self, channel, recap: Recap, match: Dict[str, Any],
+                          discord_members: List[Dict], game_number: int
+                          ) -> Optional[discord.Message]:
+        """Post the recap in one channel, all in words where the card can't be sent,
+        for example without the right to attach files. A channel that takes neither
+        doesn't cost the others theirs."""
+        try:
+            try:
+                return await channel.send(**recap.message())
+            except SEND_ERRORS as e:
+                if not recap.card:
+                    raise
+                log_error(f"sending a match card to {channel}, so it goes out in words", e)
+                embed = await self._in_words(match, discord_members, game_number,
+                                             recap.rank_ups, recap.notes)
+                return await channel.send(
+                    **recap._replace(embed=embed, card=None, headline=None).message())
+        except Exception as e:
+            log_error(f"sending match results to {channel}", e)
+            return None
 
     def _in_background(self, work) -> None:
         task = asyncio.create_task(work)
@@ -518,22 +580,140 @@ class MatchTracker:
 
     async def _post_rounds(self, recaps: List[discord.Message], guild: discord.Guild,
                            match_id: str) -> None:
-        """Reply to each recap with the rounds worth watching. Making the videos
-        takes a while, so the recap never waits for them."""
-        for recap in recaps:
+        """Follow each recap with the rounds worth watching and a thread with all
+        of them. Making the videos takes a while, so the recap never waits."""
+        try:
+            await replay_posts.follow(recaps, match_id, guild, self.bot)
+        except Exception as e:
+            log_error("posting a recap's rounds", e)
+
+    async def _build_recap(self, match: dict, discord_members: List[Dict],
+                           game_number: int = 1) -> Recap:
+        """The recap of a match: its card with a few words under it, or all of
+        it in words when the card can't be made."""
+        match_id = match.get('metadata', {}).get('matchid')
+        squad = discord_members + self._unlinked_teammates(match, discord_members)
+        names = {self._puuid_of(dm): dm['member'].display_name for dm in discord_members}
+
+        async def drawn() -> tuple:
+            notes = await self._notes(match_id, names)
+            return notes, await match_card(match, names, notes)
+        # Both can wait for the network, so neither waits for the other.
+        (notes, card), (rank_ups, pending) = await asyncio.gather(
+            drawn(), self._check_rank_ups(squad, match_id))
+        if card:
             try:
-                rounds = await build_recap_rounds(match_id, guild, self.bot)
-                if rounds is None:
-                    logging.info(f"No round of match {match_id} can be shown")
-                    return
-                view, files = rounds
-                await recap.reply(view=view, files=files, silent=True, mention_author=False)
+                embed = self._card_embed(match, squad, card, game_number, rank_ups, notes)
+                return Recap(embed, match_id, rank_ups, pending, notes, card,
+                             headline(card.played, card.facts.replay['map'] or "an unknown map"))
             except Exception as e:
-                log_error("posting a recap's rounds", e)
-    
+                log_error("writing the words under a match card", e)
+        embed = await self._in_words(match, discord_members, game_number, rank_ups, notes)
+        return Recap(embed, match_id, rank_ups, pending, notes)
+
+    async def _in_words(self, match: dict, discord_members: List[Dict], game_number: int,
+                        rank_ups: Dict[Any, Optional[str]], notes: coach_recap.Notes
+                        ) -> discord.Embed:
+        """The whole recap for when there is no card."""
+        embed = await self._create_match_embed(match, discord_members, game_number,
+                                               rank_ups=rank_ups)
+        self._add_notes(embed, discord_members + self._unlinked_teammates(match, discord_members),
+                        notes, drawn=False)
+        return embed
+
+    async def _notes(self, match_id: Optional[str], puuids: Iterable[str]) -> coach_recap.Notes:
+        """What the coach says about each player, by PUUID. The recap goes out
+        without it when that takes long or goes wrong."""
+        try:
+            return await asyncio.wait_for(coach_recap.notes(
+                match_id, [p for p in puuids if p], self.bot), self.NOTES_SECONDS)
+        except Exception as e:
+            log_error("looking for the coach's lines on a recap", e)
+            return {}
+
+    def _add_notes(self, embed: discord.Embed, squad: List[Dict], notes: coach_recap.Notes,
+                   drawn: bool) -> None:
+        """Celebrate goals that were reached, and say the rest of the coach's
+        lines too when they are not ``drawn`` on a card."""
+        said, cheers = [], []
+        for dm in squad:
+            for note in notes.get(self._puuid_of(dm), ()):
+                said.append(f"**{self._called(dm)}** {note.words()}")
+                if note.cheer:
+                    cheers.append(f"**{self._called(dm)}**: {note.cheer}")
+        if cheers:
+            embed.add_field(name="🎯 Goal reached!", value="\n".join(cheers), inline=False)
+        if said and not drawn:
+            embed.add_field(name="📈 Against their usual", value="\n".join(said)[:1024],
+                            inline=False)
+
+    @staticmethod
+    def _puuid_of(dm: Dict) -> Optional[str]:
+        return (dm.get('account') or {}).get('puuid') or (dm.get('player_data') or {}).get('puuid')
+
+    @staticmethod
+    def _called(dm: Dict) -> str:
+        """A squad member's name under a match card, which shows no tags either."""
+        member = dm['member']
+        name = dm['player_data'].get('name') if isinstance(member, UnlinkedPlayer) else None
+        return discord.utils.escape_markdown(name or member.display_name)
+
+    def _card_embed(self, match: dict, squad: List[Dict], card: MatchCard, game_number: int,
+                    rank_ups: Dict[Any, Optional[str]], notes: coach_recap.Notes) -> discord.Embed:
+        """What goes under the match card: only what it doesn't say."""
+        metadata = match.get('metadata', {})
+        played = card.played
+        facts = [metadata.get('mode')]
+        if metadata.get('game_length'):
+            facts.append(self._duration(metadata['game_length']))
+        started = parse_henrik_timestamp(metadata.get('game_start', ''))
+        if started:
+            facts.append(discord.utils.format_dt(started, 'R'))
+        if metadata.get('matchid'):
+            facts.append(f"[Tracker.gg](https://tracker.gg/valorant/match/{metadata['matchid']})")
+        embed = discord.Embed(
+            description=" • ".join(filter(None, facts)),
+            color={True: 0x3ba55d, False: 0xed4245, None: 0xff4655}[played.won])
+        if rank_ups:
+            name, value = self._rank_up_field(squad, rank_ups)
+            embed.add_field(name=name, value=value, inline=False)
+        self._add_notes(embed, squad, notes, drawn=True)
+        called = [{**dm, 'member': UnlinkedPlayer(self._called(dm), '', dm['member'].id)}
+                  for dm in squad]
+        highlights = self._calculate_fun_match_stats(match, called, card)['highlights']
+        if highlights:
+            embed.add_field(name="🎆 Highlights", inline=False,
+                            value="\n".join(highlights[:self.CARD_HIGHLIGHTS]))
+        if played.won is not None:
+            comment = self._build_win_comment if played.won else self._build_loss_comment
+            name, value = comment(played.us, played.them, game_number)
+            embed.add_field(name=name, value=value, inline=False)
+        if any(isinstance(dm['member'], UnlinkedPlayer) for dm in squad):
+            embed.set_footer(text="Use /shootylink to go by your own name here")
+        return embed
+
+    @classmethod
+    def _rank_up_field(cls, squad: List[Dict], rank_ups: Dict[Any, Optional[str]]) -> tuple:
+        """Who ranked up, and from where to where, as ``(name, value)``."""
+        lines = []
+        for dm in squad:
+            if dm['member'].id in rank_ups:
+                before, after = get_player_rank(dm['player_data']), rank_ups[dm['member'].id]
+                # Match data carries the rank from before the game.
+                ranks = " → ".join(filter(None, (
+                    before, after and f"{rank_emoji(after)} **{after}**")))
+                lines.append(f"**{cls._called(dm)}**" + (f": {ranks}" if after else ""))
+        return cls.RANK_FIELD, "\n".join(lines)
+
+    @staticmethod
+    def _duration(seconds: Any) -> str:
+        minutes, seconds = divmod(int(seconds), 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours}h {minutes}m" if hours else f"{minutes}m {seconds}s"
+
     async def _create_match_embed(self, match: dict, discord_members: List[Dict], game_number: int = 1,
                                   rank_ups: Optional[Dict[Any, Optional[str]]] = None) -> discord.Embed:
-        """Create a fun match results embed.
+        """The whole recap in words, for when there is no match card.
 
         ``rank_ups`` ({member id: new tier name}) comes from
         ``_check_rank_ups``; when omitted it is computed here, without the
@@ -547,20 +727,7 @@ class MatchTracker:
         match_id = metadata.get('matchid', '')
         
         # Calculate match duration
-        if game_length:
-            # game_length is already in seconds
-            duration_seconds = int(game_length)
-            duration_minutes = duration_seconds // 60
-            duration_seconds_remainder = duration_seconds % 60
-            
-            if duration_minutes >= 60:
-                hours = duration_minutes // 60
-                minutes = duration_minutes % 60
-                duration_str = f"{hours}h {minutes}m"
-            else:
-                duration_str = f"{duration_minutes}m {duration_seconds_remainder}s"
-        else:
-            duration_str = "Unknown"
+        duration_str = self._duration(game_length) if game_length else "Unknown"
         
         # Parse match start time
         match_timestamp = parse_henrik_timestamp(game_start)
@@ -579,7 +746,7 @@ class MatchTracker:
             tracker_link = f"[📊 View on Tracker.gg](https://tracker.gg/valorant/match/{match_id})"
 
         # Unlinked teammates (same team, no /shootylink) join the linked
-        # members everywhere below — squad list, roll-up and highlights — so
+        # members everywhere below - squad list, roll-up and highlights - so
         # the recap covers everyone who actually played with the stack.
         unlinked_members = self._unlinked_teammates(match, discord_members)
 
@@ -638,15 +805,12 @@ class MatchTracker:
             for color, team_data in teams.items():
                 rounds_won = team_data.get('rounds_won', 0)
                 marker = "🏆" if team_data.get('has_won', False) else "▫️"
-                team_info.append(f"{marker} {color.title()} — {rounds_won}")
+                team_info.append(f"{marker} {color.title()}: {rounds_won}")
             embed.add_field(
                 name="🏆 Match Result",
                 value="\n".join(team_info),
                 inline=False
             )
-
-        # The round-by-round flow now lives in the Advanced Stats popup so the
-        # overview stays focused on the result and the squad.
 
         # Members who crossed up a full tier this game (shown inline)
         if rank_ups is None:
@@ -716,8 +880,6 @@ class MatchTracker:
             # line stays clean for untracked/sparse data.
             agent = s.get('agent', '')
             agent_str = f" ({agent})" if agent and agent.lower() != 'unknown' else ""
-            # ACS/ADR live in the Advanced Stats popup - the per-player recap
-            # line stays lean with just K/D/A and rank to cut the noise.
             member_list.append(f"• **{display_name}**{agent_str}: {kda}{rank_str}")
 
         # One-line squad roll-up above the per-player lines.
@@ -781,7 +943,7 @@ class MatchTracker:
             ]))
         elif game_number >= 3:
             lines.append(random.choice([
-                f"{game_number} games deep — we are NOT ending on that one 😤",
+                f"{game_number} games deep and we are NOT ending on that one 😤",
                 f"That's {game_number} in a row, one more to end on a W? 🙏",
                 f"{game_number} games in and we can't end on that one 😅",
             ]))
@@ -814,14 +976,14 @@ class MatchTracker:
             ]))
         else:
             lines.append(random.choice([
-                "GG — that's a dub 🏆",
+                "GG, that's a dub 🏆",
                 "Clean win 💪",
                 "Business as usual 😎",
             ]))
 
         if game_number >= 3:
             lines.append(random.choice([
-                f"{game_number} games in — end it on that one? 😏",
+                f"{game_number} games in, end it on that one? 😏",
                 "End on a high note? 🎉",
                 "Perfect note to log off on 😌",
             ]))
@@ -918,8 +1080,8 @@ class MatchTracker:
                                   rank_ups: Dict[Any, Optional[str]],
                                   pending: List[Dict]) -> None:
         """Re-check squad members whose mmr-history row for ``match_id`` wasn't
-        published when the recap posted, and edit the recap's squad field in
-        place when one of them turns out to have ranked up."""
+        published when the recap posted, and add to the recap whoever turns out
+        to have ranked up."""
         rank_ups = dict(rank_ups)
         squad = discord_members + self._unlinked_teammates(match, discord_members)
         try:
@@ -928,9 +1090,8 @@ class MatchTracker:
                 found, pending = await self._check_rank_ups(pending, match_id)
                 if found:
                     rank_ups.update(found)
-                    name, value = self._build_squad_field(match, squad, rank_ups)
                     for message in messages:
-                        await self._replace_squad_field(message, name, value)
+                        await self._show_rank_ups(message, match, squad, rank_ups)
                     logging.info(
                         f"Late rank-up for match {match_id}: "
                         + ", ".join(dm['member'].display_name for dm in squad
@@ -943,16 +1104,27 @@ class MatchTracker:
         except Exception as e:
             log_error(f"following up rank-ups for match {match_id}", e)
 
-    async def _replace_squad_field(self, message: discord.Message, name: str, value: str) -> None:
-        """Swap the squad field of a posted recap, leaving the rest untouched."""
+    async def _show_rank_ups(self, message: discord.Message, match: dict, squad: List[Dict],
+                             rank_ups: Dict[Any, Optional[str]]) -> None:
+        """Put rank-ups into a posted recap: in its squad list if it has one,
+        else in a field of their own above the rest."""
         if not message.embeds:
             return
         embed = message.embeds[0]
-        for i, field in enumerate(embed.fields):
-            if field.name.startswith(self.SQUAD_FIELD_PREFIX):
+        names = [field.name or '' for field in embed.fields]
+        for i, name in enumerate(names):
+            if name.startswith(self.SQUAD_FIELD_PREFIX):
+                name, value = self._build_squad_field(match, squad, rank_ups)
                 embed.set_field_at(i, name=name, value=value, inline=False)
-                await message.edit(embed=embed)
-                return
+                break
+        else:
+            name, value = self._rank_up_field(squad, rank_ups)
+            if self.RANK_FIELD in names:
+                embed.set_field_at(names.index(self.RANK_FIELD), name=name, value=value,
+                                   inline=False)
+            else:
+                embed.insert_field_at(0, name=name, value=value, inline=False)
+        await message.edit(embed=embed)
 
     async def build_session_recap(self, guild: discord.Guild, participants: List[discord.Member], session) -> discord.Embed:
         """Build an end-of-session recap embed.
@@ -1100,7 +1272,7 @@ class MatchTracker:
                 ),
                 inline=False
             )
-            embed.set_footer(text="GG — see you next session!")
+            embed.set_footer(text="GG, see you next session!")
             return embed
 
         # Per-player session scoreboard, sorted by KDA, MVP crowned
@@ -1114,7 +1286,7 @@ class MatchTracker:
             kda = (t['kills'] + t['assists']) / max(t['deaths'], 1)
             crown = "👑 " if i == 0 and len(ranked) > 1 else ""
             scoreboard.append(
-                f"{crown}**{t['name']}** — {t['kills']}/{t['deaths']}/{t['assists']} "
+                f"{crown}**{t['name']}**: {t['kills']}/{t['deaths']}/{t['assists']} "
                 f"({kda:.2f} KDA, {t['games']}G)"
             )
         embed.add_field(
@@ -1156,22 +1328,24 @@ class MatchTracker:
 
         # Closing flavor
         if wins > losses:
-            flavor = "🔥 Winning night — GG WP!"
+            flavor = "🔥 Winning night, GG WP!"
         elif losses > wins:
             flavor = "😅 Rough night. Run it back next time! 💪"
         else:
-            flavor = "⚖️ Even night — the grind continues."
+            flavor = "⚖️ Even night, the grind continues."
         embed.set_footer(text=flavor)
         return embed
 
-    def _calculate_fun_match_stats(self, match_data: dict, discord_members: List[Dict]) -> Dict:
+    def _calculate_fun_match_stats(self, match_data: dict, discord_members: List[Dict],
+                                   card: Optional[MatchCard] = None) -> Dict:
         """Compute every candidate highlight for the match, score each by how
         interesting it is, then pick a varied set of the best ones.
 
         Every stat we can derive (scoreboard, round analysis, clutches, spike
         plays, economy, behavior, match flow) becomes a scored candidate;
         _select_highlights decides post-game which ones are actually worth
-        showing instead of always leading with kills/damage.
+        showing instead of always leading with kills/damage. With a match
+        ``card``, what that shows already is left out.
         """
         stats = {
             'highlights': [],
@@ -1189,11 +1363,29 @@ class MatchTracker:
             self._add_scoreboard_candidates(candidates, player_stats, mk_counts)
             self._add_team_fact_candidates(candidates, player_stats, match_data)
 
-        self._add_advanced_candidates(candidates, match_data, discord_members)
+        self._add_advanced_candidates(candidates, match_data, discord_members, card)
         self._add_match_flow_candidates(candidates, match_data, discord_members)
+        if card:
+            candidates = self._not_on_card(candidates, discord_members, card)
 
         stats['highlights'] = self._select_highlights(candidates)
         return stats
+
+    @classmethod
+    def _not_on_card(cls, candidates: List[Dict[str, Any]], squad: List[Dict],
+                     card: MatchCard) -> List[Dict[str, Any]]:
+        """The candidates worth words under a match card (see ``ON_CARD``)."""
+        told = set()
+        awarded = {card.puuids[i]: award.key for i, award in card.given.items()}
+        for dm in squad:
+            key = awarded.get(cls._puuid_of(dm))
+            told.add((dm['member'].id, cls.AWARD_HIGHLIGHTS.get(key)))
+            guns = {gun.lower() for gun, title in GUNS.items() if key == f"gun:{title}"}
+            told.update((dm['member'].id, category)
+                        for category, weapons, *_ in cls.WEAPON_HIGHLIGHTS if guns & set(weapons))
+        return [c for c in candidates
+                if c['score'] >= cls.CARD_HIGHLIGHT_SCORE and c['category'] not in cls.ON_CARD
+                and (c['member_id'], c['category'].split(':')[0]) not in told]
 
     @staticmethod
     def _add_candidate(candidates: List[Dict[str, Any]], score: float, category: str,
@@ -1370,16 +1562,14 @@ class MatchTracker:
             for p in player_stats:
                 counts = mk_counts.get(p['puuid'], {})
                 if counts.get('5k', 0) > 0:
-                    ace_count = counts['5k']
-                    plural = 's' if ace_count > 1 else ''
+                    aces = counts['5k']
                     add(candidates, 95, f"multikill:{p['member'].id}",
-                        f"🔥 **ACE ALERT**: {p['member'].display_name} scored {ace_count} ACE{plural}!",
+                        f"🔥 **ACE ALERT**: {p['member'].display_name} scored {'an ACE' if aces == 1 else f'{aces} ACEs'}!",
                         p['member'].id)
                 elif counts.get('4k', 0) > 0:
-                    fourk = counts['4k']
-                    plural = 's' if fourk > 1 else ''
+                    fours = counts['4k']
                     add(candidates, 80, f"multikill:{p['member'].id}",
-                        f"⚡ **MULTIKILL MASTER**: {p['member'].display_name} landed {fourk} 4K{plural}!",
+                        f"⚡ **MULTIKILL MASTER**: {p['member'].display_name} landed {'a 4K' if fours == 1 else f'{fours} 4Ks'}!",
                         p['member'].id)
                 elif counts.get('3k', 0) >= 2:
                     threek = counts['3k']
@@ -1627,7 +1817,8 @@ class MatchTracker:
             self._add_candidate(candidates, 22 - idx * 2, f'fun_fact_{idx}', fact)
 
     def _add_advanced_candidates(self, candidates: List[Dict[str, Any]], match_data: dict,
-                                 discord_members: List[Dict]) -> None:
+                                 discord_members: List[Dict],
+                                 card: Optional[MatchCard] = None) -> None:
         """Candidates from the full per-player round analysis (clutches, entry
         duels, KAST, pistols, weapons, spike plays, economy, behavior)."""
         add = self._add_candidate
@@ -1644,6 +1835,10 @@ class MatchTracker:
                 log_error("computing advanced match stats", e)
                 row = None
             if row and (row.get('extra') or {}).get('analysis_valid'):
+                if card:        # its clutches and the match page's have to be the same
+                    row = {**row, 'clutches_won': Counter(
+                        f"1v{s.size}" for s in card.facts.stands
+                        if s.won and card.puuids[s.player] == puuid)}
                 rows.append((member, row))
 
         if not rows:
@@ -2000,8 +2195,8 @@ class MatchTracker:
         return (datetime.now(timezone.utc) - last_activity) <= timedelta(
             hours=self.RESTART_ACTIVITY_WINDOW_HOURS)
 
-    async def manual_check_recent_match(self, guild: discord.Guild, member: discord.Member = None, force_fresh: bool = False) -> Optional[discord.Embed]:
-        """Manually check for a recent match and return embed if found"""
+    async def manual_check_recent_match(self, guild: discord.Guild, member: discord.Member = None, force_fresh: bool = False) -> Optional[Recap]:
+        """The recap of a recent match with someone from this server, if there is one."""
         if member:
             members_to_check = [member]
         else:
@@ -2051,14 +2246,12 @@ class MatchTracker:
                         discord_members_in_match = await self._find_discord_members_in_match(guild, match)
 
                         if len(discord_members_in_match) >= 1:
-                            embed = await self._create_match_embed(match, discord_members_in_match)
+                            recap = await self._build_recap(match, discord_members_in_match)
                             # Add manual check indicator
-                            if embed:
-                                if was_stored:
-                                    embed.set_footer(text="🔍 Manual match lookup (cached) • ShootyBot")
-                                else:
-                                    embed.set_footer(text="🔍 Manual match lookup (fresh) • ShootyBot")
-                            return embed
+                            recap.embed.set_footer(
+                                text=f"🔍 Manual match lookup ({'cached' if was_stored else 'fresh'})"
+                                     " • ShootyBot")
+                            return recap
 
             except Exception as e:
                 log_error(f"in manual check for {member.display_name}", e)

@@ -1,0 +1,384 @@
+"""The recap with its card, what it falls back to, and the page's buttons."""
+
+import asyncio
+import re
+import threading
+import time
+from io import BytesIO
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+from PIL import Image
+
+import match_view
+from coach_recap import Note
+from match_tracker import MatchTracker
+from match_view import AdvancedStatsButton, MatchViewButton, build_page, headline
+from match_facts import Stand, flow
+from round_replay import build
+from tests.layouts import controls, shown
+from tests.matches import FakeArt, game, surrendered
+from tests.replays import PLAYERS
+from trend_view import DYNAMIC_ITEMS as TREND_ITEMS
+from valorant_client import valorant_client
+
+
+@pytest.fixture(autouse=True)
+def art(monkeypatch):
+    monkeypatch.setattr(match_view, 'assets', FakeArt())
+    monkeypatch.setattr(match_view.chart_runtime, '_pngs', match_view.chart_runtime.OrderedDict())
+    monkeypatch.setattr(match_view.chart_runtime, '_png_bytes', 0)
+
+
+@pytest.fixture
+def tracker(monkeypatch):
+    monkeypatch.setattr('match_tracker.coach_recap.notes', AsyncMock(return_value={}))
+    it = MatchTracker(MagicMock(spec=discord.Client))
+    it._check_rank_ups = AsyncMock(return_value=({}, []))
+    return it
+
+
+def squad(match, *linked):
+    everyone = {p['puuid']: p for p in match['players']['all_players']}
+    return [{'member': MagicMock(id=k + 1, display_name=name), 'account': {'puuid': puuid},
+             'player_data': everyone[puuid]} for k, (puuid, name) in enumerate(linked)]
+
+
+def fields(embed):
+    return {f.name: f.value for f in embed.fields}
+
+
+# ---------------------------------------------------------------------------
+# The recap
+# ---------------------------------------------------------------------------
+
+async def test_the_recap_is_a_headline_a_picture_and_what_it_does_not_say(tracker):
+    match = game('rrbrrbrrrrbrrrrr')
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming'), ('red1', 'Alex_')))
+    parts = recap.message()
+    assert parts['content'] == "🏆 **Victory 13-3** on Testmap"
+    assert Image.open(parts['file'].fp).format == 'JPEG'
+    assert 'Ming (Jett)' in parts['file'].description and 'riot-red4' in parts['file'].description
+    embed = parts['embed']
+    text = embed.description + str(fields(embed))
+    assert 'tracker.gg/valorant/match/m1' in text and '26m 40s' in text
+    # The card has these
+    assert not re.search(r'13.3|VICTORY|Testmap|Squad|Top Fragger|KDA|CLEAN SWEEP', text)
+    assert [b.label for b in map(lambda i: getattr(i, 'item', i), parts['view'].children)] == [
+        'Match stats', 'My review', 'Replay']
+
+
+async def test_every_send_gets_its_own_view_and_file(tracker):
+    match = game('rrb')
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    one, two = recap.message(), recap.message()
+    assert one['view'] is not two['view'] and one['file'].fp is not two['file'].fp
+    assert one['file'].fp.read() == two['file'].fp.read() != b''
+
+
+async def test_a_loss_is_told_from_the_other_side(tracker):
+    match = game('bbbbbrrrrbbbbbbbb')
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert recap.headline == "💀 **Defeat 4-13** on Testmap"
+    assert (await tracker._build_recap(match, squad(match, ('blue0', 'Ming')))
+            ).headline == "🏆 **Victory 13-4** on Testmap"
+    draw = game('rb' * 12)
+    recap = await tracker._build_recap(draw, squad(draw, ('blue0', 'Ming')))
+    assert recap.headline == "🤝 **Draw 12-12** on Testmap"
+    assert not {'🏆 GG', '😅 Tough Loss'} & set(fields(recap.embed))
+
+
+async def test_a_surrendered_match_is_told_as_it_was_played(tracker):
+    match = surrendered(game('bbbbbrb'), 7, 'blue')
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert recap.headline == "💀 **Defeat 1-6** on Testmap"
+    assert recap.card.facts.rounds == 7
+
+
+async def test_highlights_leave_out_what_the_card_says(tracker):
+    match = game('bbbbb' + 'r' * 13)
+    members = squad(match, *((p, p.title()) for p in PLAYERS[:5]))
+    recap = await tracker._build_recap(match, members)
+    lines = fields(recap.embed).get('🎆 Highlights', '').splitlines()
+    assert len(lines) <= tracker.CARD_HIGHLIGHTS
+    alone = tracker._calculate_fun_match_stats(match, members)['highlights']
+    assert any('COMEBACK KINGS' in line for line in alone)
+    assert not any('COMEBACK KINGS' in line for line in lines)
+    awarded = {recap.card.puuids[i]: a.key for i, a in recap.card.given.items()}
+    for dm in members:
+        if awarded[dm['account']['puuid']] == 'first_kills':
+            assert not any('OPENING DUELIST' in x and dm['member'].display_name in x for x in lines)
+
+
+async def test_a_clutch_highlight_agrees_with_the_match_page(tracker):
+    match = game('rrb')
+    members = squad(match, ('red0', 'Ming'))
+    recap = await tracker._build_recap(match, members)
+    recap.card.facts.stands[:] = [Stand(2, 0, 3, True), Stand(3, 0, 2, False)]
+    found = []
+    tracker._add_advanced_candidates(found, match, members, recap.card)
+    clutches = [c['text'] for c in found if 'CLUTCH' in c['text']]
+    assert clutches == ["🧊 **CLUTCH MASTER**: Ming won a 1v3 clutch!"]
+
+
+async def test_names_cannot_break_the_words(tracker):
+    match = game('r' * 13)
+    match['players']['all_players'][1]['name'] = '**_oops_**'
+    tracker._check_rank_ups.return_value = ({1: 'Gold 2', 'red1': 'Gold 3'}, [])
+    recap = await tracker._build_recap(match, squad(match, ('red0', '~~Ming~~')))
+    ranks = fields(recap.embed)[tracker.RANK_FIELD]
+    assert '**\\~\\~Ming\\~\\~**: ' in ranks
+    assert '**\\*\\*\\_oops\\_\\*\\***: ' in ranks        # without the tag, like the card
+
+
+async def test_a_coachs_line_reaches_the_right_player(tracker, monkeypatch):
+    match, drawn = game('rrb'), {}
+
+    def draw(facts, played, squad, names, given, notes, art):
+        drawn.update(notes)
+        return BytesIO(b'picture')
+    lines = (Note('up', "38% headshots, usually 24%"), Note('goal', "ADR: 120 so far", "3 of 20"))
+    notes = AsyncMock(return_value={'red2': lines, 'blue1': lines, 'someone else': lines})
+    monkeypatch.setattr(match_view, 'render_card', draw)
+    monkeypatch.setattr('match_tracker.coach_recap.notes', notes)
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert drawn == {2: lines}
+    notes.assert_awaited_once_with('m1', ['red0'], tracker.bot)
+    # In words too, for who can't see the picture.
+    said = recap.card.description.splitlines()
+    at = next(k for k, line in enumerate(said) if line.startswith('riot-red2 '))
+    assert said[at + 1:at + 3] == ["▲ 38% headshots, usually 24%", "🎯 ADR: 120 so far (3 of 20)"]
+
+
+@pytest.mark.parametrize('card', [True, False])
+async def test_a_goal_that_was_reached_is_celebrated(tracker, monkeypatch, card):
+    match = game('rrb')
+    monkeypatch.setattr('match_tracker.coach_recap.notes', AsyncMock(return_value={'red0': (
+        Note('down', "To work on: 9% headshots, usually 24%"),
+        Note('goal', "ADR: 120 → 140", "Goal reached", 'good', 1.0, "about 400 more damage a game"))}))
+    if not card:
+        monkeypatch.setattr(match_view, 'render_card', MagicMock(side_effect=ValueError('pen')))
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Al_x')))
+    assert bool(recap.card) is card
+    said = fields(recap.embed)
+    assert said['🎯 Goal reached!'] == "**Al\\_x**: about 400 more damage a game"
+    # The rest is on the card, or in words when there is none.
+    assert ('📈 Against their usual' in said) is not card
+    if not card:
+        assert "**Al\\_x** ▼ To work on: 9% headshots" in said['📈 Against their usual']
+
+
+@pytest.mark.parametrize('problem', ['slow', 'broken'])
+async def test_a_recap_goes_out_without_the_coach(tracker, monkeypatch, problem):
+    async def notes(match_id, puuids, client):
+        if problem == 'broken':
+            raise OSError('disk')
+        await asyncio.sleep(5)
+    monkeypatch.setattr('match_tracker.coach_recap.notes', notes)
+    monkeypatch.setattr(tracker, 'NOTES_SECONDS', 0.05)
+    match = game('rrb')
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert recap.card and recap.message()['content'] == "🏆 **Victory 2-1** on Testmap"
+
+
+@pytest.mark.parametrize('what', ['drawing', 'replay', 'no rounds', 'slow', 'words'])
+async def test_without_a_card_the_recap_is_all_in_words(tracker, monkeypatch, what):
+    match = game('rrrrrrrrrrrrr')
+    if what == 'drawing':
+        monkeypatch.setattr(match_view, 'render_card', MagicMock(side_effect=ValueError('pen')))
+    elif what == 'replay':
+        monkeypatch.setattr(match_view, 'build', MagicMock(side_effect=KeyError('t')))
+    elif what == 'no rounds':
+        match['rounds'] = []
+    elif what == 'slow':
+        monkeypatch.setattr(match_view, 'CARD_SECONDS', .05)
+        monkeypatch.setattr(match_view, 'render_card', lambda *_: time.sleep(.3))
+    else:
+        monkeypatch.setattr(tracker, '_card_embed', MagicMock(side_effect=ValueError('ink')))
+    members = squad(match, ('red0', 'Ming'), ('red1', 'Alex'))
+    recap = await tracker._build_recap(match, members)
+    parts = recap.message()
+    assert set(parts) == {'embed', 'view'}
+    assert '🏆 **VICTORY**' in parts['embed'].description
+    assert '**Ming** (Jett)' in fields(parts['embed'])['👥 Squad (5)']
+
+
+async def test_art_that_takes_too_long_is_done_without(tracker, monkeypatch):
+    class Slow(FakeArt):
+        def map_splash(self, name):
+            time.sleep(1)
+            return super().map_splash(name)
+    monkeypatch.setattr(match_view, 'assets', Slow())
+    monkeypatch.setattr(match_view, 'ART_SECONDS', .1)
+    match, start = game('rrb'), time.monotonic()
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert recap.card and time.monotonic() - start < .9
+
+
+async def test_the_card_is_drawn_off_the_event_loop(tracker, monkeypatch):
+    workers = set()
+
+    def spy(name):
+        original = getattr(match_view, name)
+
+        def run(*args):
+            workers.add(threading.get_ident())
+            return original(*args)
+        monkeypatch.setattr(match_view, name, run)
+    for name in ('build', 'render_card'):
+        spy(name)
+    match = game('rrb')
+    await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert workers and threading.get_ident() not in workers
+
+
+# ---------------------------------------------------------------------------
+# Rank-ups, which can come minutes later
+# ---------------------------------------------------------------------------
+
+async def test_rank_ups_known_in_time_are_in_the_recap(tracker):
+    match = game('r' * 13)
+    tracker._check_rank_ups.return_value = ({1: 'Gold 2'}, [])
+    recap = await tracker._build_recap(match, squad(match, ('red0', 'Ming')))
+    assert recap.embed.fields[0].name == tracker.RANK_FIELD
+    assert '**Ming**: Gold 1 → ' in recap.embed.fields[0].value
+    assert '**Gold 2**' in recap.embed.fields[0].value
+
+
+async def test_a_late_rank_up_is_added_and_a_later_one_joins_it(tracker, monkeypatch):
+    monkeypatch.setattr(tracker, 'RANK_UP_RETRY_INTERVAL_SECONDS', 0)
+    match = game('r' * 13)
+    members = squad(match, ('red0', 'Ming'), ('red1', 'Alex'))
+    recap = await tracker._build_recap(match, members)
+    before = [(f.name, f.value) for f in recap.embed.fields]
+    message = MagicMock(embeds=[recap.embed], edit=AsyncMock())
+    tracker._check_rank_ups = AsyncMock(side_effect=[
+        ({1: 'Gold 2'}, members[1:]), ({}, members[1:]), ({2: 'Gold 3'}, [])])
+    await tracker._follow_up_rank_ups([message], match, members, 'm1', {}, members)
+    assert message.edit.await_count == 2
+    edited = message.edit.await_args.kwargs['embed']
+    assert set(message.edit.await_args.kwargs) == {'embed'}     # so the picture stays
+    first, *rest = [(f.name, f.value) for f in edited.fields]
+    assert first[0] == tracker.RANK_FIELD and rest == before
+    assert [line.split(':')[0] for line in first[1].splitlines()] == ['**Ming**', '**Alex**']
+
+
+# ---------------------------------------------------------------------------
+# The page
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def saved(monkeypatch):
+    """One match with a saved replay, and nobody linked."""
+    replays = {'m1': build(game('rrbrrbrrrrbrrrrr'))}
+
+    async def get(match_id):
+        return replays.get(match_id)
+    monkeypatch.setattr(valorant_client, 'get_replay', get)
+    db = MagicMock()
+    db.get_linked_accounts.return_value = [
+        {'puuid': 'red0', 'discord_id': 1, 'username': 'riot-red0'}]
+    monkeypatch.setattr('replay_view.database_manager', db)
+    return replays
+
+
+def client():
+    it = MagicMock()
+    it.get_user.return_value = MagicMock(display_name='Ming')
+    return it
+
+
+async def test_the_page_has_a_picture_and_a_button_for_every_view(saved):
+    for view in match_view.VIEWS:
+        page, files = await build_page('m1', view, None, client())
+        assert shown(page) == "### Testmap: Victory 13-3"
+        assert [f.filename for f in files] == [f"match-{view}.png"]
+        buttons = controls(page)
+        assert list(buttons) == [f"shooty:match:{name}:m1" for name in match_view.VIEWS]
+        assert [key for key, c in buttons.items() if c.get('disabled')] == [f"shooty:match:{view}:m1"]
+        assert not re.search(r'(?<!riot-)(red|blue)\d', str(page.to_components()))    # no PUUIDs
+
+
+async def test_the_scores_can_be_read_without_seeing_the_picture(saved):
+    page, _ = await build_page('m1', 'scores', None, client())
+    gallery = next(i for i in page.walk_children() if isinstance(i, discord.ui.MediaGallery))
+    text = gallery.items[0].description
+    assert text.startswith('Ming: ') and len(text.splitlines()) == 10 and 'ACS' in text
+
+
+async def test_a_match_without_a_replay_says_so(saved):
+    page, files = await build_page('gone', 'scores', None, client())
+    assert "No stats for this match" in shown(page) and not files and not controls(page)
+
+
+async def test_a_view_that_cannot_be_drawn_leaves_the_others_open(saved, monkeypatch):
+    monkeypatch.setattr(match_view, 'render_view', MagicMock(side_effect=ValueError('pen')))
+    page, files = await build_page('m1', 'duels', None, client())
+    assert "couldn't be drawn" in shown(page) and not files
+    assert len(controls(page)) == len(match_view.VIEWS)
+
+
+async def test_views_are_drawn_once_unless_art_was_missing(saved, monkeypatch):
+    draw = MagicMock(side_effect=match_view.render_view)
+    monkeypatch.setattr(match_view, 'render_view', draw)
+    for _ in range(2):
+        await build_page('m1', 'team', None, client())
+    assert draw.call_count == 1
+
+    class Down(FakeArt):
+        def agent_icon(self, name):
+            return None
+    monkeypatch.setattr(match_view, 'assets', Down())
+    for _ in range(2):
+        await build_page('m1', 'team', None, client())
+    assert draw.call_count == 3
+
+
+def interaction():
+    it = MagicMock()
+    it.response.defer, it.followup.send = AsyncMock(), AsyncMock()
+    it.guild, it.client = None, client()
+    return it
+
+
+async def test_the_button_of_every_recap_ever_opens_the_page_privately(saved):
+    custom_id = 'shooty:advstats:m1'         # posted long before the page existed
+    match = AdvancedStatsButton.__discord_ui_compiled_template__.fullmatch(custom_id)
+    button = await AdvancedStatsButton.from_custom_id(MagicMock(), MagicMock(), match)
+    assert button.item.custom_id == custom_id
+    it = interaction()
+    await button.callback(it)
+    it.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    sent = it.followup.send.await_args.kwargs
+    assert sent['ephemeral'] is True and len(sent['files']) == 1
+    assert shown(sent['view']) == "### Testmap: Victory 13-3"
+
+
+async def test_a_page_that_cannot_open_says_so(saved, monkeypatch):
+    monkeypatch.setattr(match_view, 'build_page', AsyncMock(side_effect=OSError('disk')))
+    it = interaction()
+    await AdvancedStatsButton('m1').callback(it)
+    assert "Try again" in it.followup.send.await_args.args[0]
+    assert it.followup.send.await_args.kwargs['ephemeral'] is True
+
+
+async def test_view_buttons_carry_their_whole_state():
+    pattern = MatchViewButton.__discord_ui_compiled_template__
+    for view, expected in (('duels', 'duels'), ('gone', 'scores')):     # a view we once had
+        match = pattern.fullmatch(f'shooty:match:{view}:3f2a-11')
+        button = await MatchViewButton.from_custom_id(MagicMock(), MagicMock(), match)
+        assert (button.match_id, button.shown) == ('3f2a-11', expected)
+    longest = MatchViewButton('a' * 48, 'scores').item.custom_id
+    assert len(longest) <= 100
+
+
+def test_no_other_control_answers_to_these_ids():
+    for item in TREND_ITEMS:
+        for custom_id in ('shooty:match:scores:m1', 'shooty:advstats:m1'):
+            assert not item.__discord_ui_compiled_template__.fullmatch(custom_id)
+
+
+def test_a_map_name_cannot_break_the_headline():
+    played = flow(build(game('r')), 'red')
+    assert headline(played, '*Bind*') == "🏆 **Victory 1-0** on \\*Bind\\*"

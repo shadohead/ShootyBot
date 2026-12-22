@@ -5,8 +5,15 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
 - **Sessions**: `/st` posts a queue that people join with a tap, `/shootytime` opens one with a start time, and `/stend` ends it and posts a recap.
 - **Setup**: `/shootysetup` picks a channel's ping role, voice channel, party size and game.
 - **Stats**: `/shootystats`, `/shootytrends`, `/shootyinsights` and `/shootystack` chart how players and stacks are doing.
+- **Match recaps**: when a match ends, a picture tells it at a glance: the score, every round, and the squad with their numbers and an award each.
+  Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
+  `/shootylastmatch` posts the recap of the last match again.
+- **Coaching**: `/shootycoach` lets a player pick a stat to work on and says, after 20 ranked games, whether it really improved or was just luck.
+  **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
+  The recap itself says who was far above or below their usual, how each goal stands, and who reached one.
 - **Round replays**: `/shootyreplay` shows a match's rounds like a broadcast for the whole stack: a video of the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
-  After each match the best round won and the most telling one lost are posted under the recap by themselves, with a menu for any other round.
+  After each match the best round won and the most telling one lost are posted under the recap by themselves, and every round goes in a thread to scroll through.
+  Videos of past matches are made in quiet times, so they open at once.
   Everyone in the channel sees the same replay, and anyone can step through it.
   Videos need `ffmpeg` on the host.
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
@@ -27,6 +34,8 @@ python3 bot.py
 
 `.env.example` documents every setting.
 The Henrik API key comes from [docs.henrikdev.xyz](https://docs.henrikdev.xyz).
+In the recap channel the bot needs **Attach Files** for pictures and videos, and **Create Public Threads** and **Send Messages in Threads** for the thread with every round.
+Without them the recap still comes, in words or without the thread.
 
 ## Stats site
 

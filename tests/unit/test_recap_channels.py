@@ -1,13 +1,17 @@
 """Match recaps belong in the Valorant channel, never in an unrelated one."""
 
+import asyncio
 import time
 
+import aiohttp
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
+from coach_recap import Note
 from match_tracker import MatchTracker
+from tests.matches import FakeArt, game
 
 
 def make_channel(channel_id, name):
@@ -133,3 +137,42 @@ async def test_send_match_results_posts_nothing_without_a_channel():
     with patch.object(tracker, '_recap_channels', return_value=[]):
         await tracker._send_match_results(guild, {}, [{'member': A}])
     fitness.send.assert_not_called()
+
+
+# --- a channel that doesn't take the recap -----------------------------------
+
+def refusal(status=403):
+    return discord.Forbidden(MagicMock(status=status), 'Missing Permissions')
+
+
+@pytest.mark.parametrize('error', [
+    refusal(), aiohttp.ServerDisconnectedError(), ConnectionResetError()],
+    ids=['not allowed', 'disconnected', 'reset'])
+async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(monkeypatch, error):
+    async def no_files(**message):
+        if 'file' in message:
+            raise error
+        return MagicMock(spec=discord.Message, **message)
+    shut, words, whole = (make_channel(i, f'valorant-{i}') for i in range(3))
+    shut.send = AsyncMock(side_effect=error)
+    words.send = AsyncMock(side_effect=no_files)
+    whole.send = AsyncMock(side_effect=lambda **message: MagicMock(**message))
+    match = game('rrrrrrrrrrrrr')
+    everyone = match['players']['all_players']
+    tracker = MatchTracker(MagicMock(spec=discord.Client))
+    tracker._check_rank_ups = AsyncMock(return_value=({}, []))
+    tracker._post_rounds = AsyncMock()
+    monkeypatch.setattr(tracker, '_recap_channels', lambda *_: [shut, words, whole])
+    monkeypatch.setattr('match_view.assets', FakeArt())
+    tracker._notes = AsyncMock(return_value={'red0': (Note('up', '38% headshots, usually 24%'),)})
+    monkeypatch.setattr('match_tracker.RECAP_ROUNDS', True)
+    await tracker._send_match_results(MagicMock(spec=discord.Guild), match, [
+        {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
+         'player_data': everyone[0]}])
+    said = words.send.await_args.kwargs
+    fields = ' '.join(f"{f.name} {f.value}" for f in said['embed'].fields)
+    assert 'file' not in said and '13' in fields and '38% headshots, usually 24%' in fields
+    assert whole.send.await_args.kwargs['file'].filename == 'match.jpg'
+    await asyncio.gather(*tracker._background_tasks)
+    (posted, *_), _ = tracker._post_rounds.await_args
+    assert len(posted) == 2         # the rounds follow where there is a recap

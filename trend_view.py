@@ -259,7 +259,7 @@ def _rich_backfill_note(state: TrendState, rows: List[dict], puuids: List[str]) 
     valorant_client.schedule_rich_backfill(pending)
     stat = trends.STATS[state.stat]
     return (f"⏳ {stat.label} needs full match analysis: {len(pending)} of these games "
-            f"aren't analysed yet. A few are processed each time - press 🔄 in a minute")
+            f"aren't analysed yet. The newest are being done now - press 🔄 in a minute")
 
 
 def _control_rows(state: TrendState) -> List[discord.ui.ActionRow]:
@@ -291,10 +291,30 @@ def _owner_id(interaction: discord.Interaction) -> Optional[int]:
     return user.id if user else None
 
 
-PATIENCE = 1.5                  # seconds before saying that something takes a while
+PATIENCE = .4                   # seconds before saying that something takes a while
 
 # Message id -> the control press being answered on it, while one is.
-_latest: Dict[int, object] = {}
+_latest: Dict[int, 'Turn'] = {}
+
+
+class Turn:
+    """One answer in the making. A newer one on the same message replaces it."""
+
+    def __init__(self) -> None:
+        self.building: Optional[asyncio.Future] = None      # only if it may be given up
+        self.replaced = False
+
+    def take(self, message_id: int) -> None:
+        before = _latest.get(message_id)
+        _latest[message_id] = self
+        if before:
+            before.replaced = True
+            if before.building:
+                before.building.cancel()
+
+    def end(self, message_id: int) -> None:
+        if _latest.get(message_id) is self:
+            del _latest[message_id]
 
 
 Builder = Callable[[], Awaitable[Tuple[discord.ui.LayoutView, List[discord.File]]]]
@@ -311,18 +331,18 @@ async def show(interaction: discord.Interaction, build: Builder,
 
     A slow ``build`` can come with ``meanwhile``, a message to show in place
     while it takes longer than ``PATIENCE``. Using another control in that
-    time wins over the slow one.
+    time wins over the slow one, which is given up.
     """
     owner = _owner_id(interaction)
     message = interaction.message
     in_place = (shared or owner is None or owner == interaction.user.id
                 or bool(message and message.flags.ephemeral))
-    turn = object()
+    turn = Turn()
     if in_place and message:
-        _latest[message.id] = turn
+        turn.take(message.id)
 
     async def update(view, files):
-        if message is None or _latest.get(message.id) is turn:
+        if not turn.replaced:
             await interaction.edit_original_response(view=view, attachments=files)
     try:
         if not in_place:
@@ -333,9 +353,14 @@ async def show(interaction: discord.Interaction, build: Builder,
             return
         await interaction.response.defer()
         result = asyncio.ensure_future(build())
-        if meanwhile and not (await asyncio.wait({result}, timeout=PATIENCE))[0]:
-            await update(*await meanwhile())
+        if meanwhile:
+            turn.building = result
+            if not (await asyncio.wait({result}, timeout=PATIENCE))[0]:
+                await update(*await meanwhile())
         await update(*await result)
+    except asyncio.CancelledError:
+        if not turn.replaced:
+            raise
     except Exception as e:
         log_error("updating stats view", e)
         try:
@@ -344,8 +369,40 @@ async def show(interaction: discord.Interaction, build: Builder,
         except discord.HTTPException:
             pass
     finally:
-        if message and _latest.get(message.id) is turn:
-            del _latest[message.id]
+        if message:
+            turn.end(message.id)
+
+
+async def post(send, build: Builder, meanwhile: Optional[Builder] = None) -> None:
+    """Post the message ``build`` produces with ``send``. As in ``show``, a slow
+    one comes with ``meanwhile``: that is posted first and turns into the other,
+    unless somebody uses one of its controls before then."""
+    result = asyncio.ensure_future(build())
+    try:
+        first = result
+        if meanwhile and not (await asyncio.wait({result}, timeout=PATIENCE))[0]:
+            first = asyncio.ensure_future(meanwhile())
+        view, files = await first
+        message = await send(view=view, **({'files': files} if files else {}))
+        if first is result:
+            return
+    except BaseException:
+        result.cancel()
+        raise
+    turn = Turn()
+    turn.take(message.id)
+    turn.building = result
+    try:
+        view, files = await result
+        if not turn.replaced:
+            await message.edit(view=view, attachments=files)
+    except asyncio.CancelledError:
+        if not turn.replaced:
+            raise
+    except Exception as e:
+        log_error("finishing a card", e)
+    finally:
+        turn.end(message.id)
 
 
 async def apply_state(interaction: discord.Interaction, state: TrendState,

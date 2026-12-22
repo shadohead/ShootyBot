@@ -39,11 +39,15 @@ HENRIK_FOLLOW_SERVER_LIMIT = not os.getenv("HENRIK_REQUESTS_PER_MINUTE")
 TRENDS_TIMEZONE = os.getenv("TRENDS_TIMEZONE", "US/Pacific")
 # How often the background job pulls new games for players who use trends.
 # Henrik only keeps what was requested while it was still in a player's recent
-# match list, so a long gap can lose deathmatch games for good.
+# match list, so a long gap can lose deathmatch games for good. 0 turns this
+# off, and the analysis of past games (match_backfill) with it.
 TRENDS_SYNC_INTERVAL_HOURS = float(os.getenv("TRENDS_SYNC_INTERVAL_HOURS", "3"))
 
 # Post the rounds worth watching under each match recap. 0 turns it off.
 RECAP_ROUNDS = os.getenv("RECAP_ROUNDS", "1") != "0"
+# Disk space for finished round videos, in GB (about 30 matches each). The
+# longest unused go first. 0 keeps none, so each is made when somebody asks.
+REPLAY_VIDEOS_GB = float(os.getenv("REPLAY_VIDEOS_GB") or 2)
 
 # Database Configuration (optimized for Raspberry Pi)
 DB_TIMEOUT = 30.0  # Database timeout in seconds (for slower SD card I/O)

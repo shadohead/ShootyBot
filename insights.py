@@ -473,7 +473,8 @@ def breakdown(rows: Sequence[Dict[str, Any]], dimension: str, stat_key: str) -> 
     if order is not None:
         by_label = {g.label: g for g in groups}
         return [by_label[label] for label in order]
-    groups.sort(key=lambda g: (g.value is None, -(g.value or 0), g.label))
+    sign = -1 if stat.higher_is_better else 1
+    groups.sort(key=lambda g: (g.value is None, sign * (g.value or 0), g.label))
     return groups
 
 

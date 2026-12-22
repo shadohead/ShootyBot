@@ -1,0 +1,221 @@
+"""The match card on a recap, and the match page behind its button.
+
+The card is one picture for the whole channel. The page is private to whoever
+opened it: a picture per view and a row of buttons to switch between them. Its
+whole state is in the buttons' custom ids, so it survives restarts, and it is
+built from the saved replay, so it works on old recaps too.
+
+Pictures are drawn on the chart worker. Game art that isn't saved yet is
+fetched on a thread of its own and waited for only so long: a card without its
+painting now is better than a recap that is late.
+"""
+
+import asyncio
+import logging
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+import discord
+
+import chart_runtime
+from coach_recap import Note
+from match_awards import Award, awards
+from match_card import Art, printable, render_card
+from match_facts import Facts, Flow, flow
+from match_page import VIEWS, Page, render_view
+from replay_assets import assets
+from replay_view import _card, _plain, _tell
+from round_replay import build
+from trend_view import show
+from utils import log_error
+from valorant_client import valorant_client
+
+ART_SECONDS = 3                 # to wait for pictures that aren't saved yet
+CARD_SECONDS = 10               # for the whole card, then the recap goes without
+_MISSING = ("**No stats for this match.**\n"
+            "-# They need the round data of the match, and this one's isn't available.")
+_OUTCOME = {True: ("🏆", "Victory"), False: ("💀", "Defeat"), None: ("🤝", "Draw")}
+
+
+async def _collect(art: Art) -> Art:
+    """The art with whatever could be found in time."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(art.fetch, assets), ART_SECONDS)
+    except asyncio.TimeoutError:
+        logging.info("Drawing a match without all of its art")
+    return art
+
+
+# ---------------------------------------------------------------------------
+# The card
+# ---------------------------------------------------------------------------
+
+class MatchCard(NamedTuple):
+    picture: bytes
+    description: str            # the same in words, for who can't see it
+    facts: Facts
+    played: Flow
+    given: Dict[int, Award]     # by index in the replay
+    puuids: List[str]           # whom each index is
+
+
+def result(played: Flow) -> str:
+    return f"{_OUTCOME[played.won][1]} {played.us}-{played.them}"
+
+
+def headline(played: Flow, map_name: str) -> str:
+    """The recap in one line, which is all a notification shows."""
+    return f"{_OUTCOME[played.won][0]} **{result(played)}** on {_plain(map_name)}"
+
+
+def _look_up(match: Dict[str, Any]) -> Optional[Tuple[dict, Facts]]:
+    replay = build(match, valorant_client._attacking_team_by_round)
+    return (replay, Facts(replay)) if replay and replay["players"] else None
+
+
+async def _make_card(match: Dict[str, Any], names: Dict[str, str],
+                     notes: Dict[str, Sequence[Note]]) -> Optional[MatchCard]:
+    found = await asyncio.to_thread(_look_up, match)
+    if found is None:
+        return None
+    replay, facts = found
+    puuids = [p[0] for p in replay["players"]]
+    team = next((facts.team[i] for i, puuid in enumerate(puuids) if puuid in names), None)
+    if team is None:
+        return None
+    squad = facts.ranked(team)
+    called = {i: printable(names.get(puuids[i])) or printable(replay["players"][i][3])
+              or facts.agent[i] for i in squad}
+    played = flow(replay, team)
+    given = awards(facts, squad, called.get)
+    art = await _collect(Art(replay["map"], facts.agent[squad[0]],
+                             [facts.agent[i] for i in squad]))
+    picture = await chart_runtime.render(
+        render_card, facts, played, squad, called, given,
+        {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art)
+    lines = [f"{result(played)} on {replay['map']}. {played.story}".strip()]
+    for i in squad:
+        line = facts.lines[i]
+        numbers = "/".join("-" if n is None else str(n)
+                           for n in (line.kills, line.deaths, line.assists))
+        lines.append(f"{called[i]} ({facts.agent[i]}): {numbers}"
+                     + (f", {given[i].title}: {given[i].text}" if i in given else ""))
+        lines += [note.words() for note in notes.get(puuids[i], ())]
+    return MatchCard(picture.getvalue(), "\n".join(lines)[:1024], facts, played, given, puuids)
+
+
+async def match_card(match: Dict[str, Any], names: Dict[str, str],
+                     notes: Optional[Dict[str, Sequence[Note]]] = None) -> Optional[MatchCard]:
+    """The card for a match that just ended, or None when it can't be made.
+
+    ``names`` are the squad's linked players, PUUID to name. Everyone else on
+    their team is on it too. ``notes`` are the coach's lines, by PUUID."""
+    try:
+        return await asyncio.wait_for(_make_card(match, names, notes or {}), CARD_SECONDS)
+    except asyncio.TimeoutError:
+        logging.warning("The match card took too long; posting the recap without it")
+    except Exception as e:
+        log_error("drawing a match card", e)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The page
+# ---------------------------------------------------------------------------
+
+def _in_words(view: str, page: Page) -> str:
+    """What a view's picture shows, for who can't see it."""
+    if view != "scores":
+        return f"{VIEWS[view]} of this match"
+    rows = []
+    for i in page.ours + page.theirs:
+        line = page.facts.lines[i]
+        numbers = ["-" if n is None else str(n) for n in line[:4]]
+        rows.append(f"{page.names[i]}: {'/'.join(numbers[:3])}, {numbers[3]} ACS")
+    return "\n".join(rows)[:1024]
+
+
+async def build_page(match_id: str, view: str, guild: Optional[discord.Guild],
+                     client: discord.Client
+                     ) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
+    """One view of the match page. The caller has already deferred."""
+    found = await _tell(match_id, guild, client)
+    if found is None:
+        return _card(discord.ui.TextDisplay(_MISSING)), []
+    replay, cast, told = found
+    facts = await asyncio.to_thread(Facts, replay)
+    names = {i: cast.linked.get(i) or printable(p[3]) or facts.agent[i]
+             for i, p in enumerate(replay["players"])}
+    played = flow(replay, cast.us)
+    page = Page(facts, played, facts.ranked(cast.us), facts.ranked(cast.us, ours=False), names,
+                told, await _collect(Art(agents=facts.agent)))
+
+    items = [discord.ui.TextDisplay(f"### {_plain(str(replay['map']))}: {result(played)}")]
+    files = []
+    try:
+        # Drawn without all of the art, it is drawn again next time.
+        whole = all(page.art.icons.get(agent) for agent in facts.agent)
+        key = ("match", match_id, view, cast.us, tuple(names.values())) if whole else None
+        picture = await chart_runtime.render_cached(key, render_view, view, page)
+        files.append(discord.File(picture, filename=f"match-{view}.png"))
+        items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
+            f"attachment://match-{view}.png", description=_in_words(view, page))))
+    except Exception as e:
+        log_error("drawing a match page", e)
+        files = []
+        items.append(discord.ui.TextDisplay("-# This view couldn't be drawn just now."))
+    items.append(discord.ui.ActionRow(*(
+        MatchViewButton(match_id, name, current=name == view) for name in VIEWS)))
+    return _card(*items), files
+
+
+class MatchViewButton(discord.ui.DynamicItem[discord.ui.Button],
+                      template=r'shooty:match:(?P<view>\w+):(?P<match_id>[\w-]{1,48})'):
+    """Switches the page to another view."""
+
+    def __init__(self, match_id: str, view: str, current: bool = False) -> None:
+        self.match_id, self.shown = match_id, view
+        super().__init__(discord.ui.Button(
+            label=VIEWS[view], disabled=current,
+            style=discord.ButtonStyle.primary if current else discord.ButtonStyle.secondary,
+            custom_id=f"shooty:match:{view}:{match_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        view = match["view"]
+        return cls(match["match_id"], view if view in VIEWS else next(iter(VIEWS)))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await show(interaction, lambda: build_page(
+            self.match_id, self.shown, interaction.guild, interaction.client))
+
+
+class AdvancedStatsButton(
+        discord.ui.DynamicItem[discord.ui.Button],
+        template=r'shooty:advstats:(?P<match_id>[\w-]+)'):
+    """Sits under a match recap and opens its page, for whoever pressed it.
+    Recaps from before the page had the same button for a table of stats."""
+
+    def __init__(self, match_id: str) -> None:
+        self.match_id = match_id
+        super().__init__(discord.ui.Button(
+            label="Match stats", emoji="📊", style=discord.ButtonStyle.secondary,
+            custom_id=f"shooty:advstats:{match_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["match_id"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            view, files = await build_page(self.match_id, next(iter(VIEWS)),
+                                           interaction.guild, interaction.client)
+            await interaction.followup.send(
+                view=view, ephemeral=True, **({"files": files} if files else {}))
+        except Exception as e:
+            log_error("opening a match page", e)
+            await interaction.followup.send(
+                "Couldn't open the match stats. Try again in a moment.", ephemeral=True)
+
+
+DYNAMIC_ITEMS = (AdvancedStatsButton, MatchViewButton)
