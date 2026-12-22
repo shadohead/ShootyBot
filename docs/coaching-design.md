@@ -36,7 +36,7 @@ Every number below marked "measured" comes from the six roster players on the st
   Stack size, weekday, agent, role and map are checked.
   Game of the session, time of day and days since the last game are not, because they don't beat luck.
 - **When an improvement mostly comes from playing another role, the verdict says so.**
-- **The Form card shows eight past scores.**
+- **The review shows the last eight Form scores, not five**, with the results under them.
 
 ## Not built yet
 
