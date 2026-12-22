@@ -18,7 +18,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from positions import _time, apply_side_resolver, normalize
 
-REPLAY_VERSION = 3
+REPLAY_VERSION = 4
 # The trade window KAST uses (ValorantClient.TRADE_WINDOW_MS).
 TRADE_WINDOW_MS = 3_000
 SPIKE_MS = 45_000               # plant to detonation
@@ -34,8 +34,8 @@ HALF = {"competitive": 12, "unrated": 12, "premier": 12, "swiftplay": 4}
 # A team's total loadout value at the start of a round, as VCT coverage names it.
 BUYS = ((20_000, "Full buy"), (10_000, "Semi-buy"), (5_000, "Semi-eco"), (0, "Eco"))
 ENDINGS = {"eliminated": "Elimination", "bomb defused": "Spike defused",
-           "bomb detonated": "Spike detonated", "round timer expired": "Time ran out",
-           "surrendered": "Surrender"}
+           "bomb detonated": "Spike detonated", "round timer expired": "Time ran out"}
+SURRENDERED = "surrendered"     # how a round nobody played any more "ended"
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +82,44 @@ def _details(raw_round: Dict[str, Any], index: Dict[str, int]):
     return (buys if any(buys) else None), hits, assists
 
 
+def _count(value) -> Optional[int]:
+    return round(value) if _time(value) else None
+
+
+def _totals(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A player's final scoreboard line, which their kills in the rounds can't
+    give: score, damage and every hit. A number Henrik left out is None."""
+    stats = p.get("stats")
+    if not isinstance(stats, dict) or not stats:
+        return None
+    spent = ((p.get("economy") or {}).get("spent") or {}).get("overall")
+    casts = [(p.get("ability_casts") or {}).get(k) for k in ("c_cast", "q_cast", "e_cast", "x_cast")]
+    return {**{k: _count(stats.get(k)) for k in (
+                "kills", "deaths", "assists", "score", "headshots", "bodyshots", "legshots")},
+            "damage": _count(p.get("damage_made")), "taken": _count(p.get("damage_received")),
+            "spent": _count(spent), "rank": p.get("currenttier_patched"),
+            "casts": sum(casts) if all(_time(c) for c in casts) else None}
+
+
+def _gave_up(rounds: List[Dict[str, Any]]) -> Optional[str]:
+    """The team that surrendered: the rounds nobody played go to the other."""
+    winner = next((str(r.get("winning_team") or "").lower() for r in rounds
+                   if str(r.get("end_type") or "").lower() == SURRENDERED), None)
+    return {"red": "blue", "blue": "red"}.get(winner)
+
+
+def played_rounds(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """The match without the rounds nobody played after a surrender. Henrik
+    lists those too, counts them as rounds played and gives them to the winner,
+    but the team scores in ``teams`` leave them out."""
+    rounds = raw.get("rounds") or []
+    kept = [r for r in rounds if str(r.get("end_type") or "").lower() != SURRENDERED]
+    if len(kept) == len(rounds):
+        return raw
+    return {**raw, "rounds": kept,
+            "metadata": {**(raw.get("metadata") or {}), "rounds_played": len(kept)}}
+
+
 def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
     """The compact replay of a full match, or None when it has no rounds.
 
@@ -90,12 +128,13 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
     would be guesses.
     """
     try:
-        n = normalize(raw)
+        whole = raw.get("data", raw)
+        if isinstance(whole, list):
+            whole, = whole          # exactly one match
+        data = played_rounds(whole)
+        n = normalize(data)
     except (ValueError, TypeError, AttributeError):
         return None
-    data = raw.get("data", raw)
-    if isinstance(data, list):
-        data = data[0]
     if n["mode"] not in ROUND_MODES or not data.get("rounds"):
         return None
     apply_side_resolver(n, data, side_resolver)
@@ -154,11 +193,17 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
 
     metadata = n["metadata"]
     map_ref = metadata.get("map")
+    everyone = data.get("players") or {}
+    if isinstance(everyone, dict):
+        everyone = everyone.get("all_players") or []
+    totals = {p.get("puuid"): _totals(p) for p in everyone}
     return {
         "v": REPLAY_VERSION,
         "map": map_ref.get("name") if isinstance(map_ref, dict) else map_ref,
         "players": players,
+        "totals": [totals.get(p[0]) for p in players],
         "score": score,
+        "surrendered": _gave_up(whole["rounds"]),
         "half": HALF.get(n["mode"]),
         "rounds": rounds,
     }

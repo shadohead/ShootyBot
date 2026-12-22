@@ -23,6 +23,7 @@ The bot follows a clean, modular architecture:
 - **match_tracker.py**: Advanced Valorant match analysis and tracking
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
+- **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
@@ -177,7 +178,8 @@ The standby is a low-RAM Raspberry Pi (~921 MiB) on **Raspberry Pi OS Bullseye (
 
 Also: numpy's piwheels wheel links system OpenBLAS — `setup_pi_env.sh` installs `libopenblas0 libgfortran5`. Swap is raised to 1 GB as an OOM safety net.
 
-**Gotcha:** if charts stop rendering, check `venv/bin/python` is still 3.9 — a stray `python3.11 -m venv` reintroduces the glibc problem. matplotlib imports are guarded (`try/except` in `economy_chart.py`), so a broken matplotlib only degrades the recap chart to text; it never crashes the bot.
+**Gotcha:** if charts stop rendering, check `venv/bin/python` is still 3.9, because a stray `python3.11 -m venv` reintroduces the glibc problem.
+matplotlib imports are guarded (`chart_runtime.warm_up`), so a broken matplotlib only costs the stats charts; it never crashes the bot, and the match recap is drawn with Pillow and doesn't need it.
 
 ## Auto-Update & Crash-Safe Sessions
 
@@ -563,7 +565,7 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   Henrik publishes each player's row independently (minutes apart), so at recap
   time those can still describe the *previous* game and re-report an old promotion.
   Players whose row hasn't landed are re-checked by `_follow_up_rank_ups`, which
-  edits the posted recap's squad field in place.
+  edits the posted recap in place: its rank-up field, or the squad field of a recap in words.
 - **Post-game recap highlights**: `_calculate_fun_match_stats()` in `match_tracker.py`
   generates scored highlight candidates from every stat source, then
   `_select_highlights()` picks the most interesting post-game (highest score first,
@@ -638,7 +640,7 @@ Rules that are easy to break:
   `aggregate_match_rows` excludes stale or invalid rich counters and uses measured rounds for KAST, first-blood and survival rates, exposing `analysed_matches` alongside scoreboard totals.
   Aggregate fields that need measured rounds are None when none exist, and the commands render them as `-`; trend and insight values remain unavailable.
   Aggregate ACS is summed score over summed rounds, never an average of per-game ACS.
-  Recap advanced highlights skip unavailable analysis, and `match_stats_display` renders unavailable KAST/FK/FD/MK as `-` without suppressing scoreboard stats.
+  Recap advanced highlights skip unavailable analysis, and the match card and page show a number that can't be known as `-`, never as 0.
 - **All view state lives in the components' custom ids** (`shooty:trend:<control>:<player>:<stat>:<modes>:<granularity>:<range>`) and every control is a `DynamicItem` registered in `bot.py`.
   There is no in-memory view state and no timeout, so old messages keep working after restarts.
   Modes are packed as indexes into `trend_view._MODE_ORDER`: append to `trends.MODES`, never reorder it.
@@ -824,6 +826,41 @@ Rules that are easy to break:
 - Use association wording and "possible lurk", never tactical intent, continuous paths or a recommendation to lurk more.
 - Real full-match/manual-label validation and actual Pi latency/peak-memory measurement remain necessary before claiming classifier accuracy.
 
+### Match Recap and Match Page
+
+A match recap is a headline, a picture of the whole match, the few things the picture doesn't say, and buttons.
+Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
+Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
+
+- **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
+- **`match_awards.py`** - pure: one award for each squad member.
+- **`match_card.py`** - draws the recap's picture with Pillow, and holds the shared pieces (`Art`, `Columns`, `rounds_strip`).
+- **`match_page.py`** - draws the page's views.
+- **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
+- **`MatchTracker._build_recap`** - puts the recap together for every way to post one, and `Recap.message()` gives fresh arguments for each send.
+
+Rules that are easy to break:
+
+- **Every number comes from `match_facts.Facts`**, so the card, the page and the clutch highlights can't disagree.
+  Kills, deaths, assists, score and damage are the scoreboard's own (`totals` in the replay); the rest is counted from the rounds.
+- **A number that can't be known is None and drawn as `-`.**
+  With any untimed kill or missing round, trades, openings, KAST and the awards that count rounds are left out for the whole match.
+- **An award is always true and never a put-down.**
+  Each goes to whoever stands out most in it, and nobody shares one.
+  Add a `Rule` to `match_awards.RULES` rather than branching, and check it against real matches so that one award doesn't turn up every time.
+- **The recap never waits long for its picture.**
+  `ART_SECONDS` limits the wait for art, which keeps loading for next time, and `CARD_SECONDS` limits the whole card.
+  When anything goes wrong the recap is posted in words (`_create_match_embed`), so keep that path working.
+- **Say a thing once.**
+  Text under the card leaves out what the card shows (`ON_CARD`, `AWARD_HIGHLIGHTS`).
+- **A rank-up can arrive minutes later**, so it stays text that `_show_rank_ups` edits in, and is never drawn on the card.
+- **Names are drawn through `match_card.printable`**, which drops what the font can't draw and falls back to the agent.
+  A name inside an award goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
+- **`round_replay.played_rounds` drops the rounds nobody played after a surrender.**
+  Henrik lists them, gives them to the winner and counts them in `rounds_played`, while the team score leaves them out.
+- **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
+- `highs` (what a player did better than usual) is passed in as an argument and the card works without it.
+
 ### Round Replays (`/shootyreplay`)
 
 `/shootyreplay [member] [games_ago]` and the Replay button under a recap show a match's rounds in the style of a broadcast: minimap, players alive, buys, kill feed and key moments.
@@ -831,7 +868,7 @@ It opens on a still of one recorded moment, and Play turns it into a video to pa
 
 - **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
 - **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches.
-- **`replay_assets.py`** - map art, icons and sounds, fetched when first needed and cached under `DATA_DIR/replay_assets`.
+- **`replay_assets.py`** - map art, paintings, portraits, icons and sounds, fetched when first needed and cached under `DATA_DIR/replay_assets`.
 - **`replay_ground.py`** - the map cropped to where people can walk, routes on it, and where everyone is at any instant.
 - **`replay_chart.py`** - `Painter`, which draws any instant of a round at 1280x720 with Pillow; a still is one frame of the video.
 - **`replay_pace.py`** - pure: how fast the video runs at each point, and the conversion between video and round time.
@@ -905,6 +942,7 @@ Rules that are easy to break:
   An older match is rebuilt from the raw cache or with one Henrik detail request.
 - `match_replays` is emptied from the public site state (`site_export._STATE_DROP`).
 - Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
+  Bump `replay_assets.INDEX_VERSION` when `parse_index` keeps something new.
 - **Each recap is followed by the rounds worth watching** (`MatchTracker._post_rounds`, `RECAP_ROUNDS=0` turns it off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
   A round under `RECAP_WEIGHT` is left out, but a match always gets its most telling one if any can be shown.
   It is a silent reply posted once the videos are made; the recap never waits for it.
