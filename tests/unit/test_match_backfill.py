@@ -386,3 +386,42 @@ def test_the_sites_old_list_of_failures_is_kept(tmp_path):
     conn.close()
     again = DatabaseManager(str(tmp_path / 'test.db'))
     assert match_failures.blocked(again) == {'gone'}
+
+
+# ---------------------------------------------------------------------------
+# Rounds nobody played
+# ---------------------------------------------------------------------------
+
+def surrendered(match_id='surrender', puuid='ana', made_up=3):
+    match = build_full_match(match_id, puuid, int(START.timestamp()))
+    match['metadata']['rounds_played'] += made_up
+    match['rounds'] += [{'winning_team': 'Red', 'end_type': 'Surrendered',
+                         'player_stats': [{'player_puuid': puuid, 'kills': 0, 'kill_events': [],
+                                           'economy': {'loadout_value': 0}}]}
+                        for _ in range(made_up)]
+    return match
+
+
+async def test_rounds_made_up_after_a_surrender_are_not_counted(world, db):
+    world.play('surrender', 'ana', answer=surrendered())
+    db.store_match('cached', surrendered('cached'))
+    await world.run(0.1)
+    fetched = await world.client.fetch_match('surrender')
+    for match in (fetched, db.get_stored_match('cached')):
+        assert match['metadata']['rounds_played'] == len(match['rounds']) == 2
+    (row,) = db.get_trend_rows(['ana'])
+    assert (row['rounds_played'], row['observed_rounds'], row['kast_rounds']) == (2, 2, 2)
+
+
+async def test_games_analysed_with_made_up_rounds_are_done_again(world, db):
+    world.play('surrender', 'ana', answer=surrendered())
+    old = world.client.build_match_stats_row(surrendered(), 'ana')
+    del old['extra']['only_played_rounds']      # as saved before they were left out
+    assert old['extra']['analysis_valid'] and old['rounds_played'] == 5
+    db.store_player_match_stats('ana', 'surrender', old)
+    (before,) = db.get_trend_rows(['ana'])      # the scoreboard says two rounds
+    assert not before['has_rich'] and trends.needs_analysis(before)
+    await world.run(1)
+    (after,) = db.get_trend_rows(['ana'])
+    assert after['has_rich'] and after['observed_rounds'] == 2
+    assert world.henrik.match_ids == ['surrender']

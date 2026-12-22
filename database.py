@@ -1,5 +1,6 @@
 import sqlite3
 import logging
+import math
 import os
 import json
 from collections import OrderedDict
@@ -15,6 +16,7 @@ import replay_store
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
 from trends import (ANALYSED_GAMES, ANALYSIS_VERSION, TrendRows, needs_analysis,
                     parse_started_at)
+from utils import played_rounds_only
 
 
 class AnalysisProgress(NamedTuple):
@@ -991,7 +993,7 @@ class DatabaseManager:
                         """, (now, match_id))
                         conn.commit()
 
-                    return json.loads(row['match_data'])
+                    return played_rounds_only(json.loads(row['match_data']))
                 return None
             
             except Exception as e:
@@ -1459,8 +1461,12 @@ class DatabaseManager:
             except (TypeError, ValueError):
                 pass
         result['analysis_version'] = extra.get('analysis_version', 0)
-        result['analysis_valid'] = bool(extra.get('analysis_valid'))
         result['observed_rounds'] = extra.get('observed_rounds', 0)
+        # Analysis once counted the rounds Henrik makes up after a surrender.
+        # The scoreboard leaves them out, which tells the games to do again.
+        made_up = (not extra.get('only_played_rounds')
+                   and result['observed_rounds'] > (result['rounds_played'] or math.inf))
+        result['analysis_valid'] = bool(extra.get('analysis_valid')) and not made_up
         result['has_rich'] = int(result['analysis_version'] == ANALYSIS_VERSION
                                  and result['analysis_valid'])
         result['has_sides'] = int(result['has_rich'] and extra.get('sides_analysed', False)
