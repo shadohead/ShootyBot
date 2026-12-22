@@ -258,9 +258,10 @@ def head(image, d, splash, portrait, above: str, outcome: str, us: int, them: in
 
 
 def table_head(d, y: float, says: str = "is best of the squad") -> None:
-    """What the columns of the rows below are, and what gold ``says`` in them."""
+    """What the columns of the rows below are, and what gold ``says`` in them, if
+    there is any."""
     x = PAD
-    for text, bold, colour in (("Gold", True, GOLD), (says, False, INK2)):
+    for text, bold, colour in (("Gold", True, GOLD), (says, False, INK2)) if says else ():
         d.text((x, y), text, font=_font(SMALL - 2, bold), fill=colour, anchor="lm")
         x += d.textlength(text + " ", font=_font(SMALL - 2, bold))
     for name, at in COLUMNS:

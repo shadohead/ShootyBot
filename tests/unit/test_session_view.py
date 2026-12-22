@@ -418,7 +418,9 @@ def test_what_a_card_says(monkeypatch):
     # Without a score there is still a result, and alone nobody is the best.
     said = words(games(2, lambda k: False, None), members[1:2], START.replace(hour=11))
     assert "TOUGH DAY" in said and said.count("Lost") == 2 and "MVP" not in said
-    assert "is best of the squad" in said
+    assert "Gold" not in said and "is best of the squad" not in said
+    assert "Grey is their usual" in words(games(2), members[:1])
+    assert "is best of the squad" in words(games(3), members[1:])
     assert {"EVEN NIGHT", "Draw"} <= set(words(games(1, lambda k: None, None), members,
                                                START.replace(hour=2)))
 
