@@ -1,7 +1,8 @@
 """The recap of a match: its card, with a few words under it.
 
 The words only say what the card doesn't. When the card can't be made or
-sent, the rest still goes out, with a list of who played in its place.
+sent, the rest still goes out, with who played and what the coach says about
+each of them in its place.
 """
 
 import asyncio
@@ -12,16 +13,15 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import discord
 
-import coach_view
+import coach_recap
 import rank_ups
-from coach import High
 from match_squad import UnlinkedPlayer, called, puuid_of, teammates
 from match_stats_display import recap_view
 from match_view import MatchCard, headline, match_card
 from utils import log_error, parse_henrik_timestamp
 from valorant_client import ValorantClient, get_player_rank, rank_emoji
 
-HIGHS_SECONDS = 5               # the most a recap waits for what stood out in it
+NOTES_SECONDS = 5               # the most a recap waits for what the coach says about it
 HIGHLIGHTS = "🎆 Highlights"
 _COLOR = {True: 0x3ba55d, False: 0xed4245, None: 0xff4655}
 
@@ -34,6 +34,7 @@ class Recap(NamedTuple):
     squad: List[Dict[str, Any]]         # see match_squad
     rank_ups: rank_ups.Ranks
     pending: List[Dict[str, Any]]       # of the squad, whose new rank isn't known yet
+    notes: coach_recap.Notes            # what the coach says about each player
     card: Optional[MatchCard] = None
 
     def message(self) -> Dict[str, Any]:
@@ -47,8 +48,11 @@ class Recap(NamedTuple):
     def in_words(self) -> 'Recap':
         """The same recap for where its card can't go."""
         embed = deepcopy(self.embed)        # Embed.copy() would share the fields
-        embed.insert_field_at(1 if self.rank_ups else 0, name="👥 Squad",
-                              value=_who_played(self.squad), inline=False)
+        at = 1 if self.rank_ups else 0
+        for name, value in (("📈 Against their usual", _said(self.squad, self.notes)),
+                            ("👥 Squad", _who_played(self.squad))):
+            if value:
+                embed.insert_field_at(at, name=name, value=value, inline=False)
         return self._replace(embed=embed, card=None)
 
 
@@ -166,11 +170,29 @@ def _who_played(squad: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _said(squad: List[Dict[str, Any]], notes: coach_recap.Notes) -> str:
+    """The coach's lines, as many as Discord takes."""
+    text = ""
+    for dm in squad:
+        for note in notes.get(puuid_of(dm), ()):
+            line = f"**{called(dm)}** {note.words()}\n"
+            text += line if len(text) + len(line) <= 1024 else ""
+    return text.rstrip()
+
+
+def _cheers(squad: List[Dict[str, Any]], notes: coach_recap.Notes) -> str:
+    """The goals that were reached with this match."""
+    return "\n".join(f"**{called(dm)}**: {note.cheer}" for dm in squad
+                     for note in notes.get(puuid_of(dm), ()) if note.cheer)
+
+
 def _embed(match: Dict[str, Any], squad: List[Dict[str, Any]], score: Optional[Score],
-           promoted: rank_ups.Ranks, game_number: int, card: Optional[MatchCard]) -> discord.Embed:
+           promoted: rank_ups.Ranks, notes: coach_recap.Notes, game_number: int,
+           card: Optional[MatchCard]) -> discord.Embed:
     embed = discord.Embed(description=_facts(match.get('metadata') or {}),
                           color=_COLOR[score.won if score else None])
     fields = [(rank_ups.FIELD, rank_ups.field(squad, promoted)),
+              ("🎯 Goal reached!", _cheers(squad, notes)),
               (HIGHLIGHTS, _highlights(squad, card) if card else "")]
     if score and score.won is not None:
         fields.append(comment(score, game_number))
@@ -186,18 +208,19 @@ def _embed(match: Dict[str, Any], squad: List[Dict[str, Any]], score: Optional[S
 # All of it
 # ---------------------------------------------------------------------------
 
-async def _highs(match_id: Optional[str], puuids: Iterable[str]) -> Dict[str, High]:
-    """What each player did far better than they usually do, by PUUID. The
-    recap goes out without it when that takes long or goes wrong."""
+async def _notes(match_id: Optional[str], puuids: Iterable[str],
+                 client: discord.Client) -> coach_recap.Notes:
+    """What the coach says about each player, by PUUID. The recap goes out
+    without it when that takes long or goes wrong."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(
-            coach_view.highs, match_id, [p for p in puuids if p]), HIGHS_SECONDS)
+        return await asyncio.wait_for(coach_recap.notes(
+            match_id, [p for p in puuids if p], client), NOTES_SECONDS)
     except Exception as e:
-        log_error("looking for highs to put on a recap", e)
+        log_error("looking for the coach's lines on a recap", e)
         return {}
 
 
-async def build(match: Dict[str, Any], members: List[Dict[str, Any]],
+async def build(match: Dict[str, Any], members: List[Dict[str, Any]], client: discord.Client,
                 game_number: int = 1) -> Recap:
     """The recap of a match some of our linked players were in."""
     metadata = match.get('metadata') or {}
@@ -205,13 +228,15 @@ async def build(match: Dict[str, Any], members: List[Dict[str, Any]],
     squad = members + teammates(match, members)
     names = {puuid_of(dm): dm['member'].display_name for dm in members}
 
-    async def drawn() -> Optional[MatchCard]:
-        return await match_card(match, names, await _highs(match_id, names))
+    async def drawn() -> Tuple[coach_recap.Notes, Optional[MatchCard]]:
+        notes = await _notes(match_id, names, client)
+        return notes, await match_card(match, names, notes)
     # Both can wait for the network, so neither waits for the other.
-    card, (promoted, pending) = await asyncio.gather(drawn(), rank_ups.check(squad, match_id))
+    (notes, card), (promoted, pending) = await asyncio.gather(
+        drawn(), rank_ups.check(squad, match_id))
     score = card.played if card else _score(match, squad)
     where = metadata.get('map') or "an unknown map"
-    recap = Recap(_embed(match, squad, score, promoted, game_number, card), match_id,
+    recap = Recap(_embed(match, squad, score, promoted, notes, game_number, card), match_id,
                   headline(score, where) if score else f"**Match over** on {where}",
-                  squad, promoted, pending, card)
+                  squad, promoted, pending, notes, card)
     return recap if card else recap.in_words()

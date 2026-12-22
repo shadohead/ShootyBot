@@ -26,7 +26,7 @@ The bot follows a clean, modular architecture:
 - **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **round_replay.py / replay_chart.py / replay_view.py**: The `/shootyreplay` card, a match's rounds on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them after a match (see "Every Round's Video")
-- **coach.py / coach_view.py**: Private match reviews and goals, `/shootycoach` (see "Coaching")
+- **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap, `/shootycoach` (see "Coaching")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -859,7 +859,7 @@ Rules that are easy to break:
 - **Names are drawn through `match_card.printable`**, which drops what the font can't draw and falls back to the agent.
   A name inside an award goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
-- **What a player did far better than usual** comes from `coach_view.highs` (see "Coaching"); the card goes out without it when that is slow or fails.
+- **The coach's lines in a player's row** (far above usual, far below, how the goal stands) come from `coach_recap.notes` (see "Coaching"); the card goes out without them when that is slow or fails.
 
 ### Round Replays (`/shootyreplay`)
 
@@ -1023,7 +1023,7 @@ In quiet times the same is done for past matches.
 
 `/shootycoach` opens a player's goal: one stat, twenty ranked games, one honest answer.
 **My review** (`coach_view.ReviewButton(match_id)`) shows one match against the player's own usual: Form, what went best and worst, the goal so far, and up to three rounds to watch again.
-`coach.py` is the pure maths, `coach_moments.py` picks the rounds, `coach_store.py` keeps goals, `coach_chart.py` draws and `coach_view.py` builds the cards.
+`coach.py` is the pure maths, `coach_moments.py` picks the rounds, `coach_store.py` keeps goals, `coach_chart.py` draws, `coach_view.py` builds the cards and `coach_recap.py` writes the lines on a recap.
 The measurements behind the rules are in `docs/coaching-design.md`.
 
 - **Everyone is compared with themselves**, in competitive games of 13 rounds or more: their last 100 games, or those in the same role once there are 20 (`Assets.agent_role`).
@@ -1039,10 +1039,19 @@ The measurements behind the rules are in `docs/coaching-design.md`.
   A game waiting for its round analysis holds its place in the block for `GIVE_UP`.
 - **Form is a percentile** of the last 100 analysed games and needs 60.
   Headshot %, ADR and assists per round need no analysis, so goals on those work from the first day.
-- **Lows are private.**
-  Every card is ephemeral and always about whoever pressed, so custom ids (`shooty:review:...`, `shooty:coach:...`) name no player.
-  The public recap only gets `coach_view.highs(match_id, puuids)`: a stat 2.25 spreads above usual both with and without allowing for the scoreline, about one game in ten.
-  `player_goals` is emptied from the public site state (`site_export._STATE_DROP`).
+- **What to work on is public, like what went well.**
+  Say it as something to work on, never as a joke at someone's expense, and never call one game a trend.
+  Cards are written so that anybody can read them: they name the player and never say "you".
+- **A recap's lines** (`coach_recap.notes`, one `Note` each) are the stat furthest above usual, the one furthest below, and the goal.
+  A stat needs `coach.STANDOUT` spreads both with and without allowing for the scoreline, whichever stat it is, so losing badly together gives nobody a line.
+  That is two or three players of five once their games are analysed.
+  A verdict that is due is settled there, after checking for missing games.
+  Up and down differ by shape, not only by colour.
+- **A control changes the goal of whoever pressed it, never someone else's** (`coach_view._change`).
+  Custom ids carry the Discord id of the player a card is about: that player's press changes the card in place, anyone else's opens a private one of their own.
+- **My review opens privately only because five of them would flood the channel.**
+  The Post button on it and on a private goal card shows it to everyone, whatever it says.
+- `player_goals` is emptied from the public site state (`site_export._STATE_DROP`).
 - `coach.finding` names one condition that goes with the goal's stat, and only if it beats 95% of shuffles of the same games.
   Say "goes with", never "because of".
 - `coach_moments` reads the saved replay (`round_replay`), says what happened and asks one question.

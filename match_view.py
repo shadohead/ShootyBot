@@ -12,11 +12,12 @@ painting now is better than a recap that is late.
 
 import asyncio
 import logging
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import discord
 
 import chart_runtime
+from coach_recap import Note
 from match_awards import Award, awards, more, upset
 from match_card import Art, printable, render_card
 from match_facts import Facts, Flow, flow
@@ -74,7 +75,7 @@ def _look_up(match: Dict[str, Any]) -> Optional[Tuple[dict, Facts]]:
 
 
 async def _make_card(match: Dict[str, Any], names: Dict[str, str],
-                     highs: Dict[str, Any]) -> Optional[MatchCard]:
+                     notes: Dict[str, Sequence[Note]]) -> Optional[MatchCard]:
     found = await asyncio.to_thread(_look_up, match)
     if found is None:
         return None
@@ -92,7 +93,7 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
                              [facts.agent[i] for i in squad]))
     picture = await chart_runtime.render(
         render_card, facts, played, squad, called, given,
-        {i: highs[puuids[i]] for i in squad if puuids[i] in highs}, art)
+        {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art)
     lines = [f"{result(played)} on {replay['map']}. {played.story}".strip()]
     for i in squad:
         line = facts.lines[i]
@@ -100,18 +101,19 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
                            for n in (line.kills, line.deaths, line.assists))
         lines.append(f"{called[i]} ({facts.agent[i]}): {numbers}"
                      + (f", {given[i].title}: {given[i].text}" if i in given else ""))
+        lines += [note.words() for note in notes.get(puuids[i], ())]
     return MatchCard(picture.getvalue(), "\n".join(lines)[:1024], facts, played, given,
                      more(facts, squad, called.get, given), upset(facts, team), puuids)
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],
-                     highs: Optional[Dict[str, Any]] = None) -> Optional[MatchCard]:
+                     notes: Optional[Dict[str, Sequence[Note]]] = None) -> Optional[MatchCard]:
     """The card for a match that just ended, or None when it can't be made.
 
     ``names`` are the squad's linked players, PUUID to name. Everyone else on
-    their team is on it too. ``highs`` are the coach's lines, by PUUID."""
+    their team is on it too. ``notes`` are the coach's lines, by PUUID."""
     try:
-        return await asyncio.wait_for(_make_card(match, names, highs or {}), CARD_SECONDS)
+        return await asyncio.wait_for(_make_card(match, names, notes or {}), CARD_SECONDS)
     except asyncio.TimeoutError:
         logging.warning("The match card took too long; posting the recap without it")
     except Exception as e:
