@@ -17,6 +17,7 @@ from help_view import DYNAMIC_ITEMS as HELP_DYNAMIC_ITEMS
 from match_view import DYNAMIC_ITEMS as MATCH_DYNAMIC_ITEMS
 from chart_runtime import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
+from player_view import DYNAMIC_ITEMS as PLAYER_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
 from replay_view import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
 from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
@@ -156,6 +157,8 @@ class ShootyBot(commands.Bot):
         # The queue's buttons and settings, plus the help, setup and Valorant controls.
         self.add_dynamic_items(*QUEUE_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
                                *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
+        # The views of /shootystats and the choices of /shootyleaderboard.
+        self.add_dynamic_items(*PLAYER_DYNAMIC_ITEMS)
         # The recap's stats button and the match page it opens.
         self.add_dynamic_items(*MATCH_DYNAMIC_ITEMS)
         # Trend chart controls carry their whole state in their custom ids, so
