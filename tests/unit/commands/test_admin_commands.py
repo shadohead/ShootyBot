@@ -1,8 +1,6 @@
 """Tests for admin_commands.py"""
 import pytest
-from unittest.mock import Mock, MagicMock, patch, AsyncMock
-import discord
-from discord.ext import commands
+from unittest.mock import MagicMock, patch, AsyncMock
 
 from commands.admin_commands import AdminCommands
 

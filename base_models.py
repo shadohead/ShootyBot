@@ -1,8 +1,7 @@
 """Base models and abstract classes for ShootyBot data management."""
 
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, List, TypeVar, Generic, Set, Union
-import logging
+from typing import Dict, Any, Optional, List, TypeVar, Generic, Set
 
 from utils import get_utc_timestamp, log_error
 

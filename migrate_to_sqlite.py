@@ -116,7 +116,7 @@ def main():
             
             # Show statistics
             stats = database_manager.get_database_stats()
-            print(f"\n📊 Database Statistics:")
+            print("\n📊 Database Statistics:")
             print(f"   • Users: {stats.get('users', 0)}")
             print(f"   • Valorant Accounts: {stats.get('valorant_accounts', 0)}")
             print(f"   • Sessions: {stats.get('sessions', 0)}")

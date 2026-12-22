@@ -2,7 +2,6 @@ import os
 import logging
 from unittest.mock import MagicMock
 
-import pytest
 
 import data_manager as dm
 
