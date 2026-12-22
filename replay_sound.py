@@ -75,16 +75,19 @@ RECORDINGS: Dict[str, Recording] = {
     "defuse": Recording(_INSTANTS + "valorant-defuse.mp3", .1, .82, lead=.6),
 }
 
-# How loud each kind seems, in dB below full scale (see ``_loudness``). Words
-# and chimes say what happened, so they sit above the guns.
-GUN, CHIME, THEIR_CHIME, HEADSHOT = -21, -19, -24, -28
-VOICE, DEVICE, BEEP, BLAST = -18, -24, -32, -19
-# The compressor pulls what stands above a threshold down to a RATIO-th of what
-# it stood out by, at once, and lets go again over RELEASE_MS. Each sound is
-# evened out by itself, above PUNCH times its loudness. The mix as a whole is
-# only held back above BUSY, where sounds pile up.
-PUNCH, BUSY, RATIO, RELEASE_MS, CEILING = 1, .5, 4, 120, .7
-VOLUME = -12                    # dB on the finished mix: turn everything up or down here
+# How loud each kind is next to a gun, in dB (see ``_loudness``). They are close
+# together on purpose, and ``_squeeze`` brings them closer. The spike's beeps
+# repeat, so they stay behind the rest.
+GUN, CHIME, THEIR_CHIME, HEADSHOT = 0, 1, -6, -6
+VOICE, DEVICE, BEEP, BLAST = 0, -3, -12, 0
+VOLUME = -25                    # dB: how loud a gun is. Turn everything up or down here
+PUNCH = 3                       # dB an attack may stand above the sound it belongs to,
+CREST = 8                       # and a single sample above that
+LIFT = 6                        # dB: how far quiet moments are brought up
+ASIDE = -5                      # dB: what a chime or the announcer goes over steps back
+BASS = -10                      # dB: for what is below 200 Hz, which a phone can't play
+BLOCK = RATE // 200             # samples; loudness is watched 5 ms at a time
+RELEASE_MS = 60                 # how fast what was held down comes back up
 CHIME_MS = 90                   # after the shot, which would otherwise bury it
 LINE_MS = 500                   # after what it is about
 PATIENCE_MS = 1_200             # a line that would come later than this is dropped
@@ -221,8 +224,8 @@ def made(name: str):
         return noise * np.hanning(len(noise))
     if name == "explosion":
         t = np.arange(int(2.6 * RATE)) / RATE
-        return (_noise(2.6, 20, 260) * np.exp(-t / .6) + .5 * _noise(2.6, 300, 4_000)
-                * np.exp(-t / .12) + .6 * np.sin(2 * np.pi * 42 * t) * np.exp(-t / .5))
+        return (_noise(2.6, 20, 260) * np.exp(-t / .6) + .8 * _noise(2.6, 300, 4_000)
+                * np.exp(-t / .3) + .5 * np.sin(2 * np.pi * 42 * t) * np.exp(-t / .5))
     if name == "shot" or name in GUNS:
         t = np.arange(int(.4 * RATE)) / RATE
         return (_noise(.4, 60, 3_500) * np.exp(-t / .05)
@@ -237,40 +240,94 @@ def made(name: str):
 # The track
 # ---------------------------------------------------------------------------
 
+def _gain(db: float) -> float:
+    return 10 ** (db / 20)
+
+
+def _filter(samples, curve):
+    """``samples`` with every pitch ``curve(hz)`` times as strong."""
+    import numpy as np
+    done, room = np.empty(len(samples), np.float32), RATE // 10
+    for at in range(0, len(samples), 5 * RATE):             # to stay small
+        first = max(0, at - room)
+        part = samples[first:at + 5 * RATE + room]
+        count = 1 << (len(part) + room).bit_length()
+        changed = np.fft.irfft(np.fft.rfft(part, count) * curve(np.fft.rfftfreq(count, 1 / RATE)))
+        done[at:at + 5 * RATE] = changed[at - first:][:min(5 * RATE, len(samples) - at)]
+    return done
+
+
+def _power(samples):
+    """How much of a sound gets through in every BLOCK, on a phone, which is
+    much what an ear makes of it at a sensible volume: little of the bass and a
+    bit more of the treble."""
+    import numpy as np
+    heard = _filter(samples, lambda hz: (
+        hz ** 2 / (hz ** 2 + 150 ** 2)
+        * np.sqrt((1 + 2.5 * (hz / 1_500) ** 4) / (1 + (hz / 1_500) ** 4))))
+    return np.add.reduceat(heard ** 2, np.arange(0, len(samples), BLOCK)) / BLOCK
+
+
+def _moments(samples):
+    """The same over the quarter of a second around each BLOCK."""
+    import numpy as np
+    return np.convolve(_power(samples), np.ones(50) / 50, "same")
+
+
 def _loudness(samples) -> float:
-    """How loud a sound seems, in dB: its loudest 400 ms, weighted like hearing,
-    much as ITU-R BS.1770 measures it. By its sharpest instant alone a long,
-    heavy gun would come out far louder than a short one."""
+    """How loud a sound seems, in dB: its loudest quarter of a second."""
     import numpy as np
-    window = RATE * 2 // 5
-    count = len(samples) + 2 * window
-    hz = np.fft.rfftfreq(count, 1 / RATE)
-    treble = (hz / 1_500) ** 4
-    curve = hz ** 2 / (hz ** 2 + 38 ** 2) * np.sqrt((1 + 2.5 * treble) / (1 + treble))
-    power = np.cumsum(np.fft.irfft(np.fft.rfft(samples, count) * curve, count) ** 2)
-    return float(10 * np.log10((power[window:] - power[:-window]).max() / window + 1e-12))
+    return float(10 * np.log10(_moments(samples).max() + 1e-12))
 
 
-def _compress(track, threshold: float) -> None:
-    """Pull the peaks of ``track`` down, in place."""
+def _ride(track, gains) -> None:
+    """Turn ``track`` up and down, in place, by a gain for every BLOCK."""
     import numpy as np
-    block = RATE // 200                         # 5 ms
-    peaks = np.maximum.reduceat(np.abs(track), np.arange(0, len(track), block))
-    gains = np.maximum(peaks / threshold, 1) ** (1 / RATIO - 1)
-    gains = np.minimum(gains, np.append(gains[1:], 1))      # down before the peak arrives
-    back, gain = 1 - np.exp(-5 / RELEASE_MS), 1.0
-    for i, wanted in enumerate(gains):
-        gain = gains[i] = min(wanted, gain + (1 - gain) * back)
-    middles = (np.arange(len(gains)) + .5) * block
-    for at in range(0, len(track), RATE):       # a second at a time, to stay small
+    middles = (np.arange(len(gains)) + .5) * BLOCK
+    for at in range(0, len(track), RATE):                   # to stay small
         part = track[at:at + RATE]
         part *= np.interp(np.arange(at, at + len(part)), middles, gains).astype(np.float32)
 
 
-def _level(samples):
-    """Even the sound's peaks out and bring it to a loudness of 0 dB."""
-    _compress(samples, PUNCH * 10 ** (_loudness(samples) / 20))
-    return samples * 10 ** (-_loudness(samples) / 20)
+def _hold(track, limit: float) -> None:
+    """Turn ``track`` down, in place, wherever it would hit harder than ``limit``
+    dB: just before it does, and back up slowly, so nothing clips or clicks."""
+    import numpy as np
+    peaks = np.maximum.reduceat(np.abs(track), np.arange(0, len(track), BLOCK))
+    hits = np.maximum(np.sqrt(_power(track)), peaks * _gain(-CREST))
+    gains = np.pad(_gain(limit) / np.maximum(hits, _gain(limit)), 1, mode="edge")
+    gains = np.minimum(np.minimum(gains[:-2], gains[1:-1]), gains[2:])
+    back, gain = 1 - np.exp(-1000 * BLOCK / RATE / RELEASE_MS), 1.0
+    for i, wanted in enumerate(gains):
+        gain = gains[i] = min(wanted, gain + (1 - gain) * back)
+    _ride(track, gains)
+
+
+def _squeeze(track) -> None:
+    """Halve, in place, how many dB each quarter of a second is away from a gun:
+    less where sounds pile up, more where little is heard."""
+    import numpy as np
+    _ride(track, np.minimum(np.maximum(_moments(track), 1e-9) ** -.25, _gain(LIFT)))
+
+
+def _even(samples):
+    """A sound as loud as every other, at 0 dB, whose attack doesn't stand out."""
+    samples = _filter(samples, lambda hz: (
+        (_gain(BASS / 2) + 1j * hz / 200) / (1 + 1j * hz / 200)) ** 2)
+    for _ in range(3):                          # a softer attack makes it quieter
+        _hold(samples, _loudness(samples) + PUNCH)
+    return samples * _gain(-_loudness(samples))
+
+
+def _step_aside(track, start: int, count: int) -> None:
+    """Turn down what is in ``track`` while something that matters more plays."""
+    import numpy as np
+    ramp = RATE // 20
+    first = max(0, start - ramp)
+    part = track[first:max(first, start + count + 4 * ramp)]
+    part *= np.interp(np.arange(first, first + len(part)),
+                      (start - ramp, start, start + count, start + count + 4 * ramp),
+                      (1, _gain(ASIDE), _gain(ASIDE), 1)).astype(np.float32)
 
 
 def save(path: str, heard: List[Cue], seconds: float,
@@ -280,7 +337,8 @@ def save(path: str, heard: List[Cue], seconds: float,
     import numpy as np
     track = np.zeros(round(seconds * RATE), np.float32)
     ready = {}
-    for cue in heard:
+    # The announcer goes over chimes, and chimes over everything else.
+    for cue in sorted(heard, key=lambda c: (c.sound in LINES, c.sound in CHIMES, c.at)):
         if cue.sound not in ready:
             data = recording(cue.sound) if cue.sound in RECORDINGS else None
             samples = (np.frombuffer(data, np.int16).astype(np.float32) / 32768 if data
@@ -290,23 +348,27 @@ def save(path: str, heard: List[Cue], seconds: float,
                 # No clicks where it was cut.
                 fade = min(len(samples), RATE // (4 if cue.sound in GUNS else 12))
                 samples[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-                samples = _level(samples)
+                samples = _even(samples)
             ready[cue.sound] = samples, (RECORDINGS[cue.sound].lead if data else 0)
         samples, lead = ready[cue.sound]
         if samples is None:
             continue
         start = round((cue.at / 1000 - lead) * RATE)
+        if cue.sound in LINES:
+            _step_aside(track, start, len(samples))
+        elif cue.sound in CHIMES:               # only until the next kill can come
+            _step_aside(track, start, RATE // 2)
         part = samples[max(0, -start):max(0, len(track) - start)]
         start = max(0, start)
-        track[start:start + len(part)] += part * 10 ** (cue.level / 20)
+        track[start:start + len(part)] += part * _gain(cue.level)
     fade = min(len(track), RATE // 3)
     track[len(track) - fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-    _compress(track, BUSY)
-    volume = 32767 * 10 ** (VOLUME / 20)
+    _squeeze(track)
+    _hold(track, PUNCH)                         # together they hit no harder than one
     with wave.open(path, "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(RATE)
         for at in range(0, len(track), RATE):
-            part = np.clip(track[at:at + RATE], -CEILING, CEILING) * volume
+            part = track[at:at + RATE] * (32767 * _gain(VOLUME))
             out.writeframes(part.astype("<i2").tobytes())
