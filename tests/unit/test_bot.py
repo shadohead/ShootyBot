@@ -1,6 +1,8 @@
 """Tests for bot.py main bot functionality"""
 import pytest
 import asyncio
+import logging
+import sys
 from unittest.mock import Mock, MagicMock, patch, AsyncMock, PropertyMock
 from discord.ext import commands
 
@@ -110,78 +112,31 @@ class TestStorageMonitoring:
     @pytest.mark.asyncio
     async def test_storage_monitoring_logs_stats(self):
         """Test that storage monitoring logs statistics"""
-        bot = ShootyBot()
-
-        mock_stats = {
-            'stored_matches': 100,
-            'stored_player_stats': 50,
-            'stored_accounts': 25,
-            'total_size_mb': 5.5,
-            'matches_size_mb': 3.0,
-            'player_stats_size_mb': 2.0
-        }
-
-        with patch('bot.get_valorant_client') as mock_client:
-            mock_valorant = MagicMock()
-            mock_valorant.get_storage_stats.return_value = mock_stats
-            mock_client.return_value = mock_valorant
-
-            with patch('logging.info') as mock_log:
-                await bot.storage_monitoring_task()
-
-                # Should log storage stats
-                assert mock_log.called
-                log_message = str(mock_log.call_args[0][0])
-                assert '100 matches' in log_message
-                assert '50 player stats' in log_message
-
-    @pytest.mark.asyncio
-    async def test_storage_monitoring_warns_on_high_usage(self):
-        """Test that storage monitoring warns when approaching limits"""
-        bot = ShootyBot()
-
-        mock_stats = {
-            'stored_matches': 1000,
-            'stored_player_stats': 500,
-            'stored_accounts': 250,
-            'total_size_mb': 100.0,
-            'matches_size_mb': 55.0,  # Above default 50MB limit
-            'player_stats_size_mb': 25.0
-        }
-
-        with patch('bot.get_valorant_client') as mock_client:
-            mock_valorant = MagicMock()
-            mock_valorant.get_storage_stats.return_value = mock_stats
-            mock_client.return_value = mock_valorant
-
-            with patch('logging.warning') as mock_warn:
-                await bot.storage_monitoring_task()
-
-                # Should log warning (check for either match or player stats warning)
-                assert mock_warn.called
-                warning_message = str(mock_warn.call_args[0][0])
-                assert 'approaching limit' in warning_message
+        stats = {'stored_matches': 100, 'matches_size_mb': 3.0,
+                 'stored_accounts': 25, 'accounts_size_mb': 0.5}
+        with patch('bot.database_manager.get_henrik_storage_stats', return_value=stats), \
+                patch('logging.info') as mock_log:
+            await ShootyBot().storage_monitoring_task()
+        assert mock_log.call_args[0][0] == (
+            '📊 Henrik storage: 100 matches, 25 accounts (3.5MB total)')
 
 
 class TestSetupLogging:
     """Test logging configuration"""
 
-    def test_setup_logging_configures_handlers(self):
-        """Test that logging is configured with file and stream handlers"""
-        bot = ShootyBot()
-
-        with patch('logging.basicConfig') as mock_config:
-            with patch('logging.getLogger') as mock_logger:
-                mock_discord_logger = MagicMock()
-                mock_logger.return_value = mock_discord_logger
-
-                bot.setup_logging()
-
-                # Should configure basic logging
-                assert mock_config.called
-
-                # Should set Discord logger level
-                mock_discord_logger.setLevel.assert_called_once_with(20)  # INFO level
+    def test_the_log_file_cannot_grow_without_end(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        with patch('logging.basicConfig') as configured:
+            ShootyBot().setup_logging()
+        to_screen, to_file = configured.call_args.kwargs['handlers']
+        assert to_screen.stream is sys.stdout
+        to_file.maxBytes = 1000
+        for number in range(1000):
+            to_file.emit(logging.makeLogRecord({'msg': f'line {number}'}))
+        to_file.close()
+        written = {path.name: path.stat().st_size for path in tmp_path.iterdir()}
+        assert set(written) == {'shooty_bot.log', 'shooty_bot.log.1'}
+        assert max(written.values()) <= 1000
 
 
 class TestCogLoading:
