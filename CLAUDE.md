@@ -928,11 +928,19 @@ Rules that are easy to break:
   No recording was found for the headshot ping, the spike's beeps, its explosion or a knife, so those are made in `made`.
 - **A missing sound never costs anyone a video.**
   Without a recording a gun or chime falls back to one made here and anything else is silent, and if mixing fails the video is silent.
-- **Loudness is set by ear-weighted level, never by peak** (`replay_sound._loudness`).
-  By peak, long heavy guns such as the Operator came out twice as loud as the rest.
-  Each sound is compressed and levelled by itself, so the constants in dB at the top of the file are what is heard, and the whole mix is compressed again only where sounds pile up.
-  To make everything louder or quieter change only `VOLUME`, which leaves the balance alone.
-  It is low on purpose: louder was tried twice and was too loud.
+- **Every sound is made equally loud as a phone plays it, and no attack may stand out** (`replay_sound._even`).
+  The owner said three times that some sounds were far too loud, and turning everything down didn't help.
+  The usual measure (ITU-R BS.1770) had them level, but it counts deep bass nearly in full over 400 ms: on a phone the guns came out 9 dB apart and the announcer up to 7 dB over a typical one, and a Spectre's first 5 ms stood 13 dB over its own body where an Operator's stood 3.
+  So `_power` hears little of the bass, `_loudness` takes the loudest quarter of a second, and `_hold` keeps an attack within `PUNCH` dB of its sound.
+- **The mix is squeezed as a whole too**: `_squeeze` halves how many dB each moment is away from a gun, and a last `_hold` lets stacked sounds hit no harder than one.
+  The levels at the top of the file go in before that, so a change of 2 dB there is heard as about 1.
+- **Rounds are not normalised one by one, on purpose.**
+  The same sound has the same level in every video, which already puts the loudest moment of every round within about 1 dB and the average within about 1 LU either way.
+  Matching the averages would make the guns louder in a round full of quiet beeps.
+- **To make everything louder or quieter change only `VOLUME`**, which leaves the balance alone.
+  Rounds come out near -28.5 LUFS measured as mono (about 3 more over two speakers), halfway between the version that was "still too loud" and the one 12 dB below it.
+  Check a change with `ffmpeg -i round.mp4 -af ebur128=peak=true -f null -`, and by the loudest 10 ms, not the average alone.
+- **What matters more pushes the rest aside** (`_step_aside`): guns step back under a chime, and everything steps back under the announcer.
 - **The kill chime steps up with each kill by the same player in the round**, for both teams, with the other team's quieter.
   The announcer speaks for whoever won, one line at a time, and a late line is dropped rather than talking over the next.
 - Bump `replay_assets.SOUND_VERSION` when a source or cut in `RECORDINGS` changes, or bots keep playing the old one.
