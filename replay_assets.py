@@ -1,7 +1,8 @@
-"""Minimap art and agent, weapon and armour icons for replays, from valorant-api.com.
+"""Minimap art, icons and sounds for replays.
 
-Everything is cached under ``DATA_DIR/replay_assets`` and read from there, so
-a picture needs the network only the first time something appears.
+Pictures come from valorant-api.com, and ``replay_sound`` says where each sound
+does. Everything is cached under ``DATA_DIR/replay_assets`` and read from there,
+so a replay needs the network only the first time something appears.
 Blocking: call it from the replay worker thread.
 """
 
@@ -9,6 +10,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import tempfile
 import time
 from io import BytesIO
@@ -17,17 +19,24 @@ from typing import NamedTuple, Optional
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+import certifi
+
 import config
+from replay_sound import RATE, RECORDINGS, Recording
 
 API = "https://valorant-api.com/v1/"
 IMAGE_HOST = "media.valorant-api.com"
+PREVIEW_HOST = "valorant.dyn.riotcdn.net"
 RETRY_SECONDS = 3_600           # between index refreshes, including failed ones
 IMAGE_RETRY_SECONDS = 300       # after an image fails, so an outage can't stall every draw
 MAX_INDEX_BYTES = 16_000_000    # the weapon list carries every skin
 MAX_IMAGE_BYTES = 4_000_000
+MAX_SOUND_BYTES = 1_000_000
+SOUND_SECONDS = 30              # to fetch and cut one
 ICON_PIXELS = 128
 MAP_PIXELS = 1024
 INDEX_VERSION = 2               # what parse_index keeps
+SOUND_VERSION = 1               # bump when a recording's source or cut changes
 _UUID = re.compile(r"[0-9a-f-]{36}")
 _TRANSFORM = ("xMultiplier", "yMultiplier", "xScalarToAdd", "yScalarToAdd")
 
@@ -44,6 +53,30 @@ def _get(url: str, limit: int) -> bytes:
     if len(data) > limit:
         raise ValueError(f"{url} is larger than {limit} bytes")
     return data
+
+
+def _cut(recording: Recording, get) -> bytes:
+    """The part of a recording to keep, as 16-bit mono."""
+    if _UUID.fullmatch(recording.source):       # only the part needed is downloaded
+        level = json.loads(get(f"{API}weapons/skinlevels/{recording.source}", MAX_IMAGE_BYTES))
+        video, data = level["data"]["streamedVideo"], None
+        url = urlparse(video)
+        if url.scheme != "https" or url.hostname != PREVIEW_HOST:
+            raise ValueError(f"unexpected video host {url.hostname}")
+        source = ["-protocol_whitelist", "https,tls,tcp", "-rw_timeout", "10000000",
+                  "-tls_verify", "1", "-ca_file", certifi.where(), "-f", "mp4", "-i", video]
+    else:
+        data = get(recording.source, MAX_SOUND_BYTES)
+        source = ["-f", "mp3", "-i", "pipe:0"]
+    cut = subprocess.run(
+        ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error",
+         "-ss", str(recording.start), "-t", str(recording.length), *source,
+         "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"],
+        input=data, stdin=subprocess.DEVNULL if data is None else None,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=SOUND_SECONDS)
+    if cut.returncode or not cut.stdout:
+        raise RuntimeError(cut.stderr.decode(errors="replace").strip()[:500] or "no sound in it")
+    return cut.stdout
 
 
 def _key(name) -> str:
@@ -111,6 +144,28 @@ class Assets:
     def armour_icon(self, name):
         entry = self._find("armour", name)
         return entry and self._image("armour", entry, None)
+
+    def sound(self, name) -> Optional[bytes]:
+        """A recording as 16-bit mono at ``replay_sound.RATE``."""
+        recording = RECORDINGS[name]
+        file = f"sound{SOUND_VERSION}-{name.replace(' ', '-')}.s16"
+        try:
+            return (self.folder / file).read_bytes()
+        except OSError:
+            pass
+        # One that can't be reached holds up the video once, not for every sound.
+        source = ("previews" if _UUID.fullmatch(recording.source)
+                  else urlparse(recording.source).hostname)
+        if time.time() - self._failed.get(source, 0) < IMAGE_RETRY_SECONDS:
+            return None
+        try:
+            data = _cut(recording, self._get)
+        except Exception as e:
+            logging.warning("Could not fetch the sound %r: %s", name, e)
+            self._failed[source] = time.time()
+            return None
+        self._write(file, data)
+        return data
 
     def _find(self, kind, name):
         """Look a name up, refreshing the index once when it is new to us."""
