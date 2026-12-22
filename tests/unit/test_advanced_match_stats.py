@@ -226,36 +226,3 @@ class TestAdvancedRowStats:
             assert extra[key] is None, key
         # Ability casts are a match-level field and stay known
         assert extra['ability_casts'] == 19
-
-
-class TestAggregateExtras:
-    def test_aggregate_folds_extras(self, client):
-        match = build_advanced_match()
-        row1 = client.build_match_stats_row(match, 'A1')
-        row2 = client.build_match_stats_row(match, 'A1')
-        row2['extra'] = dict(row2['extra'])
-        row2['extra']['fastest_kill_ms'] = 3000
-        row2['extra']['longest_kill_distance'] = 2000
-        row2['extra']['most_expensive_death'] = 3900
-
-        stats = client.aggregate_match_rows([row1, row2])
-
-        assert stats['plants'] == 2
-        assert stats['defuses'] == 2
-        assert stats['ninja_defuses'] == 2
-        assert stats['money_spent'] == 2 * 5300
-        assert stats['friendly_fire_damage'] == 300
-        assert stats['afk_rounds'] == 2
-        assert stats['ability_casts'] == 38
-        assert stats['fastest_kill_ms'] == 3000          # min of 10000 / 3000
-        assert stats['longest_kill_distance'] == 4500    # max of 4500 / 2000
-        assert stats['most_expensive_death'] == 5700     # max of 5700 / 3900
-        assert stats['clutches_attempted']['1v2'] == 2
-        assert stats['clutches_won']['1v2'] == 2
-
-    def test_aggregate_tolerates_rows_without_extra(self, client):
-        row = client.build_match_stats_row(build_advanced_match(), 'A1')
-        legacy_row = {k: v for k, v in row.items() if k != 'extra'}
-        stats = client.aggregate_match_rows([row, legacy_row])
-        assert stats['plants'] == 1
-        assert stats['total_matches'] == 2

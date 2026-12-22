@@ -267,15 +267,10 @@ async def repost_party_message(message, context):
 
 async def track_session_participation(context, user) -> None:
     """Record that ``user`` joined the current session."""
-    session = data_manager.sessions.get(context.current_session_id) if context.current_session_id else None
+    session = data_manager.get_session(context.current_session_id) if context.current_session_id else None
     if not session:
         return
     session.add_participant(user.id)
-    data_manager.save_session(session.session_id)
-
-    user_data = data_manager.get_user(user.id)
-    user_data.add_session_to_history(session.session_id)
-    data_manager.save_user(user.id)
     logging.info(f"Tracked participation for {user.name} in session {session.session_id}")
 
 

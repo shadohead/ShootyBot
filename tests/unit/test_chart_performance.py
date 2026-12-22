@@ -163,8 +163,8 @@ def test_row_cache_keeps_only_the_most_recent_accounts(db):
 @pytest.mark.parametrize('write', ['light', 'single rich', 'bulk rich'])
 def test_committed_writes_refresh_only_affected_accounts(db, write):
     db.store_player_match_light_bulk([(p, MATCH, light()) for p in (PLAYER, 'other')])
-    db.store_player_match_stats(PLAYER, MATCH, {'kast_rounds': 5, 'extra': {'analysis_version': trends.ANALYSIS_VERSION,
-                                              'analysis_valid': True}})
+    db.store_player_match_stats_bulk([(PLAYER, MATCH, {'kast_rounds': 5, 'extra': {'analysis_version': trends.ANALYSIS_VERSION,
+                                              'analysis_valid': True}})])
     before = db.get_trend_rows([PLAYER])
     other = db.get_trend_rows(['other'])
     rich = {'kast_rounds': 15, 'extra': {'atk_rounds': 10, 'analysis_version': trends.ANALYSIS_VERSION,
@@ -172,7 +172,7 @@ def test_committed_writes_refresh_only_affected_accounts(db, write):
     if write == 'light':
         assert db.store_player_match_light_bulk([(PLAYER, MATCH, light(kills=42))]) == 1
     elif write == 'single rich':
-        assert db.store_player_match_stats(PLAYER, MATCH, rich)
+        assert db.store_player_match_stats_bulk([(PLAYER, MATCH, rich)])
     else:
         assert db.store_player_match_stats_bulk([(PLAYER, MATCH, rich)]) == 1
 
@@ -197,8 +197,7 @@ def test_skipped_and_rolled_back_writes_preserve_cached_rows(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('path', ['backfill', 'stats discovery', 'stats fallback'])
-async def test_rich_writers_refresh_previously_cached_light_history(db, monkeypatch, path):
+async def test_the_backfill_refreshes_previously_cached_light_history(db, monkeypatch):
     db.store_player_match_light_bulk([(PLAYER, MATCH, light())])
     before = db.get_trend_rows([PLAYER])
     monkeypatch.setattr('valorant_client.database_manager', db)
@@ -206,16 +205,9 @@ async def test_rich_writers_refresh_previously_cached_light_history(db, monkeypa
     client = ValorantClient()
     match = build_full_match()
     client.fetch_match = AsyncMock(return_value=match)
-    if path == 'backfill':
-        monkeypatch.setattr('match_backfill.database_manager', db)
-        client.schedule_rich_backfill(before)
-        await client.backfill._task
-    else:
-        client.get_account_info = AsyncMock(return_value={'puuid': PLAYER})
-        ids = [MATCH] if path == 'stats discovery' else []
-        client._discover_recent_match_ids = AsyncMock(return_value=ids)
-        client.get_match_history = AsyncMock(return_value=[match])
-        assert (await client.get_player_stats('User', 'TAG'))['total_matches'] == 1
+    monkeypatch.setattr('match_backfill.database_manager', db)
+    client.schedule_rich_backfill(before)
+    await client.backfill._task
     after = db.get_trend_rows([PLAYER])
     assert not before[0]['has_rich'] and after[0]['has_rich']
     assert after.generations != before.generations
@@ -245,18 +237,15 @@ async def test_light_sync_refreshes_cached_history(db, monkeypatch, force):
         (MATCH, 'deathmatch' if force else 'competitive')]
 
 
-def test_unlink_and_henrik_cleanup_do_not_delete_cached_trend_history(db):
+def test_unlinking_does_not_delete_trend_history(db):
     assert db.link_valorant_account(1, 'Player', 'NA1', PLAYER)
     db.store_player_match_light_bulk([(PLAYER, MATCH, light())])
-    db.store_player_match_stats(PLAYER, MATCH, {'kast_rounds': 5, 'extra': {'analysis_version': trends.ANALYSIS_VERSION,
-                                              'analysis_valid': True}})
-    assert db.store_match(MATCH, build_full_match())
+    db.store_player_match_stats_bulk([(PLAYER, MATCH, {'kast_rounds': 5, 'extra': {'analysis_version': trends.ANALYSIS_VERSION,
+                                              'analysis_valid': True}})])
     before = db.get_trend_rows([PLAYER])
 
     assert db.remove_valorant_account(1, 'Player', 'NA1')
     assert db.get_trend_tracked_accounts() == []
-    assert db.clear_all_henrik_storage()
-    assert db.get_stored_match(MATCH) is None
 
     after = db.get_trend_rows([PLAYER])
     assert after.generations == before.generations

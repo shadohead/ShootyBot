@@ -1,11 +1,10 @@
 import logging
 import time
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
-from filelock import FileLock
 import discord
-from config import DEFAULT_SHOOTY_ROLE_CODE, DEFAULT_PARTY_SIZE, CHANNEL_DATA_FILE, DATA_DIR
+from config import DEFAULT_SHOOTY_ROLE_CODE, DEFAULT_PARTY_SIZE
 from database import database_manager
-from utils import ensure_directory_exists, log_error
+from utils import log_error
 
 class ShootyContext:
     """Manages the state for a single channel's party session"""
@@ -112,9 +111,6 @@ class ShootyContext:
         # Remove from fullstack if they were there
         self.bot_fullstack_user_set.discard(user)
         self.bot_soloq_user_set.add(user)
-    
-    def is_soloq_user(self, user: str) -> bool:
-        return user in self.bot_soloq_user_set
     
     def remove_soloq_user(self, user: str) -> None:
         self.bot_soloq_user_set.discard(user)
@@ -286,35 +282,11 @@ class ShootyContext:
             'reaction_users': {emoji: sorted(ids) for emoji, ids in self.reaction_users.items()},
         }
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert persistent data to dictionary for JSON storage"""
-        return {
-            'role_code': self.role_code,
-            'game_name': self.game_name,
-            'party_max_size': self.party_max_size,
-            'voice_channel_id': self.voice_channel_id,
-            'current_st_message_id': self.current_st_message_id
-        }
-    
-    @classmethod
-    def from_dict(cls, channel_id: int, data: Dict[str, Any]) -> 'ShootyContext':
-        """Create context from dictionary data"""
-        context = cls(channel_id)
-        context.role_code = data.get('role_code', DEFAULT_SHOOTY_ROLE_CODE)
-        context.game_name = data.get('game_name')
-        context.party_max_size = data.get('party_max_size', DEFAULT_PARTY_SIZE)
-        context.voice_channel_id = data.get('voice_channel_id')
-        context.current_st_message_id = data.get('current_st_message_id')
-        return context
-
-
 class ContextManager:
     """Manages all ShootyContext instances and handles persistence"""
     
     def __init__(self) -> None:
         self.contexts = {}
-        self.lock = FileLock(f"{CHANNEL_DATA_FILE}.lock")
-        self.load_all_contexts()
     
     def get_context(self, channel_id: int) -> ShootyContext:
         """Get or create context for a channel"""
@@ -332,14 +304,6 @@ class ContextManager:
             if channel is not None:
                 yield channel, context
 
-    def load_all_contexts(self) -> None:
-        """Load all contexts from database (kept for compatibility)"""
-        ensure_directory_exists(DATA_DIR)
-        
-        # Contexts are now loaded on-demand from database
-        # This method is kept for compatibility
-        logging.info("Using SQLite database for context storage")
-    
     def load_context_data(self, channel_id: int) -> Optional[Dict[str, Any]]:
         """Load data for a specific context from database"""
         try:
@@ -394,21 +358,5 @@ class ContextManager:
                 log_error(f"saving context {channel_id} during save_all", e)
         logging.info(f"Saved {saved_count}/{len(self.contexts)} contexts")
     
-    def _write_json_atomic(self, data: Dict[str, Any]) -> bool:
-        """Write JSON data atomically (legacy method, kept for compatibility)"""
-        # This method is no longer used but kept for compatibility
-        pass
-
-
 # Global context manager instance
 context_manager = ContextManager()
-
-
-def get_shooty_context_from_channel_id(channel_id: int) -> ShootyContext:
-    """Helper function for backward compatibility"""
-    return context_manager.get_context(channel_id)
-
-
-def to_names_list(user_set: Set[str]) -> List[str]:
-    """Helper function to convert user set to list of names"""
-    return [user.name for user in user_set]

@@ -113,7 +113,7 @@ def test_warmup_eligible_counts_gate_each_metric():
     assert insight_chart.render_warmup(result._replace(metrics=[metrics['win']]), 'T') is None
 
 
-def test_missing_rounds_are_unavailable_in_storage_and_aggregate(client, db):
+def test_missing_rounds_are_unavailable_in_storage(client, db):
     match = build_full_match(player_puuid='p1')
     match['rounds'] = []
     with patch('valorant_client.database_manager', db):
@@ -123,12 +123,6 @@ def test_missing_rounds_are_unavailable_in_storage_and_aggregate(client, db):
     assert saved['kast_rounds'] is None and saved['rounds_survived'] is None
     assert trends.STATS['surv'].compute(trends.accumulate([saved])) is None
     assert trends.needs_analysis(saved)
-    raw = client.build_match_stats_row(match, 'p1')
-    measured = client.build_match_stats_row(build_full_match(player_puuid='p1'), 'p1')
-    totals = client.aggregate_match_rows([raw, measured])
-    assert totals['kast_percentage'] == 100
-    assert totals['survival_rate'] == 100  # neither round contains the player's death
-    assert totals['analysed_matches'] == 1
 
 
 def test_survival_includes_kill_and_assist_rounds(client):
@@ -139,7 +133,6 @@ def test_survival_includes_kill_and_assist_rounds(client):
         {'victim_puuid': 'other', 'assistants': [{'puuid': 'p1'}]}]
     result = client.build_match_stats_row(match, 'p1')
     assert result['rounds_survived'] == result['kast_rounds'] == 2
-    assert client.aggregate_match_rows([result])['survival_rate'] == 100
 
 
 @pytest.mark.parametrize('mode,expected', [('swiftplay', (1, 2)), ('spikerush', (None, None)),
@@ -158,7 +151,7 @@ async def test_old_analysis_reprocessed_with_or_without_raw_cache(client, db, ca
     match = build_full_match(player_puuid='p1')
     old = client.build_match_stats_row(match, 'p1')
     old['extra'].update(analysis_version=0, analysis_valid=True)
-    db.store_player_match_stats('p1', 'match-1', old)
+    db.store_player_match_stats_bulk([('p1', 'match-1', old)])
     db.store_player_match_light_bulk([('p1', 'match-1', client.light_row_from_match(match, 'p1'))])
     if cached:
         db.store_match('match-1', match)

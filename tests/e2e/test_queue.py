@@ -324,6 +324,24 @@ async def test_ending_leaves_nothing_to_press(server, launch, how):
             await server.until(lambda: 'over' in text_of(panel), "the open panel says so")
 
 
+async def test_a_session_from_before_a_restart_still_counts_and_ends(server, launch):
+    """Nobody who joined after a restart was in the session, and /stend left it
+    open in the history forever."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.react(ALEX, queue, '👍')
+        await server.until(lambda: 'alex' in text_of(queue), "joined")
+        await settled(client)
+    async with launch() as client:
+        session = client.contexts.get_context(CHANNEL).current_session_id
+        await server.react(SAM, queue, '👍')
+        await server.until(lambda: 'sam' in text_of(queue), "joined after the restart")
+        await settled(client)
+        await server.slash(MING, 'stend')
+        await server.until(lambda: client.db.get_session(session)['end_time'], "the end")
+        assert set(client.db.get_session(session)['participants']) == {MING, ALEX, SAM}
+
+
 async def test_failed_send_keeps_the_running_queue(server, launch):
     async with launch() as client:
         queue = await open_queue(server)
@@ -777,3 +795,14 @@ async def test_an_old_fitness_queue_gets_no_match_recaps(server, launch, monkeyp
         await recap_posts.RecapPosts(client).post(guild, {}, [{'member': p} for p in players])
         posts = [path for method, path in server.requests if method == 'POST' and path.endswith('/messages')]
         assert [f'/channels/{where}/messages' in path for path in posts] == [True] * (where is not None)
+
+
+async def test_an_unlinked_account_is_gone_at_once(server, played):
+    """It used to stay until the next restart."""
+    async with played() as client:
+        assert valorant_client.get_linked_account(ALEX)
+        state = await server.slash(ALEX, 'shootyunlink')
+        await server.until(lambda: state['followups'] or state['responses'], "the answer")
+        assert not client.db.get_user(ALEX)['valorant_accounts']
+        assert valorant_client.get_linked_account(ALEX) is None
+        assert valorant_client.get_all_linked_accounts(ALEX) == []

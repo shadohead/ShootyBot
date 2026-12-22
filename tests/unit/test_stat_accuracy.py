@@ -173,12 +173,6 @@ class TestSelfDeathsAreNotKills:
         row = row_for(client, [make_round(kills=events)])
         assert row['weapon_kills'] == {'Sheriff': 1}
 
-    def test_enemy_kills_by_round_is_the_shared_count(self):
-        match = make_match([make_round(kills=FOUR_KILLS_THEN_SELF_DEATH),
-                            make_round(kills=[kill('B1', 'R1', 5000)])])
-        assert ValorantClient.enemy_kills_by_round(match) == [{'R1': 4}, {'B1': 1}]
-
-
 # --- KAST -----------------------------------------------------------------------
 
 class TestKastAssists:
@@ -267,17 +261,6 @@ class TestClutches:
         flagged_off['bomb_defused'] = False
         assert ValorantClient._real_defuse_time(flagged_off) is None
 
-    def test_aggregate_clutch_totals_include_1v1(self, client):
-        rows = [row_for(client, [make_round(kills=last_one_standing(30000))])
-                for _ in range(2)]
-        lost = row_for(client, [make_round(kills=last_one_standing(30000), winner='Blue')],
-                       red_won=False, blue_won=True)
-        stats = client.aggregate_match_rows(rows + [lost])
-        assert stats['clutches_attempted']['1v1'] == 3
-        assert stats['clutches_won']['1v1'] == 2
-        assert stats['clutch_success_rate'] == pytest.approx(200 / 3)
-
-
 # --- friendly fire, AFK, ability casts, shots ---------------------------------
 
 class TestMeasuredFromRounds:
@@ -322,15 +305,11 @@ class TestMeasuredFromRounds:
         match['players']['all_players'][0]['ability_casts'] = ability_casts
         row = client.build_match_stats_row(match, 'R1')
         assert row['extra']['ability_casts'] == expected
-        assert client.aggregate_match_rows([row])['ability_casts'] == expected
 
     def test_shots_fired_is_never_measured(self, client):
         row = row_for(client, [make_round()],
                       scoreboard={'R1': {'headshots': 3, 'bodyshots': 6, 'legshots': 1}})
         assert row['shots_fired'] is None and row['shots_hit'] is None
-        stats = client.aggregate_match_rows([row])
-        assert stats['accuracy'] is None
-        assert stats['headshot_percentage'] == pytest.approx(30)
 
     def test_a_player_missing_from_a_round_is_not_measured(self, client):
         rounds = [make_round(), make_round()]
@@ -358,121 +337,7 @@ class TestResults:
         match['players']['all_players'][0]['team'] = None
         assert client.build_match_stats_row(match, 'R1')['won'] is None
 
-    def test_win_rates_divide_by_decided_games(self, client):
-        draw = row_for(client, [make_round()], red_won=False, blue_won=False,
-                       game_start=1700000300)
-        win = row_for(client, [make_round()], game_start=1700000200)
-        loss = row_for(client, [make_round(winner='Blue')], red_won=False, blue_won=True,
-                       game_start=1700000100, map_name='Bind')
-        stats = client.aggregate_match_rows([draw, win, loss])   # newest first
-        assert (stats['wins'], stats['losses'], stats['undecided_matches']) == (1, 1, 1)
-        assert stats['decided_matches'] == 2
-        assert stats['win_rate'] == pytest.approx(50)
-        ascent = stats['map_performance']['Ascent']
-        assert (ascent['matches'], ascent['decided'], ascent['wins']) == (2, 1, 1)
-        jett = stats['agent_performance']['Jett']
-        assert (jett['matches'], jett['decided'], jett['wins']) == (3, 2, 1)
-        assert [m['won'] for m in stats['recent_matches']] == [None, True, False]
-
-    def test_only_draws_have_no_win_rate(self, client):
-        draw = row_for(client, [make_round()], red_won=False, blue_won=False)
-        stats = client.aggregate_match_rows([draw])
-        assert stats['win_rate'] is None
-        assert (stats['current_win_streak'], stats['current_loss_streak']) == (0, 0)
-
-
 # --- aggregates -----------------------------------------------------------------
-
-def scored_row(client, score, rounds, game_start, red_won=True, **scoreboard):
-    line = dict(score=score, **scoreboard)
-    return row_for(client, [make_round(winner='Red' if red_won else 'Blue')
-                            for _ in range(rounds)],
-                   red_won=red_won, blue_won=not red_won, game_start=game_start,
-                   scoreboard={'R1': line})
-
-
-class TestAggregates:
-    def test_acs_is_total_score_over_total_rounds(self, client):
-        rows = [scored_row(client, 6000, 20, 2, kills=30, assists=2, damage_made=2000),
-                scored_row(client, 2600, 23, 1, kills=5, assists=12, damage_made=4100)]
-        stats = client.aggregate_match_rows(rows)
-        assert stats['acs'] == pytest.approx(8600 / 43)
-        # Not the old damage + 70 * kills + 25 * assists estimate
-        assert stats['acs'] != pytest.approx((6100 + 70 * 35 + 25 * 14) / 43)
-        assert stats['adr'] == pytest.approx(6100 / 43)
-
-    def test_a_legacy_row_without_a_score_has_no_acs(self, client):
-        scored = scored_row(client, 6000, 20, 2)
-        legacy = scored_row(client, 2600, 23, 1)
-        legacy['score'] = None
-        stats = client.aggregate_match_rows([scored, legacy])
-        assert stats['acs'] == pytest.approx(6000 / 20)     # the scored match only
-        assert client.aggregate_match_rows([legacy])['acs'] is None
-
-    def test_recent_matches_stay_newest_first(self, client):
-        # Newest first: a loss, then two wins, then an older loss
-        outcomes = [(False, 4), (True, 3), (True, 2), (False, 1)]
-        rows = [scored_row(client, 1000 * start, 13, start, red_won=won)
-                for won, start in outcomes]
-        stats = client.aggregate_match_rows(rows)
-        assert [m['score'] for m in stats['recent_matches']] == [4000, 3000, 2000, 1000]
-        assert [m['won'] for m in stats['recent_matches']] == [False, True, True, False]
-        assert (stats['current_win_streak'], stats['current_loss_streak']) == (0, 1)
-        assert (stats['max_win_streak'], stats['max_loss_streak']) == (2, 1)
-
-    def test_a_draw_ends_a_streak(self, client):
-        rows = [scored_row(client, 1000, 13, 3),
-                row_for(client, [make_round()], red_won=False, blue_won=False, game_start=2),
-                scored_row(client, 1000, 13, 1)]
-        stats = client.aggregate_match_rows(rows)
-        assert stats['max_win_streak'] == 1
-        assert stats['current_win_streak'] == 1
-
-    def test_unmeasured_rates_are_none_not_zero(self, client):
-        row = scored_row(client, 4000, 20, 1, kills=15, headshots=5, bodyshots=15)
-        row['extra']['analysis_valid'] = False
-        stats = client.aggregate_match_rows([row])
-        assert stats['analysed_matches'] == 0
-        for key in ('kast_percentage', 'first_blood_rate', 'survival_rate', 'pistol_win_rate',
-                    'eco_win_rate', 'clutch_success_rate', 'entry_success_rate', 'accuracy'):
-            assert stats[key] is None, key
-        for key in ('plants', 'defuses', 'money_spent', 'friendly_fire_damage', 'afk_rounds'):
-            assert stats[key] is None, key
-        # Scoreboard stats are still there
-        assert stats['acs'] == pytest.approx(200)
-        assert stats['headshot_percentage'] == pytest.approx(25)
-        assert set(stats['performance_ratings']) == {'fragger', 'support', 'accuracy'}
-
-    def test_no_clutch_attempts_means_no_clutch_rate(self, client):
-        stats = client.aggregate_match_rows([scored_row(client, 4000, 20, 1)])
-        assert stats['clutch_success_rate'] is None
-        assert stats['performance_ratings']['clutch'] == '🎲 Learning Clutches'
-
-    def test_entry_success_is_first_kills_over_opening_duels(self, client):
-        rounds = [make_round(kills=[kill('R1', 'B1', 5000)]),
-                  make_round(kills=[kill('B1', 'R1', 5000)]),
-                  make_round(kills=[kill('B1', 'R1', 5000)]),
-                  make_round(kills=[kill('R2', 'B1', 5000)])]
-        stats = client.aggregate_match_rows([row_for(client, rounds)])
-        assert (stats['first_bloods'], stats['first_deaths']) == (1, 2)
-        assert stats['entry_success_rate'] == pytest.approx(100 / 3)
-        assert stats['first_blood_rate'] == pytest.approx(25)     # per round, a different stat
-
-    @pytest.mark.parametrize('headshots, expected', [
-        (40, '🎯 Headshot Machine'), (30, '🔥 Sharp Shooter'), (10, None)])
-    def test_headshot_badges_read_the_headshot_share(self, client, headshots, expected):
-        """The badge used to be computed before headshot % existed, so it read 0."""
-        row = scored_row(client, 4000, 20, 1, headshots=headshots, bodyshots=100 - headshots)
-        ratings = client.aggregate_match_rows([row])['performance_ratings']
-        # Below 25% the verdict would need shot accuracy, which is unmeasured
-        assert ratings.get('accuracy') == expected
-
-    def test_no_survival_or_clutch_badge_without_measurement(self, client):
-        ratings = client._calculate_performance_ratings(
-            {'avg_kills': 10, 'avg_assists': 2, 'survival_rate': None, 'accuracy': None,
-             'headshot_percentage': None, 'analysed_matches': 0})
-        assert set(ratings) == {'fragger', 'support'}
-
 
 def test_fixture_matches_are_not_mutated_by_the_row_builder(client):
     match = make_match([make_round(kills=FOUR_KILLS_THEN_SELF_DEATH,
