@@ -297,3 +297,13 @@ def no_api_network(monkeypatch):
     monkeypatch.setattr(aiohttp.TCPConnector, 'connect', local_only)
     yield
     assert not attempts, f'the test tried to reach {attempts}'
+
+
+@pytest.fixture(autouse=True)
+def no_game_art_network(monkeypatch):
+    """Nor real game art, which a match card would fetch."""
+    from replay_assets import assets
+
+    def refuse(url, limit):
+        raise OSError(f"tests don't fetch {url}")
+    monkeypatch.setattr(assets, '_get', refuse)
