@@ -15,6 +15,7 @@ from collections import defaultdict
 from aiohttp import WSMsgType, web
 
 GUILD, CHANNEL, VOICE, ROLE, BOT = 100, 200, 300, 400, 999
+FITNESS = 201           # a second text channel, listed first
 V2_FLAG, EPHEMERAL = 1 << 15, 1 << 6
 _CONTAINER_CHILDREN = {1, 9, 10, 12, 13, 14}
 _ALL_PERMISSIONS = str((1 << 53) - 1)
@@ -122,6 +123,7 @@ class FakeDiscord:
     def __init__(self, people):
         self.people = {uid: user(uid, name) for uid, name in people.items()}
         self.people[BOT] = user(BOT, 'ShootyBot', bot=True)
+        self.channel_name = 'valorant'
         self.messages = {}            # id -> message payload, as Discord stores it
         self.reactors = defaultdict(list)   # (message id, emoji) -> user ids
         self.interactions = {}        # token -> {'responses', 'original', 'message', ...}
@@ -200,7 +202,8 @@ class FakeDiscord:
             'roles': [role, {**role, 'id': str(ROLE), 'name': 'shooty', 'position': 1, 'mentionable': True}],
             'members': [self.member(u) for u in self.people], 'threads': [], 'presences': [], 'voice_states': [],
             'channels': [
-                {'id': str(CHANNEL), 'type': 0, 'name': 'valorant', 'position': 0, 'permission_overwrites': []},
+                {'id': str(FITNESS), 'type': 0, 'name': 'fitness', 'position': 0, 'permission_overwrites': []},
+                {'id': str(CHANNEL), 'type': 0, 'name': self.channel_name, 'position': 1, 'permission_overwrites': []},
                 {'id': str(VOICE), 'type': 2, 'name': 'Shooty Room', 'position': 1, 'bitrate': 64000,
                  'user_limit': 0, 'permission_overwrites': []}],
             'verification_level': 0, 'default_message_notifications': 0, 'explicit_content_filter': 0,

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 import discord
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Any
@@ -45,6 +46,9 @@ class MatchTracker:
     # failing any of those in the guild, a word in the channel's own name.
     VALORANT_GAME_NAMES = frozenset({'VALORANT', 'VALO', 'VAL'})
     VALORANT_CHANNEL_WORDS = ('shooty', 'valorant')
+    # Queues stay open until someone ends them, so without a Valorant channel
+    # a recap only follows one that was used this recently.
+    RECAP_QUEUE_HOURS = 24
     LEG_SHOT_THRESHOLD_PERCENT = 15
     HEADSHOT_THRESHOLD_PERCENT = 30
     HIGH_DAMAGE_THRESHOLD = 3000
@@ -414,58 +418,70 @@ class MatchTracker:
         return unlinked
 
     @classmethod
-    def _valorant_channels(cls, guild: discord.Guild) -> List[Any]:
-        """This guild's Valorant channels, best first: the ones registered with
-        ``/shootysetgame valorant``, otherwise text channels named after the
-        bot or the game."""
-        registered = []
+    def _valorant_channels(cls, guild: discord.Guild) -> tuple:
+        """(this guild's Valorant channels, ids of channels set to another game).
+
+        Channels registered with ``/shootysetgame valorant`` win; without any,
+        text channels named after the bot or the game, best first.
+        """
+        registered, other_games = [], set()
         for settings in database_manager.get_all_channel_settings():
-            if (settings.get('game_name') or '').strip().upper() in cls.VALORANT_GAME_NAMES:
+            game = (settings.get('game_name') or '').strip().upper()
+            if game in cls.VALORANT_GAME_NAMES:
                 channel = guild.get_channel(settings['channel_id'])
                 if channel is not None:
                     registered.append(channel)
-        if registered:
-            return registered
-
-        return [
+            elif game:
+                other_games.add(settings['channel_id'])
+        named = [
             channel
             for word in cls.VALORANT_CHANNEL_WORDS
             for channel in guild.text_channels
-            if word in channel.name.lower()
+            if word in channel.name.lower() and channel.id not in other_games
         ]
+        return registered or named, other_games
+
+    @staticmethod
+    def _queue_last_used(context) -> float:
+        """When anyone last touched this channel's queue, in epoch seconds."""
+        times = list(context.last_active.values())
+        if context.current_st_message_id:       # queues saved before last_active existed
+            times.append(discord.utils.snowflake_time(context.current_st_message_id).timestamp())
+        return max(times, default=0)
 
     def _recap_channels(self, guild: discord.Guild, discord_members: List[Dict[str, Any]]) -> List[Any]:
         """Channels a match recap belongs in, possibly none.
 
         A guild's Valorant channels are the only candidates when it has any.
-        Otherwise the recap goes where the players queued. It never falls back
-        to an unrelated channel.
+        Otherwise the recap goes where the players are queueing now: the queue
+        holding the most of them, and never one left open from days ago or one
+        set to another game. It never falls back to an unrelated channel.
         """
-        queued = {}  # {channel_id: (channel, number of this match's players queued there)}
-        for channel, _context, stack_users in self._iter_active_stacks(guild):
+        queued = []  # (number of this match's players queued there, last used, channel)
+        for channel, context, stack_users in self._iter_active_stacks(guild):
             count = len({dm['member'].id for dm in discord_members if dm['member'] in stack_users})
             if count:
-                queued[channel.id] = (channel, count)
+                queued.append((count, self._queue_last_used(context), channel))
+        queued.sort(key=lambda entry: entry[:2], reverse=True)
 
-        valorant_channels = self._valorant_channels(guild)
+        valorant_channels, other_games = self._valorant_channels(guild)
         if valorant_channels:
             valorant_ids = {channel.id for channel in valorant_channels}
-            queued = {cid: entry for cid, entry in queued.items() if cid in valorant_ids}
+            queued = [entry for entry in queued if entry[2].id in valorant_ids]
+            stacks = [channel for count, _used, channel in queued if count >= self.MIN_DISCORD_MEMBERS]
+            # Only one of the players may be queued (the rest joined without reacting)
+            return stacks or [entry[2] for entry in queued[:1]] or valorant_channels[:1]
 
-        stacks = [channel for channel, count in queued.values() if count >= self.MIN_DISCORD_MEMBERS]
-        if stacks:
-            return stacks
-        # Only one of the players is queued (the rest joined without reacting)
-        if queued:
-            return [next(iter(queued.values()))[0]]
-        return valorant_channels[:1]
+        cutoff = time.time() - self.RECAP_QUEUE_HOURS * 3600
+        return [channel for _count, used, channel in queued
+                if used >= cutoff and channel.id not in other_games][:1]
 
     async def _send_match_results(self, guild: discord.Guild, match: Dict[str, Any], discord_members: List[Dict[str, Any]], game_number: int = 1) -> None:
         """Send match results to this guild's Valorant channel(s)"""
 
         target_channels = self._recap_channels(guild, discord_members)
         if not target_channels:
-            logging.info(f"No Valorant channel or queue for a recap in {guild.name}; not posting")
+            logging.info(f"No Valorant channel or queue in use for a recap in {guild.name}; not posting")
             return
 
         try:
