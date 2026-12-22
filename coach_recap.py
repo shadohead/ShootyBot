@@ -1,14 +1,14 @@
-"""What the coach says on a match recap, for everyone to see: what each player
-did far better or worse than they usually do, and how their goal stands.
+"""What the coach says on a recap, for everyone to see: what each player did
+far better or worse than they usually do, and how their goal stands.
 
-One ``Note`` is one line. The match card draws it in the player's row and the
-recap in words prints it (``match_card``, ``match_tracker``).
+One ``Note`` is one line, about one match or about a session's matches together.
+The cards draw it in the player's row, and a recap in words prints it.
 """
 
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Dict, Iterable, List, NamedTuple, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import coach
 import coach_store
@@ -49,8 +49,8 @@ def _compared(c: coach.Comparison) -> str:
     return f"{did}, usually {coach.brief(c.stat, c.plain)}"
 
 
-def _standouts(game: dict, before: List[dict]) -> List[Note]:
-    best, worst = coach.standouts(game, before, assets.agent_role)
+def _standouts(games: List[dict], before: List[dict]) -> List[Note]:
+    best, worst = coach.standouts(games, before, assets.agent_role)
     notes = []
     if best:
         text = _compared(best)
@@ -76,6 +76,7 @@ def _goal(saved: coach_store.SavedGoal, block: coach.Progress) -> Note:
 
 
 Notes = Dict[str, Tuple[Note, ...]]                 # by PUUID
+Games = Set[Tuple[str, str]]                        # (account, match) of one player
 
 
 class _Looked(NamedTuple):
@@ -83,63 +84,72 @@ class _Looked(NamedTuple):
     due: bool                   # a verdict waits for the match history to be complete
 
 
-def _look(player: Player, puuid: str, match_id: str, was_due: bool = False) -> _Looked:
-    """One player's notes on a match. Blocking."""
-    at = next((i for i, r in enumerate(player.games)
-               if r['match_id'] == match_id and r['puuid'] == puuid), None)
-    notes = _standouts(player.games[at], player.games[:at]) if at is not None else []
+def _look(player: Player, played: Games, was_due: bool = False) -> _Looked:
+    """One player's notes on the games they ``played``. Blocking."""
+    at = [i for i, r in enumerate(player.games) if (r['puuid'], r['match_id']) in played]
+    notes = _standouts([player.games[i] for i in at], player.games[:at[0]]) if at else []
     standing = standing_goal(player, datetime.now(timezone.utc))
     due = False
     if standing:
         saved, block = standing
-        due = saved.status == coach_store.ACTIVE and bool(block.verdict)
-        counted = [r['match_id'] for r in block.games]
-        # A goal that ended is news once: on the match that ended it, or on the
-        # first recap after games nobody looked at.
-        if (match_id in counted if saved.status == coach_store.ACTIVE else
-                was_due or counted[-1:] == [match_id]):
+        # How it stands belongs to the newest game counted for it, and how it
+        # ended to the first recap from then on.
+        last = block.games[-1] if block.games else None
+        due = bool(saved.status == coach_store.ACTIVE and block.verdict and at
+                   and coach.started(player.games[at[-1]]) >= coach.started(last))
+        if was_due or last and (last['puuid'], last['match_id']) in played:
             notes.append(_goal(saved, block))
     return _Looked(tuple(notes), due)
 
 
-def _saved_players(puuids: Iterable[str]) -> Dict[str, Player]:
-    """The linked players among ``puuids`` with the rows already stored, which
-    nobody checked for missing games. Blocking."""
-    found = {}
-    for account in database_manager.get_linked_accounts(list(puuids)):
-        puuid, user = account['puuid'], account['discord_id']
-        accounts = valorant_client.get_all_linked_accounts(user)
-        mine = _real_puuids(accounts) or [puuid]
-        rows = database_manager.get_trend_rows(mine)
-        found.setdefault(puuid, Player(user, PlayerData('', accounts, mine, rows, sync_failed=True),
-                                       coach.ranked_games(rows)))
-    return found
+def saved_player(user_id: int, puuid: Optional[str] = None) -> Player:
+    """A player with the rows already stored, which nobody checked for missing
+    games. ``puuid`` is one of theirs, for when none is known to work. Blocking."""
+    accounts = valorant_client.get_all_linked_accounts(user_id)
+    puuids = _real_puuids(accounts) or [puuid] * bool(puuid)
+    rows = database_manager.get_trend_rows(puuids)
+    return Player(user_id, PlayerData('', accounts, puuids, rows, sync_failed=True),
+                  coach.ranked_games(rows))
 
 
-async def notes(match_id: str, puuids: Iterable[str], client) -> Notes:
-    """The notes for each linked player of a match whose rows are stored, by
-    PUUID. A goal that ends with it gets its verdict here."""
-    def everyone() -> Dict[str, Tuple[Player, _Looked]]:
+async def about(playing: Dict[Any, Tuple[Player, Games]],
+                client=None) -> Dict[Any, Tuple[Note, ...]]:
+    """The notes on what each of ``playing`` played, under the same keys. Whoever
+    has nothing worth saying is left out. A goal that ends with these games gets
+    its verdict here, unless there is no ``client`` to ask for missing games."""
+    def everyone() -> Dict[Any, _Looked]:
         found = {}
-        for puuid, player in _saved_players(puuids).items():
+        for key, (player, played) in playing.items():
             try:
-                found[puuid] = player, _look(player, puuid, match_id)
+                found[key] = _look(player, played)
             except Exception as e:
                 log_error("looking for what a player did differently", e)
         return found
 
-    async def settled(puuid: str, player: Player, looked: _Looked) -> Tuple[Note, ...]:
-        if looked.due:
+    async def settled(key: Any, looked: _Looked) -> Tuple[Note, ...]:
+        if looked.due and client:
             # A game played elsewhere may still be missing from the block.
+            player, played = playing[key]
             try:
                 fresh = await asyncio.wait_for(load_player(player.id, None, client),
                                                REFRESH_SECONDS)
-                looked = await asyncio.to_thread(_look, fresh, puuid, match_id, True)
+                looked = await asyncio.to_thread(_look, fresh, played, True)
             except asyncio.TimeoutError:
                 logging.info("A goal's verdict waits for a slow match history")
             except Exception as e:
                 log_error("settling a goal on a recap", e)
         return looked.notes
     found = await asyncio.to_thread(everyone)
-    told = await asyncio.gather(*(settled(p, *seen) for p, seen in found.items()))
-    return {puuid: notes for puuid, notes in zip(found, told) if notes}
+    told = await asyncio.gather(*(settled(*seen) for seen in found.items()))
+    return {key: notes for key, notes in zip(found, told) if notes}
+
+
+async def notes(match_id: str, puuids: Iterable[str], client) -> Notes:
+    """The notes for each linked player of a match whose rows are stored."""
+    def players() -> Dict[str, Tuple[Player, Games]]:
+        # An account two people linked is whose did it first.
+        whose = {a['puuid']: a['discord_id']
+                 for a in reversed(database_manager.get_linked_accounts(list(puuids)))}
+        return {puuid: (saved_player(user, puuid), {(puuid, match_id)})
+                for puuid, user in whose.items()}
+    return await about(await asyncio.to_thread(players), client)
