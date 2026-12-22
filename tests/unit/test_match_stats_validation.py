@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 pytest.skip("Match stats validation tests depend on heavy data fixtures", allow_module_level=True)
 import sys
@@ -542,7 +542,6 @@ class TestMatchStatsValidation:
             if player_puuid not in expected_stats:
                 continue
                 
-            expected = expected_stats[player_puuid]
             calculated_stats = client.calculate_player_stats(
                 matches=mock_match_data,
                 player_puuid=player_puuid,

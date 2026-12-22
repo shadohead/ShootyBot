@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Checks for updates every 15 minutes on a Mac. Installed by setup_launchd.sh.
-     The script itself waits while a session is in progress. -->
+<!-- Checks for a new version every minute on a Mac. Installed by setup_launchd.sh.
+     The script tests it first and waits while a session is in progress. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -11,21 +11,15 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>@BOT_DIR@/run_python_script.sh</string>
-        <string>--force-update</string>
+        <string>@BOT_DIR@/deploy/update_mac.sh</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
-    <key>StartCalendarInterval</key>
-    <array>
-        <dict><key>Minute</key><integer>0</integer></dict>
-        <dict><key>Minute</key><integer>15</integer></dict>
-        <dict><key>Minute</key><integer>30</integer></dict>
-        <dict><key>Minute</key><integer>45</integer></dict>
-    </array>
+    <key>StartInterval</key>
+    <integer>60</integer>
     <!-- The script writes update.log itself. -->
     <key>StandardOutPath</key>
     <string>/dev/null</string>

@@ -3,7 +3,6 @@
 Script to calculate real KAST, FK, FD, and MK stats from Henrik API match data
 """
 
-import json
 import requests
 import os
 from collections import defaultdict
@@ -237,7 +236,7 @@ def main():
         
         # Display results
         print("\n" + "="*80)
-        print(f"MATCH STATS CALCULATION RESULTS")
+        print("MATCH STATS CALCULATION RESULTS")
         print(f"Match ID: {match_id}")
         print(f"Map: {match_data['metadata']['map']}")
         print(f"Total Rounds: {match_data['metadata']['rounds_played']}")

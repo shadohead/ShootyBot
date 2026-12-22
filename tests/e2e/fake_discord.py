@@ -485,8 +485,9 @@ class FakeDiscord:
             'self_deaf': False, 'self_mute': False, 'self_video': False, 'suppress': False,
             'request_to_speak_timestamp': None})
 
-    async def until(self, condition, what, timeout=4):
-        """Wait for a request to make ``condition()`` true."""
+    async def until(self, condition, what, timeout=30):
+        """Wait for a request to make ``condition()`` true. A busy computer can take
+        long to make a video, so only something that never happens runs into the limit."""
         async def wait():
             while not condition():
                 self.changed.clear()

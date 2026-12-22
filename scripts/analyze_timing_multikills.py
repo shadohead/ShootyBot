@@ -3,7 +3,6 @@
 Analyze multi-kills based on timing rather than total kills per round
 """
 
-import json
 import requests
 import os
 from collections import defaultdict
@@ -37,8 +36,6 @@ def analyze_timing_multikills():
     
     print("TIMING-BASED MULTI-KILL ANALYSIS")
     print("="*80)
-    
-    player_timing_mk = defaultdict(int)
     
     # Analyze each round for timing-based multi-kills
     for round_num, round_data in enumerate(match_data["rounds"]):

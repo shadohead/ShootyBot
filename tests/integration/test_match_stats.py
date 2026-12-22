@@ -4,8 +4,6 @@ Unit tests for match stats calculation to ensure accuracy with tracker.gg
 """
 
 import unittest
-import json
-import requests
 import os
 from scripts.calculate_match_stats import get_match_data, calculate_stats
 
@@ -16,9 +14,10 @@ class TestMatchStatsAccuracy(unittest.TestCase):
     def setUpClass(cls):
         """Load match data once for all tests"""
         cls.match_id = "dae1b62d-c3dd-4663-9131-2771c7f66b5a"
-        # API key is read from the environment. Set HENRIK_API_KEY in your
-        # environment or `.env` file for tests that require it.
+        # Read from the environment or `.env`, and only with LIVE_TESTS=1.
         cls.api_key = os.getenv("HENRIK_API_KEY")
+        if not cls.api_key:
+            raise unittest.SkipTest("Asks the real Henrik API: run with LIVE_TESTS=1")
         
         # Expected values from tracker.gg
         cls.expected_stats = {

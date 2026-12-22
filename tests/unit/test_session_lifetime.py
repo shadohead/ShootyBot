@@ -11,7 +11,7 @@ import handlers.reaction_handler as reactions
 from context_manager import ContextManager
 from database import DatabaseManager
 from match_tracker import MatchTracker
-from tests.unit.test_party_snapshot_recovery import world
+from tests.unit.test_party_snapshot_recovery import world  # noqa: F401 (fixture)
 
 
 @pytest.mark.asyncio

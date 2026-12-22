@@ -9,8 +9,6 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..')))
 
 from commands.session_commands import SessionCommands
-import discord
-from discord.ext import commands
 
 
 class TestSessionCommandsUpdated:

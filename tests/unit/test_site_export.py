@@ -160,7 +160,7 @@ class TestSavedState:
         b'this is not gzip',
         gzip.compress(b'this is not a database'),
         gzip.compress(b'SQLite format 3\x00' + b'\x00' * 4096)[:-12],
-    ])
+    ], ids=['not gzip', 'not a database', 'cut short'])     # gzip holds the time, names must not
     def test_a_damaged_state_stops_the_run_and_keeps_what_was_there(self, db, tmp_path, content):
         db.store_player_match_light_bulk([('puuid-a', 'm1', light())])
         state = tmp_path / 'state.db.gz'
