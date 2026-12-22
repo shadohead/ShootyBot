@@ -204,34 +204,45 @@ def rounds_strip(image, d, replay, played: Flow, top: int, columns: Columns,
 # The card
 # ---------------------------------------------------------------------------
 
-def _head(image, d, map_name: str, played: Flow, art: Art) -> None:
-    from PIL import Image, ImageDraw
-    if art.splash is not None:
-        scene = art.splash.convert("RGB")
+def scenery(image, splash, tall: int) -> None:
+    """A map's painting across the top of a card, dark enough on the left for
+    words and fading into the card below."""
+    from PIL import Image
+    if splash is not None:
+        scene = splash.convert("RGB")
         scene = scene.resize((WIDTH, round(scene.height * WIDTH / scene.width)), Image.LANCZOS)
-        above = max(0, (scene.height - HEAD) // 2)
-        image.paste(scene.crop((0, above, WIDTH, above + HEAD)), (0, 0))
-    # Dark behind the words, and fading into the card below.
+        above = max(0, (scene.height - tall) // 2)
+        image.paste(scene.crop((0, above, WIDTH, above + tall)), (0, 0))
     across = Image.new("L", (WIDTH, 1))
     across.putdata([round(225 - 135 * min(1, x / (WIDTH * .75))) for x in range(WIDTH)])
-    down = Image.new("L", (1, HEAD))
-    down.putdata([round(255 * max(0, (y - HEAD * .55) / (HEAD * .45)) ** 1.4)
-                  for y in range(HEAD)])
+    down = Image.new("L", (1, tall))
+    down.putdata([round(255 * max(0, (y - tall * .55) / (tall * .45)) ** 1.4)
+                  for y in range(tall)])
     for shade in (across, down):
-        image.paste(Image.new("RGB", (WIDTH, HEAD), BG), (0, 0), shade.resize((WIDTH, HEAD)))
-    if art.portrait is not None:
-        body = art.portrait.crop(art.portrait.getbbox())
-        tall = round(HEAD * 1.75)               # head to about the hip
-        body = body.resize((round(body.width * tall / body.height), tall), Image.LANCZOS)
-        body = body.crop((0, 0, body.width, HEAD - 14))
-        fade = Image.new("L", (1, body.height))
-        fade.putdata([round(255 * min(1, (body.height - y) / 90)) for y in range(body.height)])
-        alpha = body.getchannel("A")
-        shaded = Image.new("L", body.size, 0)
-        shaded.paste(alpha, (0, 0), fade.resize(body.size))
-        image.paste(body, (round(WIDTH - PAD - 150 - body.width / 2), 14), shaded)
-        d = ImageDraw.Draw(image)
+        image.paste(Image.new("RGB", (WIDTH, tall), BG), (0, 0), shade.resize((WIDTH, tall)))
 
+
+def hero(image, portrait, middle: float, tall: int, mirrored: bool = False) -> None:
+    """An agent in front of the scenery, from the head to about the hip."""
+    from PIL import Image, ImageOps
+    if portrait is None:
+        return
+    body = portrait.crop(portrait.getbbox())
+    height = round(tall * 1.75)
+    body = body.resize((round(body.width * height / body.height), height), Image.LANCZOS)
+    body = body.crop((0, 0, body.width, tall - 14))
+    if mirrored:
+        body = ImageOps.mirror(body)
+    fade = Image.new("L", (1, body.height))
+    fade.putdata([round(255 * min(1, (body.height - y) / 90)) for y in range(body.height)])
+    shaded = Image.new("L", body.size, 0)
+    shaded.paste(body.getchannel("A"), (0, 0), fade.resize(body.size))
+    image.paste(body, (round(middle - body.width / 2), 14), shaded)
+
+
+def _head(image, d, map_name: str, played: Flow, art: Art) -> None:
+    scenery(image, art.splash, HEAD)
+    hero(image, art.portrait, WIDTH - PAD - 150, HEAD)
     d.text((PAD, 52), map_name.upper(), font=_font(34, True), fill=INK2, anchor="lm")
     d.text((PAD - 4, 122), OUTCOME[played.won], font=_font(84, True), fill=INK, anchor="lm")
     x = PAD - 2
