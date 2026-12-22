@@ -17,9 +17,11 @@ from typing import AsyncIterator, Dict, List, NamedTuple, Optional, Set
 
 import discord
 
+import replay_store
 import replay_video
+from database import database_manager
 from replay_studio import MATCH, RECAP, studio
-from replay_view import (STARRED, AnyRoundSelect, _card, _options, _plain, _result, _tell, _title,
+from replay_view import (STARRED, AnyRoundSelect, ReplayButton, _card, _options, _plain, _result, _tell, _title,
                          still)
 from round_replay import HALF, Cast, Story, key_rounds, recap_rounds
 from utils import log_error
@@ -42,6 +44,27 @@ class Shown(NamedTuple):
 
 def _files(rounds: List[Shown]) -> List[discord.File]:
     return [discord.File(BytesIO(r.data), filename=r.filename) for r in rounds]
+
+
+def _url(guild_id: int, thread_id: int) -> str:
+    return f"https://discord.com/channels/{guild_id}/{thread_id}"
+
+
+def rounds_link(match_id: str, guild: discord.Guild) -> Optional[str]:
+    """Where this server can watch a match's rounds, if it can. Blocking."""
+    thread = replay_store.thread_of(database_manager, match_id, guild.id)
+    return thread and _url(guild.id, thread.thread_id)
+
+
+def rounds_button(match_id: str, link: Optional[str], label: str = "All rounds"
+                  ) -> discord.ui.Item:
+    """Leads to a match's rounds. ``link`` is what ``rounds_link`` says; without
+    one, pressing it opens them."""
+    if link:
+        return discord.ui.Button(label=label, emoji="🎬", url=link)
+    button = ReplayButton(match_id)
+    button.item.label = label
+    return button
 
 
 def _picture(shown: Shown, map_name: str) -> discord.ui.MediaGallery:
