@@ -6,6 +6,7 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
 - **Setup**: `/shootysetup` picks a channel's ping role, voice channel, party size and game.
 - **Stats**: `/shootystats`, `/shootytrends`, `/shootyinsights` and `/shootystack` chart how players and stacks are doing.
 - **Round replays**: `/shootyreplay` shows a match's rounds like a broadcast for the whole stack: a video of the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
+  After each match the best round won and the most telling one lost are posted under the recap by themselves, with a menu for any other round.
   Videos need `ffmpeg` on the host.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 

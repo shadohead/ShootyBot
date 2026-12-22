@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from round_replay import SPIKE, Cast, build, buy_type, key_rounds, our_team, stories, tell
+from round_replay import (SPIKE, Cast, build, buy_type, key_rounds, our_team, recap_rounds,
+                          stories, tell)
 from tests.replays import raw_match, spot
 
 NAMES = {'red0': 'ming', 'red1': 'Alex'}
@@ -181,6 +182,34 @@ def test_key_rounds_are_the_most_telling_in_playing_order():
     told = stories(replay, Cast(replay, NAMES))
     assert [s.number for s in key_rounds(told, 2)] == [2, 4]
     assert [s.number for s in key_rounds(told, 9)] == [1, 2, 4]     # never an empty round
+
+
+def test_a_recap_shows_the_best_win_and_the_most_telling_loss():
+    def three(killer, *order):
+        return [(10 * n + 1, killer, v) for n, v in enumerate(order)]
+    dull = ('red', (5, 'red0', 'blue0'))
+    replay = build(raw_match(
+        dull,
+        ('red', *three('red1', 'blue0', 'blue1', 'blue2')),
+        ('red', *three('red1', *(f'blue{i}' for i in range(5)))),
+        ('blue', (1, 'red0', 'blue0'), (2, 'red0', 'blue1'),
+         *((i + 10, f'blue{2 + i % 3}', f'red{i}') for i in range(5))),
+        ('blue', *three('blue2', *(f'red{i}' for i in range(5))))))
+    told = stories(replay, Cast(replay, NAMES))
+    # Round 4 threw a 5v3; round 5 was only the enemy playing well.
+    assert [(s.number, s.won) for s in recap_rounds(told)] == [(3, True), (4, False)]
+    replay = build(raw_match(dull, dull))
+    assert recap_rounds(stories(replay, Cast(replay, NAMES))) == []
+
+
+def test_a_bigger_lead_lost_stands_out_more():
+    def thrown(dead):
+        return ('blue', *((i + 1, 'red0', f'blue{i}') for i in range(dead)),
+                *((i * 10 + 20, f'blue{4 - i % (5 - dead)}', f'red{i}') for i in range(5)))
+    replay = build(raw_match(thrown(3), thrown(2)))
+    told = stories(replay, Cast(replay, NAMES))
+    assert [s.headlines[0] for s in told] == ['Lost from 5v2', 'Lost from 5v3']
+    assert told[0].weight > told[1].weight and recap_rounds(told) == [told[0]]
 
 
 def test_the_story_carries_the_score_the_buys_and_running_totals():

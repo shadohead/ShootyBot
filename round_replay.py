@@ -27,6 +27,7 @@ ROUND_MS = 100_000              # barriers down to time up; 0 is barriers down
 UNITS_PER_METRE = 100
 SWING_LEAD = 2                  # players up before losing counts as a lead lost
 KEY_WEIGHT = 50                 # tags at or above this are key moments
+RECAP_WEIGHT = 60               # rounds at or above this are worth posting unasked
 ROUND_MODES = ("competitive", "unrated", "premier", "swiftplay", "spikerush")
 # Second pistol round, counted from 0. Spike rush has no economy.
 HALF = {"competitive": 12, "unrated": 12, "premier": 12, "swiftplay": 4}
@@ -409,7 +410,7 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
             mine = cast.ours(player)
             aced = len(own) >= 5
             words = "Ace" if aced else f"{len(own)} kills"
-            weight = {3: 64, 4: 74}.get(len(own), 100)
+            weight = {3: 64, 4: 74}.get(len(own), 98)
             who = cast.who(player)
             tags[own[-1]].append(Tag("multi", f"{words}: {who}",
                                      "good" if mine else "bad", weight if mine else weight - 12))
@@ -446,11 +447,12 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
             if peak >= SWING_LEAD:
                 i = decided[leads.index(peak)]
                 state = f"{counts[i][0]}v{counts[i][1]}"
+                weight = (84 if won else 88) + 2 * (peak - SWING_LEAD)
                 tags[i].append(Tag("swing", f"{'Down' if won else 'Up'} {state}, "
                                             f"{'won' if won else 'lost'} the round",
-                                   "good" if won else "bad", 84 if won else 88))
-                headlines.append((84 if won else 88,
-                                  f"{'Won' if won else 'Lost'} from {state}"))
+                                   "good" if won else "bad", weight))
+                if not won or counts[i][0] > 1:     # else the clutch already says so
+                    headlines.append((weight, f"{'Won' if won else 'Lost'} from {state}"))
     if untraded >= 2:
         headlines.append((42 + untraded, f"{untraded} deaths not traded"))
     if won and counts and counts[-1][0] == team.count(cast.us):
@@ -530,6 +532,17 @@ def key_rounds(told: List[Story], limit: int = 3) -> List[Story]:
     playing order."""
     ranked = sorted((s for s in told if s.beats), key=lambda s: (-s.weight, -s.number))
     return sorted(ranked[:limit], key=lambda s: s.number)
+
+
+def recap_rounds(told: List[Story]) -> List[Story]:
+    """What to show with a match recap: the best round we won, then the most
+    telling one we lost. Either is left out when nothing much happened in it."""
+    picked = []
+    for won in (True, False):
+        rounds = [s for s in told if s.won is won and s.beats and s.weight >= RECAP_WEIGHT]
+        if rounds:
+            picked.append(max(rounds, key=lambda s: (s.weight, s.number)))
+    return picked
 
 
 def clock(ms: float) -> str:

@@ -521,13 +521,16 @@ async def test_send_match_results_schedules_follow_up_only_when_pending(discord_
     guild.text_channels = [channel]
 
     for pending, expect_follow_up in (([], False), (discord_members, True)):
-        follow_up = AsyncMock()
+        follow_up, rounds = AsyncMock(), AsyncMock()
         with patch.object(tracker, '_check_rank_ups', AsyncMock(return_value=({}, pending))), \
              patch.object(tracker, '_create_match_embed', AsyncMock(return_value=discord.Embed())), \
              patch.object(tracker, '_follow_up_rank_ups', follow_up), \
+             patch.object(tracker, '_post_rounds', rounds), \
+             patch('match_tracker.RECAP_ROUNDS', expect_follow_up), \
              patch.object(MatchTracker, '_iter_active_stacks', return_value=iter(())), \
              patch('match_tracker.recap_view', return_value=None):
             await tracker._send_match_results(guild, match, discord_members)
             await asyncio.gather(*tracker._background_tasks)
 
         assert follow_up.await_count == (1 if expect_follow_up else 0)
+        assert rounds.await_count == (1 if expect_follow_up else 0)     # follows its own setting
