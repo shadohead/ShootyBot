@@ -34,6 +34,8 @@ python3 bot.py
 
 `.env.example` documents every setting.
 The Henrik API key comes from [docs.henrikdev.xyz](https://docs.henrikdev.xyz).
+In the recap channel the bot needs **Attach Files** for pictures and videos, and **Create Public Threads** and **Send Messages in Threads** for the thread with every round.
+Without them the recap still comes, in words or without the thread.
 
 ## Stats site
 
