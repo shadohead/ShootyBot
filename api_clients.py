@@ -13,6 +13,11 @@ from utils import log_error, async_retry
 
 T = TypeVar('T')
 
+# Requests of Henrik's minute that work nobody is waiting for leaves alone, so
+# the live match tracker and the cards always have room. The stats site's
+# exporter and the analysis of past games (match_backfill) both honour it.
+RATE_RESERVE = 25
+
 
 @dataclass
 class RateLimitInfo:
@@ -165,40 +170,41 @@ class BaseAPIClient(ABC):
             self._cache.pop(key, None)
             self._cache_ttl.pop(key, None)
     
-    async def _check_rate_limit(self) -> None:
-        """Check and enforce rate limits."""
+    def seconds_until_room(self, reserve: int = 0) -> float:
+        """How long until a request can go out and leave ``reserve`` requests
+        of the minute for others; 0 when it can go now."""
         now = datetime.now(timezone.utc)
+        wait = 0.0
 
-        # Honor the server-reported window first: if the API told us we have no
-        # requests left, wait until its reset time instead of guessing locally.
+        # The window the server reports covers everyone who shares the key.
         if (self._server_requests_remaining is not None
-                and self._server_requests_remaining <= self.rate_reserve
                 and self._server_limit_resets_at is not None):
-            wait_time = (self._server_limit_resets_at - now).total_seconds()
-            if 0 < wait_time <= 120:
-                self.logger.warning(
-                    f"Server rate limit window down to {self._server_requests_remaining} "
-                    f"requests, waiting {wait_time:.1f}s for reset")
-                await asyncio.sleep(wait_time)
-                now = datetime.now(timezone.utc)
-            self._server_requests_remaining = None
-            self._server_limit_resets_at = None
+            left = (self._server_limit_resets_at - now).total_seconds()
+            if left <= 0:       # that window is over, nothing is known of the next
+                self._server_requests_remaining = None
+                self._server_limit_resets_at = None
+            elif self._server_requests_remaining <= reserve:
+                wait = left
 
-        # Clean old request times
+        # Our own count of the last 60 seconds.
         cutoff = now - timedelta(seconds=60)
         self._request_times = [t for t in self._request_times if t > cutoff]
+        allowed = max(1, self.rate_limit.requests_per_minute - reserve)
+        if len(self._request_times) >= allowed:
+            frees_one = self._request_times[-allowed]
+            wait = max(wait, 60 - (now - frees_one).total_seconds())
+        return wait
 
-        # Check rate limit
-        if len(self._request_times) >= self.rate_limit.requests_per_minute:
-            oldest_request = min(self._request_times)
-            wait_time = 60 - (now - oldest_request).total_seconds()
-
-            if wait_time > 0:
-                self.logger.warning(f"Rate limit reached, waiting {wait_time:.1f}s")
-                await asyncio.sleep(wait_time)
-
-        # Record this request
-        self._request_times.append(now)
+    async def _check_rate_limit(self) -> None:
+        """Wait for room under the rate limit, then count this request."""
+        # Look again after waiting: others waited too, and may have gone first.
+        while True:
+            wait_time = self.seconds_until_room(self.rate_reserve)
+            if wait_time <= 0:
+                break
+            self.logger.warning(f"Rate limit reached, waiting {wait_time:.1f}s")
+            await asyncio.sleep(wait_time)
+        self._request_times.append(datetime.now(timezone.utc))
     
     @async_retry(max_retries=3, delay=1.0, backoff=2.0)
     async def _make_request(self, method: str, endpoint: str,
