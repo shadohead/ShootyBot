@@ -11,7 +11,8 @@ import replay_store
 from data_manager import data_manager
 from config import (HENRIK_API_KEY, VALORANT_REGION, HENRIK_REQUESTS_PER_MINUTE,
                     HENRIK_FOLLOW_SERVER_LIMIT, TRENDS_SYNC_INTERVAL_HOURS)
-from utils import log_error, parse_henrik_timestamp, played_rounds_only
+from round_replay import played_rounds
+from utils import log_error, parse_henrik_timestamp
 from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
 from match_backfill import MatchBackfill
@@ -348,7 +349,7 @@ class ValorantClient(BaseAPIClient):
             response = await self.get(endpoint, params=params, cache_ttl=180)
 
             if response.success:
-                match_history = [played_rounds_only(m) for m in self._unwrap(response) or []]
+                match_history = [played_rounds(m) for m in self._unwrap(response) or []]
 
                 # Calculate stats and store both together
                 stats = self.calculate_player_stats(match_history, puuid, competitive_only=(mode == 'competitive'))
@@ -512,7 +513,7 @@ class ValorantClient(BaseAPIClient):
         if response.success:
             match_data = self._unwrap(response)
             if isinstance(match_data, dict) and match_data.get('is_available', True):
-                return played_rounds_only(match_data) or None
+                return played_rounds(match_data) or None
             return None
         logging.warning(f"Match details fetch failed for {match_id}: {response.status_code}")
         if response.status_code in (401, 403, 408, 429) or response.status_code >= 500:

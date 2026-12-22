@@ -409,6 +409,8 @@ async def test_rounds_made_up_after_a_surrender_are_not_counted(world, db):
     fetched = await world.client.fetch_match('surrender')
     for match in (fetched, db.get_stored_match('cached')):
         assert match['metadata']['rounds_played'] == len(match['rounds']) == 2
+        # The match card says who gave up, which only the dropped rounds tell.
+        assert match['metadata']['surrendered'] == 'blue'
     (row,) = db.get_trend_rows(['ana'])
     assert (row['rounds_played'], row['observed_rounds'], row['kast_rounds']) == (2, 2, 2)
 

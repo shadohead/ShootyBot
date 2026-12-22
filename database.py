@@ -14,9 +14,9 @@ import match_failures
 import position_store
 import replay_store
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
+from round_replay import played_rounds
 from trends import (ANALYSED_GAMES, ANALYSIS_VERSION, TrendRows, needs_analysis,
                     parse_started_at)
-from utils import played_rounds_only
 
 
 class AnalysisProgress(NamedTuple):
@@ -993,7 +993,7 @@ class DatabaseManager:
                         """, (now, match_id))
                         conn.commit()
 
-                    return played_rounds_only(json.loads(row['match_data']))
+                    return played_rounds(json.loads(row['match_data']))
                 return None
             
             except Exception as e:

@@ -66,21 +66,6 @@ def parse_henrik_timestamp(value: Any) -> Optional[datetime]:
     return None
 
 
-def played_rounds_only(match: Any) -> Any:
-    """A full match without the rounds nobody played.
-
-    After a surrender Henrik fills the match up with empty rounds
-    (``end_type`` "Surrendered") that all go to the winners and counts them in
-    ``rounds_played``, which would water down every per-round stat.
-    """
-    rounds = match.get('rounds') if isinstance(match, dict) else None
-    played = [r for r in rounds or [] if r.get('end_type') != 'Surrendered']
-    if not rounds or len(played) == len(rounds):
-        return match
-    return dict(match, rounds=played,
-                metadata=dict(match.get('metadata') or {}, rounds_played=len(played)))
-
-
 # File/Directory Utilities
 def ensure_directory_exists(path: str) -> None:
     """Ensure directory exists, create if it doesn't."""
