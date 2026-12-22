@@ -1,10 +1,7 @@
 import logging
-import json
 import os
-from datetime import datetime, timezone
 import uuid
 from typing import Dict, List, Optional, Any
-from filelock import FileLock
 from config import DATA_DIR
 from database import database_manager
 from utils import get_utc_timestamp, ensure_directory_exists, get_timestamp_string
@@ -470,9 +467,11 @@ class DataManager(DatabaseBackedManager[UserData]):
         self.save(discord_id)
         logging.debug(f"User data for {discord_id} is automatically saved to database")
     
-    def create_session(self, channel_id: int, started_by: int, game_name: str = None) -> SessionData:
-        """Create a new session"""
-        session_id = str(uuid.uuid4())
+    def create_session(self, channel_id: int, started_by: int, game_name: str = None,
+                       session_id: Optional[str] = None) -> SessionData:
+        """Create a new session, under ``session_id`` when the caller already
+        committed to one (the party card's controls carry it)"""
+        session_id = session_id or str(uuid.uuid4())
         session = SessionData(session_id, channel_id, started_by)
         
         # Update game name if provided

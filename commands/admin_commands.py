@@ -1,22 +1,54 @@
-from typing import List, Optional
+from typing import List
 import discord
+from discord import app_commands
 from discord.ext import commands
 from context_manager import context_manager
-from config import MESSAGES
 from base_commands import BaseCommandCog
+from setup_view import setup_layout
 from utils import (
     resolve_role,
     resolve_voice_channel,
 )
 
 
+def _named_choices(items, current: str) -> List[app_commands.Choice[str]]:
+    """Choices for guild roles or channels whose name contains ``current``."""
+    wanted = (current or "").lower().lstrip("@#")
+    return [app_commands.Choice(name=item.name[:100], value=str(item.id))
+            for item in items if wanted in item.name.lower()][:25]
+
+
+async def role_autocomplete(interaction: discord.Interaction, current: str
+                            ) -> List[app_commands.Choice[str]]:
+    roles = [r for r in reversed(interaction.guild.roles) if not r.is_default() and not r.managed]
+    return _named_choices(roles, current)
+
+
+async def voice_autocomplete(interaction: discord.Interaction, current: str
+                             ) -> List[app_commands.Choice[str]]:
+    return _named_choices(interaction.guild.voice_channels, current)
+
+
 class AdminCommands(BaseCommandCog):
     """Administrative commands for channel configuration and management"""
     
     @commands.hybrid_command(
+        name="shootysetup",
+        description="Set this channel's ping role, voice channel, party size and game"
+    )
+    @commands.has_permissions(manage_channels=True)
+    @commands.guild_only()
+    async def channel_setup(self, ctx: commands.Context) -> None:
+        """Open the channel settings panel."""
+        await ctx.send(view=setup_layout(context_manager.get_context(ctx.channel.id), ctx.guild),
+                       allowed_mentions=discord.AllowedMentions.none(),
+                       **({'ephemeral': True} if ctx.interaction else {}))
+
+    @commands.hybrid_command(
         name="shootysetrole", 
         description="Set a role for the bot to ping (use role mention or ID)"
     )
+    @app_commands.autocomplete(role_mention=role_autocomplete)
     @commands.has_permissions(manage_channels=True)
     async def set_role_code(self, ctx: commands.Context, *, role_mention: str) -> None:
         """Set the role that gets pinged for sessions."""
@@ -115,11 +147,12 @@ class AdminCommands(BaseCommandCog):
     
     @commands.hybrid_command(
         name="shootysetvoice", 
-        description="Set voice channel for name bolding (use channel mention or ID)"
+        description="Set the voice channel for the party card's Join button and the bot's status"
     )
+    @app_commands.autocomplete(voice_channel_input=voice_autocomplete)
     @commands.has_permissions(manage_channels=True)
     async def set_voice_channel(self, ctx: commands.Context, *, voice_channel_input: str = None) -> None:
-        """Set the voice channel that triggers name bolding."""
+        """Set the voice channel the party card links to."""
         try:
             channel_id = ctx.channel.id
             shooty_context = context_manager.get_context(channel_id)
@@ -136,7 +169,7 @@ class AdminCommands(BaseCommandCog):
                 await self.send_success_embed(
                     ctx,
                     "Voice Channel Cleared",
-                    "Names will no longer be bolded based on voice channel presence"
+                    "The party card no longer has a Join voice button"
                 )
                 
                 self.logger.info(f"Cleared voice channel setting (was {old_voice_channel_id}) in channel {channel_id}")
@@ -173,7 +206,7 @@ class AdminCommands(BaseCommandCog):
             await self.send_success_embed(
                 ctx,
                 "Voice Channel Set",
-                f"Names will now be bolded when users are in **{voice_channel.name}** 🔊"
+                f"The party card now has a button to join **{voice_channel.name}** 🔊"
             )
             
             self.logger.info(f"Changed voice channel from {old_voice_channel_id} to {voice_channel.id} in channel {channel_id}")
@@ -227,7 +260,7 @@ class AdminCommands(BaseCommandCog):
             if not lobby_info:
                 await self.send_info_embed(
                     ctx,
-                    f"No Players Found",
+                    "No Players Found",
                     f"No players currently queued for **{shooty_context.game_name}** across all servers"
                 )
                 return
@@ -517,7 +550,7 @@ class AdminCommands(BaseCommandCog):
                 voice_channel = ctx.guild.get_channel(shooty_context.voice_channel_id)
                 voice_channel_name = voice_channel.name if voice_channel else "Invalid Channel"
             embed.add_field(
-                name="Voice Channel for Bolding",
+                name="Voice Channel",
                 value=voice_channel_name,
                 inline=True
             )

@@ -12,13 +12,17 @@ from config import BOT_TOKEN, COMMAND_PREFIX, LOG_LEVEL, MESSAGES, APP_VERSION, 
 from context_manager import context_manager
 from handlers.reaction_handler import restore_party_state_from_reactions
 from match_tracker import get_match_tracker
+from help_view import DYNAMIC_ITEMS as HELP_DYNAMIC_ITEMS
 from match_stats_display import AdvancedStatsButton
 from economy_chart import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
+from party_view import DYNAMIC_ITEMS as PARTY_DYNAMIC_ITEMS
+from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
 from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
 from utils import log_error
 from valorant_client import get_valorant_client
+from valorant_view import DYNAMIC_ITEMS as VALORANT_DYNAMIC_ITEMS
 
 
 class ShootyBot(commands.Bot):
@@ -42,6 +46,8 @@ class ShootyBot(commands.Bot):
         # Create asyncio primitives on the running loop (Pi uses Python 3.9).
         self._ready_lock = None
         self._party_state_ready = None
+        # What the status line last said, so clicks don't resend the same one.
+        self._presence_name: Optional[str] = None
         self.health_check_file = ".bot_health"
         # Marker read by the auto-updater (run_python_script.sh) so it can defer
         # a restart while a session is in progress and not interrupt players.
@@ -145,6 +151,9 @@ class ShootyBot(commands.Bot):
         self._ready_lock = asyncio.Lock()
         self._party_state_ready = asyncio.Event()
         await self.load_cogs()
+        # The queue's own controls, plus the help, setup and Valorant ones.
+        self.add_dynamic_items(*PARTY_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
+                               *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
         # Persistent recap button: lets "📊 Advanced Stats" keep working across
         # restarts by reloading the match from the cache via its custom id.
         self.add_dynamic_items(AdvancedStatsButton)
@@ -177,7 +186,8 @@ class ShootyBot(commands.Bot):
         logging.info(f"Connected to {len(self.guilds)} guilds")
         logging.info(f"ShootyBot v{APP_VERSION} is starting up...")
 
-        # Set bot presence
+        # Set bot presence. A new gateway session starts without one.
+        self._presence_name = None
         await self.change_presence(
             activity=discord.Game(name=f"{COMMAND_PREFIX}shooty | v{APP_VERSION}")
         )
@@ -285,7 +295,10 @@ class ShootyBot(commands.Bot):
             else:
                 activity = discord.Game(name=f"{COMMAND_PREFIX}shooty | v{APP_VERSION}")
 
+            if activity.name == self._presence_name:
+                return
             await self.change_presence(activity=activity)
+            self._presence_name = activity.name
 
         except Exception as e:
             log_error("updating bot status", e)
@@ -299,8 +312,8 @@ class ShootyBot(commands.Bot):
         # Process commands first
         await self.process_commands(message)
 
-        # Only /st assigns the active message and installs reaction controls.
-        # Status/refresh replies share DEFAULT_MSG and must never become /st.
+        # Only opening or bumping a session assigns the active message. Never
+        # infer it from a message's content here: a /sts copy is not the queue.
 
     async def on_command_error(
         self, ctx: commands.Context, error: commands.CommandError
@@ -364,6 +377,7 @@ class ShootyBot(commands.Bot):
             "commands.valorant_commands",
             "commands.trend_commands",
             "handlers.reaction_handler",
+            "handlers.party_controls",
         ]
 
         loaded = 0

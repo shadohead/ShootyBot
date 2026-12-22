@@ -7,7 +7,8 @@ from typing import Optional, Union
 import discord
 from discord.ext import commands
 from context_manager import context_manager
-from handlers.message_formatter import party_status_message
+from party_view import (EndedParty, ended_layout, message_url, moved_layout,
+                        party_layout, party_mentions)
 from data_manager import data_manager
 from database import database_manager
 from config import EMOJI, MESSAGES
@@ -15,14 +16,6 @@ from config import EMOJI, MESSAGES
 # Emojis that join the party and therefore define membership when we rebuild
 # state from a message's reactions after a restart.
 _PARTY_EMOJIS = {EMOJI["THUMBS_UP"], EMOJI["FULL_STACK"], EMOJI["READY"]}
-
-
-async def add_react_options(message: discord.Message) -> None:
-    """Add reaction options to a message"""
-    await message.add_reaction(EMOJI["THUMBS_UP"])
-    await message.add_reaction(EMOJI["FULL_STACK"])
-    await message.add_reaction(EMOJI["REFRESH"])
-    await message.add_reaction(EMOJI["MENTION"])
 
 
 async def restore_party_state_from_reactions(bot: commands.Bot) -> int:
@@ -108,7 +101,8 @@ async def restore_party_state_from_reactions(bot: commands.Bot) -> int:
             shooty_context.channel = channel
             shooty_context.current_st_message_id = message_id
             for attr in ("bot_soloq_user_set", "bot_fullstack_user_set", "bot_ready_user_set",
-                         "plus_ones", "reaction_users", "party_started_message_id"):
+                         "plus_ones", "reaction_users", "party_started_message_id",
+                         "scheduled_for"):
                 setattr(shooty_context, attr, getattr(staged, attr))
             shooty_context.current_session_id = open_session["session_id"]
             shooty_context.__dict__["_party_recovery_pending"] = False
@@ -156,6 +150,25 @@ async def party_lock(context):
             context.__dict__.pop("_party_lock_owner", None)
 
 
+def party_message_lock(context) -> asyncio.Lock:
+    """Serializes edits of the queue's post, so an older one can't land last."""
+    return context.__dict__.setdefault("_party_message_lock", asyncio.Lock())
+
+
+def party_busy(context) -> bool:
+    """Whether a change would have to wait (for another change, or recovery)."""
+    lock = context.__dict__.get("_party_event_lock")
+    return bool((lock is not None and lock.locked()) or party_message_lock(context).locked()
+                or context.__dict__.get("_party_recovery_pending"))
+
+
+async def wait_until_party_ready(bot) -> None:
+    """Wait for startup recovery, before which the queue would look empty."""
+    ready = getattr(bot, "_party_state_ready", None)
+    if isinstance(ready, asyncio.Event):
+        await ready.wait()
+
+
 async def ensure_party_recovered(bot, context):
     if context.__dict__.get("_party_recovery_pending"):
         await restore_party_state_from_reactions(bot)
@@ -166,53 +179,66 @@ async def ensure_party_recovered(bot, context):
 def serialized_party_command(callback):
     @wraps(callback)
     async def wrapped(self, ctx, *args, **kwargs):
-        ready = getattr(self.bot, "_party_state_ready", None)
-        if isinstance(ready, asyncio.Event):
-            await ready.wait()
+        await wait_until_party_ready(self.bot)
         context = context_manager.get_context(ctx.channel.id)
+        interaction = getattr(ctx, 'interaction', None)
+        if interaction is not None and party_busy(context) and not interaction.response.is_done():
+            # Discord drops an interaction that isn't answered in 3 seconds.
+            await ctx.defer()
         await ensure_party_recovered(self.bot, context)
         async with party_lock(context):
             return await callback(self, ctx, *args, **kwargs)
     return wrapped
 
 
+async def edit_to_layout(message, layout) -> None:
+    """Turn a post into ``layout`` without pinging anyone.
+
+    Clearing the content and embeds is what lets a plain-text queue from an
+    older version become a card; Discord rejects the edit otherwise.
+    """
+    await message.edit(content=None, embeds=[], view=layout,
+                       allowed_mentions=discord.AllowedMentions.none())
+
+
 async def update_party_message(message, context):
     """Persist first; serialize edits and render current state inside the lock."""
     context_manager.save_context(context.channel_id)
-    async with context.__dict__.setdefault("_party_message_lock", asyncio.Lock()):
+    async with party_message_lock(context):
         if message.id != context.current_st_message_id:
             return
-        await message.edit(content=party_status_message(True, context),
-                           allowed_mentions=discord.AllowedMentions.none())
+        await edit_to_layout(message, party_layout(context))
 
 
 async def refresh_party_message(channel, context):
-    """Common path for queue commands as well as reactions/voice changes."""
+    """Common path for queue commands, buttons and voice changes.
+
+    Edits by id: fetching the post first would only add a round trip.
+    """
     context_manager.save_context(context.channel_id)
     if context.current_st_message_id:
         try:
-            message = await channel.fetch_message(context.current_st_message_id)
-            await update_party_message(message, context)
+            await update_party_message(
+                channel.get_partial_message(context.current_st_message_id), context)
         except discord.NotFound:
             logging.warning("Party message no longer exists in channel %s", context.channel_id)
 
 
-async def repost_party_message(message, context):
-    """Move the queue to a new controlled post without starting a new session."""
+async def repost_party_message(channel, context):
+    """Move the queue to a new post at the bottom without starting a new session."""
     async with party_lock(context):
-        if message.id != context.current_st_message_id:
-            return
         previous_id = context.current_st_message_id
+        if not previous_id:
+            return None
         previous_start_id = context.party_started_message_id
         previous_reactions = context.reaction_users
         replacement = None
+        # Set first: the card says when the queue opened, not when it moved.
+        context.party_started_message_id = previous_start_id or previous_id
         try:
-            replacement = await message.reply(
-                party_status_message(False, context),
-                allowed_mentions=discord.AllowedMentions.none())
-            await add_react_options(replacement)
+            replacement = await channel.send(
+                view=party_layout(context), allowed_mentions=discord.AllowedMentions.none())
             context.current_st_message_id = replacement.id
-            context.party_started_message_id = previous_start_id or previous_id
             # Membership remains in the snapshot. Reactions on this new post
             # start empty, so recovery must not treat old reactions as removed.
             context.reaction_users = {}
@@ -230,20 +256,47 @@ async def repost_party_message(message, context):
             raise
         logging.info("Reposted party in channel %s from message %s to %s",
                      context.channel_id, previous_id, replacement.id)
+        # The queue has already moved, so a leftover old card is only untidy.
+        try:
+            async with party_message_lock(context):
+                await edit_to_layout(channel.get_partial_message(previous_id),
+                                     moved_layout(message_url(channel, replacement.id)))
+        except discord.HTTPException:
+            logging.info("Could not collapse the old queue post in channel %s", context.channel_id)
+        return replacement
 
 
-async def retire_party_message(channel, context):
-    """Show the ended queue, then stop accepting reactions on that message."""
+async def retire_party_message(channel, context, party: Optional[EndedParty] = None):
+    """Show the queue as ended, and stop accepting anything on that message."""
+    message_id = context.current_st_message_id
+    context.current_st_message_id = None
+    context.party_started_message_id = None
+    context.reaction_users = {}
+    context.scheduled_for = None
+    context_manager.save_context(context.channel_id)
+    if not channel or not message_id:
+        return
     try:
-        if channel:
-            await refresh_party_message(channel, context)
+        async with party_message_lock(context):
+            await edit_to_layout(channel.get_partial_message(message_id), ended_layout(party))
     except discord.HTTPException:
         logging.warning("Could not refresh ended party in channel %s", context.channel_id)
-    finally:
-        context.current_st_message_id = None
-        context.party_started_message_id = None
-        context.reaction_users = {}
-        context_manager.save_context(context.channel_id)
+
+
+async def track_session_participation(context, user) -> None:
+    """Record that ``user`` joined the current session."""
+    session_id = getattr(context, 'current_session_id', None)
+    session = data_manager.sessions.get(session_id) if session_id else None
+    if not session:
+        return
+    session.add_participant(user.id)
+    data_manager.save_session(session.session_id)
+
+    user_data = data_manager.get_user(user.id)
+    user_data.add_session_to_history(session.session_id)
+    data_manager.save_user(user.id)
+
+    logging.info(f"Tracked participation for {user.name} in session {session.session_id}")
 
 
 async def _reaction_members(message):
@@ -317,6 +370,7 @@ async def _restore_snapshot(context, snapshot, bot):
     context.plus_ones = {int(uid): count for uid, count in snapshot["plus_ones"].items()}
     context.reaction_users = {emoji: set(ids) for emoji, ids in snapshot["reaction_users"].items()}
     context.party_started_message_id = snapshot.get('party_started_message_id') or snapshot['message_id']
+    context.scheduled_for = snapshot.get('scheduled_for')
 
 
 async def _reconcile_reactions(message, context):
@@ -339,6 +393,10 @@ async def _reconcile_reactions(message, context):
 class ReactionHandler(commands.Cog):
     """Handles all reaction-based interactions.
 
+    The card's buttons are the main controls and reactions are no longer
+    seeded, but reacting to the queue still works, and posts from before the
+    buttons keep their reactions.
+
     Uses *raw* reaction events (``on_raw_reaction_add`` /
     ``on_raw_reaction_remove``) instead of the cache-backed
     ``on_reaction_add`` / ``on_reaction_remove``. The cached variants only fire
@@ -349,10 +407,6 @@ class ReactionHandler(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-
-    async def _update_party_message(self, message: discord.Message, shooty_context) -> None:
-        """Helper method to update party status message"""
-        await update_party_message(message, shooty_context)
 
     async def _resolve_reaction(
         self, payload: discord.RawReactionActionEvent
@@ -414,9 +468,7 @@ class ReactionHandler(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
-        ready = getattr(self.bot, "_party_state_ready", None)
-        if isinstance(ready, asyncio.Event):
-            await ready.wait()
+        await wait_until_party_ready(self.bot)
         context = context_manager.get_context(payload.channel_id)
         await ensure_party_recovered(self.bot, context)
         async with party_lock(context):
@@ -437,9 +489,9 @@ class ReactionHandler(commands.Cog):
         if emoji in _PARTY_EMOJIS:
             apply_party_reaction(shooty_context, user, emoji, True)
             # Queue persistence/display must not depend on participation stats.
-            await self._update_party_message(message, shooty_context)
+            await update_party_message(message, shooty_context)
             await self.bot.update_status_with_queue_count()
-            await self._track_session_participation(shooty_context, user)
+            await track_session_participation(shooty_context, user)
 
         # Handle 🔄 (refresh)
         elif emoji == EMOJI["REFRESH"]:
@@ -453,9 +505,7 @@ class ReactionHandler(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
-        ready = getattr(self.bot, "_party_state_ready", None)
-        if isinstance(ready, asyncio.Event):
-            await ready.wait()
+        await wait_until_party_ready(self.bot)
         context = context_manager.get_context(payload.channel_id)
         await ensure_party_recovered(self.bot, context)
         async with party_lock(context):
@@ -475,7 +525,7 @@ class ReactionHandler(commands.Cog):
 
         if emoji in _PARTY_EMOJIS:
             apply_party_reaction(shooty_context, user, emoji, False)
-            await self._update_party_message(message, shooty_context)
+            await update_party_message(message, shooty_context)
             await self.bot.update_status_with_queue_count()
 
     @commands.Cog.listener()
@@ -508,11 +558,8 @@ class ReactionHandler(commands.Cog):
             # Keep the channel reference fresh for voice-presence resolution
             shooty_context.channel = channel
             try:
-                message = await channel.fetch_message(shooty_context.current_st_message_id)
-                await self._update_party_message(message, shooty_context)
+                await refresh_party_message(channel, shooty_context)
                 refreshed_any = True
-            except discord.NotFound:
-                logging.info("Skipping voice update - shooty message no longer exists")
             except discord.HTTPException as e:
                 logging.warning(f"Failed to refresh shooty message on voice update: {e}")
 
@@ -522,40 +569,14 @@ class ReactionHandler(commands.Cog):
     async def _refresh_status(self, message):
         """Repost current status with controls, preserving the existing queue."""
         context = context_manager.get_context(message.channel.id)
-        await repost_party_message(message, context)
+        await repost_party_message(message.channel, context)
         await self.bot.update_status_with_queue_count()
 
     async def _mention_party(self, message):
         """Mention all party members"""
-        channel_id = message.channel.id
-        shooty_context = context_manager.get_context(channel_id)
+        context = context_manager.get_context(message.channel.id)
+        await message.channel.send(party_mentions(context) or MESSAGES["NO_MEMBERS"])
 
-        if not shooty_context.bot_soloq_user_set and not shooty_context.bot_fullstack_user_set:
-            await message.channel.send(MESSAGES["NO_MEMBERS"])
-            return
-
-        mention_message = "".join(
-            user.mention + " "
-            for user in shooty_context.bot_soloq_user_set.union(shooty_context.bot_fullstack_user_set)
-            if not user.bot
-        )
-
-        await message.channel.send(mention_message)
-
-    async def _track_session_participation(self, shooty_context, user):
-        """Track user participation in the current session"""
-        if hasattr(shooty_context, 'current_session_id') and shooty_context.current_session_id:
-            session = data_manager.sessions.get(shooty_context.current_session_id)
-            if session:
-                session.add_participant(user.id)
-                data_manager.save_session(session.session_id)
-
-                # Update user stats
-                user_data = data_manager.get_user(user.id)
-                user_data.add_session_to_history(session.session_id)
-                data_manager.save_user(user.id)
-
-                logging.info(f"Tracked participation for {user.name} in session {session.session_id}")
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(ReactionHandler(bot))
