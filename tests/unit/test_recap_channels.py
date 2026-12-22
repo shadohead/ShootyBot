@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
+from coach_recap import Note
 from match_tracker import MatchTracker
 from tests.matches import FakeArt, game
 
@@ -163,13 +164,14 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(monkeyp
     tracker._post_rounds = AsyncMock()
     monkeypatch.setattr(tracker, '_recap_channels', lambda *_: [shut, words, whole])
     monkeypatch.setattr('match_view.assets', FakeArt())
-    monkeypatch.setattr('match_tracker.coach_view.highs', lambda *_: {})
+    tracker._notes = AsyncMock(return_value={'red0': (Note('up', '38% headshots, usually 24%'),)})
     monkeypatch.setattr('match_tracker.RECAP_ROUNDS', True)
     await tracker._send_match_results(MagicMock(spec=discord.Guild), match, [
         {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
          'player_data': everyone[0]}])
     said = words.send.await_args.kwargs
-    assert 'file' not in said and any('13' in f.value + (f.name or '') for f in said['embed'].fields)
+    fields = ' '.join(f"{f.name} {f.value}" for f in said['embed'].fields)
+    assert 'file' not in said and '13' in fields and '38% headshots, usually 24%' in fields
     assert whole.send.await_args.kwargs['file'].filename == 'match.jpg'
     await asyncio.gather(*tracker._background_tasks)
     (posted, *_), _ = tracker._post_rounds.await_args
