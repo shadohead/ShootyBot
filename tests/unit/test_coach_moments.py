@@ -45,22 +45,22 @@ def test_a_first_death_asks_about_whoever_was_near():
     lost = ('blue', (9, 'blue0', 'red0'), (40, 'red1', 'blue1'))
     near = told(lost)['first']
     assert (near.round, near.step, near.t, near.good) == (1, 0, 9_000, False)
-    assert near.what == "You died first, not traded, nearest teammate 5 m away"
-    assert near.ask == "What was the teammate next to you watching?"
+    assert near.what == "Died first, not traded, nearest teammate 5 m away"
+    assert near.ask == "What was the nearest teammate watching?"
 
     def spread_out(raw):
         place(raw, 'red0', -20)
     far = told(lost, edit=spread_out)['first']
-    assert "nearest teammate 25 m away" in far.what and far.ask.startswith("Could someone have")
+    assert "nearest teammate 25 m away" in far.what and far.ask.startswith("Could a teammate have")
     traded = told(('blue', (9, 'blue0', 'red0'), (10, 'red1', 'blue0')))['first']
-    assert traded.what == "You died first, but got traded" and traded.weight < near.weight
+    assert traded.what == "Died first, but got traded" and traded.weight < near.weight
 
 
 def test_a_round_that_was_won_or_lost_alone():
     alone = [(5 + i, f'blue{i}', f'red{i + 1}') for i in range(4)]
     won = told(('red', *alone, (30, 'red0', 'blue0'), (35, 'red0', 'blue1'), (40, 'red0', 'blue2'),
                 (45, 'red0', 'blue3'), (50, 'red0', 'blue4')))
-    assert won['clutch'].what == "You won the 1v5" and won['clutch'].good
+    assert won['clutch'].what == "Won the 1v5" and won['clutch'].good
     lost = told(('blue', (4, 'red1', 'blue1'), (5, 'red1', 'blue2'), (6, 'red1', 'blue3'),
                  *[(10 + i, 'blue0', f'red{i + 1}') for i in range(4)], (30, 'blue0', 'red0')))
     assert lost['lost clutch'].what == "The 1v2 got away" and not lost['lost clutch'].good
@@ -70,7 +70,7 @@ def test_a_fight_that_was_not_needed():
     ahead = ('blue', (4, 'red1', 'blue1'), (5, 'red1', 'blue2'), (20, 'blue0', 'red0'),
              (30, 'blue0', 'red1'), (31, 'blue0', 'red2'), (32, 'blue0', 'red3'),
              (33, 'blue0', 'red4'))
-    assert told(ahead)['ahead'].what == "You died while 5v3 up, and the round got away"
+    assert told(ahead)['ahead'].what == "Died while 5v3 up, and the round got away"
     assert 'ahead' not in told(('red', *ahead[1:4]))     # it did no harm
 
 

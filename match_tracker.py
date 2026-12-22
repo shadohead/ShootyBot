@@ -17,9 +17,8 @@ from match_stats_display import (
 )
 from match_awards import GUNS
 from match_view import MatchCard, headline, match_card
-from coach import High
 from config import RECAP_ROUNDS
-import coach_view
+import coach_recap
 import replay_posts
 
 
@@ -98,7 +97,7 @@ class MatchTracker:
     # that the card tells already: in its columns, in its line about the match
     # or in the award of the same player.
     CARD_HIGHLIGHTS = 3
-    HIGHS_SECONDS = 5  # the most a recap waits for what stood out in it
+    NOTES_SECONDS = 5  # the most a recap waits for what the coach says about it
     CARD_HIGHLIGHT_SCORE = 50
     ON_CARD = frozenset({
         'top_fragger', 'feeder', 'survivor', 'assists', 'kda', 'kd', 'acs', 'headshots',
@@ -595,31 +594,49 @@ class MatchTracker:
         squad = discord_members + self._unlinked_teammates(match, discord_members)
         names = {self._puuid_of(dm): dm['member'].display_name for dm in discord_members}
 
-        async def drawn() -> Optional[MatchCard]:
-            return await match_card(match, names, await self._highs(match_id, names))
+        async def drawn() -> tuple:
+            notes = await self._notes(match_id, names)
+            return notes, await match_card(match, names, notes)
         # Both can wait for the network, so neither waits for the other.
-        card, (rank_ups, pending) = await asyncio.gather(
+        (notes, card), (rank_ups, pending) = await asyncio.gather(
             drawn(), self._check_rank_ups(squad, match_id))
         if card:
             try:
-                return Recap(self._card_embed(match, squad, card, game_number, rank_ups), match_id,
-                             rank_ups, pending, card,
+                embed = self._card_embed(match, squad, card, game_number, rank_ups, notes)
+                return Recap(embed, match_id, rank_ups, pending, card,
                              headline(card.played, card.facts.replay['map'] or "an unknown map"))
             except Exception as e:
                 log_error("writing the words under a match card", e)
         embed = await self._create_match_embed(match, discord_members, game_number,
                                                rank_ups=rank_ups)
+        self._add_notes(embed, squad, notes, drawn=False)
         return Recap(embed, match_id, rank_ups, pending)
 
-    async def _highs(self, match_id: Optional[str], puuids: Iterable[str]) -> Dict[str, High]:
-        """What each player did far better than they usually do, by PUUID. The
-        recap goes out without it when that takes long or goes wrong."""
+    async def _notes(self, match_id: Optional[str], puuids: Iterable[str]) -> coach_recap.Notes:
+        """What the coach says about each player, by PUUID. The recap goes out
+        without it when that takes long or goes wrong."""
         try:
-            return await asyncio.wait_for(asyncio.to_thread(
-                coach_view.highs, match_id, [p for p in puuids if p]), self.HIGHS_SECONDS)
+            return await asyncio.wait_for(coach_recap.notes(
+                match_id, [p for p in puuids if p], self.bot), self.NOTES_SECONDS)
         except Exception as e:
-            log_error("looking for highs to put on a recap", e)
+            log_error("looking for the coach's lines on a recap", e)
             return {}
+
+    def _add_notes(self, embed: discord.Embed, squad: List[Dict], notes: coach_recap.Notes,
+                   drawn: bool) -> None:
+        """Celebrate goals that were reached, and say the rest of the coach's
+        lines too when they are not ``drawn`` on a card."""
+        said, cheers = [], []
+        for dm in squad:
+            for note in notes.get(self._puuid_of(dm), ()):
+                said.append(f"**{self._called(dm)}** {note.words()}")
+                if note.cheer:
+                    cheers.append(f"**{self._called(dm)}**: {note.cheer}")
+        if cheers:
+            embed.add_field(name="🎯 Goal reached!", value="\n".join(cheers), inline=False)
+        if said and not drawn:
+            embed.add_field(name="📈 Against their usual", value="\n".join(said)[:1024],
+                            inline=False)
 
     @staticmethod
     def _puuid_of(dm: Dict) -> Optional[str]:
@@ -633,7 +650,7 @@ class MatchTracker:
         return discord.utils.escape_markdown(name or member.display_name)
 
     def _card_embed(self, match: dict, squad: List[Dict], card: MatchCard, game_number: int,
-                    rank_ups: Dict[Any, Optional[str]]) -> discord.Embed:
+                    rank_ups: Dict[Any, Optional[str]], notes: coach_recap.Notes) -> discord.Embed:
         """What goes under the match card: only what it doesn't say."""
         metadata = match.get('metadata', {})
         played = card.played
@@ -651,6 +668,7 @@ class MatchTracker:
         if rank_ups:
             name, value = self._rank_up_field(squad, rank_ups)
             embed.add_field(name=name, value=value, inline=False)
+        self._add_notes(embed, squad, notes, drawn=True)
         called = [{**dm, 'member': UnlinkedPlayer(self._called(dm), '', dm['member'].id)}
                   for dm in squad]
         highlights = self._calculate_fun_match_stats(match, called, card)['highlights']
