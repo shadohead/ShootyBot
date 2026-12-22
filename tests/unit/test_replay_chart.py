@@ -455,7 +455,8 @@ def test_replays_are_saved_reloaded_and_pruned(tmp_path, monkeypatch):
         saved = replay_store.record(db, f'm{i}', raw)
         assert replay_store.is_current(db, f'm{i}') and replay_store.load(db, f'm{i}') == saved
     assert replay_store.load(db, 'm0') is None              # the oldest game went
-    assert db.get_database_stats()['match_replays'] == 2
+    with db._get_connection() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM match_replays').fetchone()[0] == 2
     monkeypatch.setattr(replay_store, 'REPLAY_VERSION', 99)
     assert replay_store.load(db, 'm2') is None and not replay_store.is_current(db, 'm2')
     assert replay_store.record(db, 'dm', raw_match(('red',), mode='Deathmatch')) is None

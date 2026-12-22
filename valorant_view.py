@@ -1,7 +1,4 @@
-"""Controls attached to the Valorant commands' messages: linking an account
-from a form, and switching the leaderboard's stat."""
-
-from typing import Dict
+"""Linking a Riot account from a form, for messages about someone without one."""
 
 import discord
 
@@ -47,34 +44,10 @@ class LinkButton(discord.ui.DynamicItem[discord.ui.Button], template=r'shooty:li
         await interaction.response.send_modal(LinkModal())
 
 
-class LeaderboardSelect(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:leaderboard'):
-    """Switches a posted leaderboard to another stat."""
-
-    def __init__(self, current: str = '', stats: Dict[str, str] = None, item=None) -> None:
-        super().__init__(item or discord.ui.Select(
-            custom_id="shooty:leaderboard", placeholder="Rank by another stat",
-            options=[discord.SelectOption(label=label, value=key, default=(key == current))
-                     for key, label in stats.items()]))
-
-    @classmethod
-    async def from_custom_id(cls, interaction, item, match) -> 'LeaderboardSelect':
-        return cls(item=item)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.client.get_cog('ValorantCommands').switch_leaderboard(
-            interaction, self.item.values[0])
-
-
 def link_view() -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(LinkButton())
     return view
 
 
-def leaderboard_view(current: str, stats: Dict[str, str]) -> discord.ui.View:
-    view = discord.ui.View(timeout=None)
-    view.add_item(LeaderboardSelect(current, stats))
-    return view
-
-
-DYNAMIC_ITEMS = (LinkButton, LeaderboardSelect)
+DYNAMIC_ITEMS = (LinkButton,)

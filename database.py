@@ -32,7 +32,7 @@ class DatabaseManager:
     Provides ACID compliance and better concurrency than JSON files.
     """
     
-    _MAX_TREND_PLAYERS = 16
+    _MAX_TREND_PLAYERS = 16     # or as many as are linked, when that is more
 
     def __init__(self, db_path: str = None):
         if db_path is None:
@@ -200,20 +200,6 @@ class DatabaseManager:
                     )
                 """)
                 
-                conn.execute("""
-                    CREATE TABLE IF NOT EXISTS henrik_player_stats (
-                        stats_key TEXT PRIMARY KEY,  -- Format: puuid_gamemode_matchcount (e.g., "abc123_competitive_10")
-                        puuid TEXT NOT NULL,
-                        game_mode TEXT,
-                        match_count INTEGER,
-                        stats_data TEXT NOT NULL,  -- JSON string of calculated stats
-                        match_history_data TEXT NOT NULL,  -- JSON string of match list
-                        stored_at TEXT NOT NULL,
-                        last_accessed TEXT NOT NULL,
-                        data_size INTEGER NOT NULL  -- Size of stats_data + match_history_data in bytes
-                    )
-                """)
-                
                 # Per-match, per-player computed stats. One row per (puuid, match),
                 # written once when a match is first processed (match data is
                 # immutable) and queried/aggregated for all stats features.
@@ -315,9 +301,6 @@ class DatabaseManager:
                     )
                 """)
                 
-                # Database migrations for existing installations
-                self._run_migrations(conn)
-                
                 # Create indexes for better query performance
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_valorant_accounts_discord_id ON valorant_accounts(discord_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_valorant_accounts_primary ON valorant_accounts(discord_id, is_primary)")
@@ -328,16 +311,12 @@ class DatabaseManager:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_session_participants_discord_id ON session_participants(discord_id)")
                 
                 # Match tracker state indexes
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_match_tracker_state_user_server ON match_tracker_state(user_id, server_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_match_tracker_state_last_updated ON match_tracker_state(last_updated)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_stack_state_last_activity ON stack_state(last_activity)")
                 
                 # Henrik storage indexes
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_matches_last_accessed ON henrik_matches(last_accessed)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_matches_data_size ON henrik_matches(data_size)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_player_stats_puuid ON henrik_player_stats(puuid)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_player_stats_last_accessed ON henrik_player_stats(last_accessed)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_player_stats_data_size ON henrik_player_stats(data_size)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_accounts_username_tag ON henrik_accounts(username, tag)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_accounts_puuid ON henrik_accounts(puuid)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_henrik_accounts_last_accessed ON henrik_accounts(last_accessed)")
@@ -420,23 +399,11 @@ class DatabaseManager:
                     ORDER BY is_primary DESC, created_at ASC
                 """, (discord_id,)).fetchall()
                 
-                # Get session history
-                session_history_rows = conn.execute("""
-                    SELECT DISTINCT s.session_id
-                    FROM sessions s
-                    JOIN session_participants sp ON s.session_id = sp.session_id
-                    WHERE sp.discord_id = ?
-                    ORDER BY s.start_time DESC
-                    LIMIT 50
-                """, (discord_id,)).fetchall()
-                
                 return {
                     'discord_id': user_row['discord_id'],
                     'total_sessions': user_row['total_sessions'],
-                    'total_games_played': user_row['total_games_played'],
                     'last_updated': user_row['last_updated'],
-                    'valorant_accounts': [dict(row) for row in accounts_rows],
-                    'session_history': [row['session_id'] for row in session_history_rows]
+                    'valorant_accounts': [dict(row) for row in accounts_rows]
                 }
             
             except Exception as e:
@@ -560,7 +527,7 @@ class DatabaseManager:
             finally:
                 conn.close()
     
-    def increment_user_stats(self, discord_id: int, sessions: int = 0, games: int = 0) -> bool:
+    def increment_user_stats(self, discord_id: int, sessions: int = 0) -> bool:
         """Increment user statistics"""
         with self._lock:
             conn = self._get_connection()
@@ -573,10 +540,9 @@ class DatabaseManager:
                 conn.execute("""
                     UPDATE users 
                     SET total_sessions = total_sessions + ?,
-                        total_games_played = total_games_played + ?,
                         last_updated = ?
                     WHERE discord_id = ?
-                """, (sessions, games, now, discord_id))
+                """, (sessions, now, discord_id))
                 
                 conn.commit()
                 return True
@@ -709,28 +675,6 @@ class DatabaseManager:
             finally:
                 conn.close()
     
-    def get_user_sessions(self, discord_id: int, limit: int = 10) -> List[Dict[str, Any]]:
-        """Get recent sessions for a user"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                rows = conn.execute("""
-                    SELECT DISTINCT s.*
-                    FROM sessions s
-                    JOIN session_participants sp ON s.session_id = sp.session_id
-                    WHERE sp.discord_id = ?
-                    ORDER BY s.start_time DESC
-                    LIMIT ?
-                """, (discord_id, limit)).fetchall()
-                
-                return [dict(row) for row in rows]
-            
-            except Exception as e:
-                logging.error(f"Error getting user sessions for {discord_id}: {e}")
-                return []
-            finally:
-                conn.close()
-    
     def get_channel_sessions(self, channel_id: int, limit: int = 10) -> List[Dict[str, Any]]:
         """Get recent sessions for a channel"""
         with self._lock:
@@ -853,124 +797,6 @@ class DatabaseManager:
             finally:
                 conn.close()
 
-    # Migration and utility methods
-    def migrate_from_json(self, users_file: str, sessions_file: str, channel_file: str) -> bool:
-        """Migrate data from existing JSON files"""
-        logging.info("Starting migration from JSON files to SQLite...")
-        
-        try:
-            # Migrate users
-            if os.path.exists(users_file):
-                with open(users_file, 'r') as f:
-                    users_data = json.load(f)
-                
-                for discord_id, user_data in users_data.items():
-                    discord_id = int(discord_id)
-                    
-                    # Create/update user
-                    self.create_or_update_user(discord_id)
-                    
-                    # Update statistics
-                    total_sessions = user_data.get('total_sessions', 0)
-                    total_games = user_data.get('total_games_played', 0)
-                    if total_sessions > 0 or total_games > 0:
-                        self.increment_user_stats(discord_id, total_sessions, total_games)
-                    
-                    # Migrate Valorant accounts
-                    valorant_accounts = user_data.get('valorant_accounts', [])
-                    if not valorant_accounts:
-                        # Handle old format
-                        old_username = user_data.get('valorant_username')
-                        old_tag = user_data.get('valorant_tag')
-                        old_puuid = user_data.get('valorant_puuid')
-                        
-                        if old_username and old_tag:
-                            self.link_valorant_account(
-                                discord_id, old_username, old_tag, 
-                                old_puuid or f"legacy_{old_username}_{old_tag}", True
-                            )
-                    else:
-                        for account in valorant_accounts:
-                            self.link_valorant_account(
-                                discord_id, account['username'], account['tag'],
-                                account.get('puuid', ''), account.get('primary', False)
-                            )
-                
-                logging.info(f"Migrated {len(users_data)} users")
-            
-            # Migrate sessions
-            if os.path.exists(sessions_file):
-                with open(sessions_file, 'r') as f:
-                    sessions_data = json.load(f)
-                
-                for session_id, session_data in sessions_data.items():
-                    # Create session
-                    self.create_session(
-                        session_id,
-                        session_data['channel_id'],
-                        session_data['started_by'],
-                        session_data.get('game_name'),
-                        session_data.get('party_size', 5)
-                    )
-                    
-                    # Add participants
-                    for participant_id in session_data.get('participants', []):
-                        self.add_session_participant(session_id, participant_id)
-                    
-                    # End session if applicable
-                    if session_data.get('end_time'):
-                        self.end_session(session_id, session_data.get('was_full', False))
-                
-                logging.info(f"Migrated {len(sessions_data)} sessions")
-            
-            # Migrate channel settings
-            if os.path.exists(channel_file):
-                with open(channel_file, 'r') as f:
-                    channel_data = json.load(f)
-                
-                for channel_id, settings in channel_data.items():
-                    self.save_channel_settings(
-                        int(channel_id),
-                        settings.get('role_code'),
-                        settings.get('game_name'),
-                        settings.get('party_max_size', 5)
-                    )
-                
-                logging.info(f"Migrated {len(channel_data)} channel settings")
-            
-            logging.info("Migration completed successfully!")
-            return True
-        
-        except Exception as e:
-            logging.error(f"Error during migration: {e}")
-            return False
-    
-    def get_database_stats(self) -> Dict[str, int]:
-        """Get database statistics"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                stats = {}
-                
-                tables = ['users', 'valorant_accounts', 'sessions', 'session_participants', 'channel_settings', 
-                         'match_tracker_state', 'stack_state', 'henrik_matches', 'henrik_player_stats', 'henrik_accounts',
-                         'player_match_light', 'match_replays']
-                for table in tables:
-                    row = conn.execute(f"SELECT COUNT(*) as count FROM {table}").fetchone()
-                    stats[table] = row['count']
-                
-                # Database size
-                size_row = conn.execute("SELECT page_count * page_size as size FROM pragma_page_count(), pragma_page_size()").fetchone()
-                stats['database_size_bytes'] = size_row['size']
-                
-                return stats
-            
-            except Exception as e:
-                logging.error(f"Error getting database stats: {e}")
-                return {}
-            finally:
-                conn.close()
-    
     # Henrik API persistent storage methods
     def get_stored_match(self, match_id: str, touch: bool = True) -> Optional[Dict[str, Any]]:
         """Get stored match data if it exists.
@@ -1020,8 +846,7 @@ class DatabaseManager:
                 
                 conn.commit()
                 
-                # Check if we need size-based cleanup
-                self._check_and_cleanup_matches(conn)
+                self._make_room(conn, 'henrik_matches', 'match_id', 50)
                 
                 return True
             
@@ -1032,78 +857,6 @@ class DatabaseManager:
             finally:
                 conn.close()
     
-    def get_stored_player_stats(self, puuid: str, game_mode: str = None, match_count: int = 5, max_age_minutes: int = 10) -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
-        """Get stored player stats and match history if they exist"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                now = datetime.now(timezone.utc).isoformat()
-                stats_key = f"{puuid}_{game_mode or 'all'}_{match_count}"
-                
-                row = conn.execute("""
-                    SELECT stats_data, match_history_data, stored_at FROM henrik_player_stats 
-                    WHERE stats_key = ?
-                """, (stats_key,)).fetchone()
-                
-                if row:
-                    # Check if data is still fresh
-                    stored_at = datetime.fromisoformat(row['stored_at'])
-                    age_minutes = (datetime.now(timezone.utc) - stored_at).total_seconds() / 60
-                    
-                    if age_minutes > max_age_minutes:
-                        logging.debug(f"Cached player stats for {puuid} are {age_minutes:.1f} minutes old, exceeding {max_age_minutes} minute limit")
-                        return None  # Data is too old, force refresh
-                    
-                    # Update last_accessed
-                    conn.execute("""
-                        UPDATE henrik_player_stats SET last_accessed = ? WHERE stats_key = ?
-                    """, (now, stats_key))
-                    conn.commit()
-                    
-                    stats_data = json.loads(row['stats_data'])
-                    match_history_data = json.loads(row['match_history_data'])
-                    return stats_data, match_history_data
-                return None
-            
-            except Exception as e:
-                logging.error(f"Error getting stored player stats {puuid}: {e}")
-                return None
-            finally:
-                conn.close()
-    
-    def store_player_stats(self, puuid: str, game_mode: str, match_count: int, stats_data: Dict[str, Any], 
-                          match_history_data: List[Dict[str, Any]]) -> bool:
-        """Store player stats and match history permanently"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                now = datetime.now(timezone.utc).isoformat()
-                stats_key = f"{puuid}_{game_mode or 'all'}_{match_count}"
-                
-                stats_json = json.dumps(stats_data)
-                history_json = json.dumps(match_history_data)
-                data_size = len(stats_json.encode('utf-8')) + len(history_json.encode('utf-8'))
-                
-                conn.execute("""
-                    INSERT OR REPLACE INTO henrik_player_stats 
-                    (stats_key, puuid, game_mode, match_count, stats_data, match_history_data, stored_at, last_accessed, data_size)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (stats_key, puuid, game_mode, match_count, stats_json, history_json, now, now, data_size))
-                
-                conn.commit()
-                
-                # Check if we need size-based cleanup
-                self._check_and_cleanup_player_stats(conn)
-                
-                return True
-            
-            except Exception as e:
-                logging.error(f"Error storing player stats {puuid}: {e}")
-                conn.rollback()
-                return False
-            finally:
-                conn.close()
-
     # Per-match player stats (queryable, computed once per match)
 
     # Columns persisted as JSON strings in player_match_stats
@@ -1136,10 +889,6 @@ class DatabaseManager:
         placeholders = ', '.join('?' for _ in columns)
         return (f"INSERT OR REPLACE INTO player_match_stats ({', '.join(columns)}) "
                 f"VALUES ({placeholders})")
-
-    def store_player_match_stats(self, puuid: str, match_id: str, row: Dict[str, Any]) -> bool:
-        """Store computed per-match stats for one player. Idempotent by (puuid, match_id)."""
-        return self.store_player_match_stats_bulk([(puuid, match_id, row)]) == 1
 
     def store_player_match_stats_bulk(self, entries: List[Tuple[str, str, Dict[str, Any]]]) -> int:
         """Store many (puuid, match_id, row) stat lines in one transaction.
@@ -1284,21 +1033,6 @@ class DatabaseManager:
             finally:
                 conn.close()
 
-    def count_player_match_light(self, puuid: str) -> int:
-        """Number of lightweight rows stored for ``puuid``."""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                row = conn.execute(
-                    "SELECT COUNT(*) AS n FROM player_match_light WHERE puuid = ?",
-                    (puuid,)).fetchone()
-                return row['n'] if row else 0
-            except Exception as e:
-                logging.error(f"Error counting lightweight match rows for {puuid}: {e}")
-                return 0
-            finally:
-                conn.close()
-
     def get_trend_tracked_accounts(self) -> List[Dict[str, Any]]:
         """Linked accounts that already have trend history (their owner has
         opened trends at least once, or the tracker recorded their games)."""
@@ -1390,8 +1124,12 @@ class DatabaseManager:
                     self._trend_cache.move_to_end(puuid)
                     histories.append(history)
                     generations.append(generation)
-                while len(self._trend_cache) > self._MAX_TREND_PLAYERS:
-                    self._trend_cache.popitem(last=False)
+                if missing and len(self._trend_cache) > self._MAX_TREND_PLAYERS:
+                    # With fewer than there are linked accounts, reading them in
+                    # turn would push each one out before it is needed again.
+                    room = max(self._MAX_TREND_PLAYERS, len(self.get_linked_puuids()))
+                    while len(self._trend_cache) > room:
+                        self._trend_cache.popitem(last=False)
                 if len(histories) == 1 and not since:
                     rows, dated = histories[0]
                     return TrendRows(rows, tuple(generations), dated)
@@ -1404,7 +1142,13 @@ class DatabaseManager:
                 logging.error(f"Error getting trend rows: {e}")
                 return []
 
-    def _read_trend_rows(self, puuids):
+    def is_analysed(self, puuid: str, match_id: str) -> bool:
+        """Whether a player's match has all of its round analysis, or needs none."""
+        with self._lock:
+            rows = self._read_trend_rows([puuid], match_id)[puuid]
+        return not any(map(needs_analysis, rows))
+
+    def _read_trend_rows(self, puuids, match_id=None):
         conn = self._get_connection()
         try:
             placeholders = ', '.join('?' for _ in puuids)
@@ -1434,9 +1178,9 @@ class DatabaseManager:
                     FROM player_match_light l
                     LEFT JOIN player_match_stats s
                            ON s.puuid = l.puuid AND s.match_id = l.match_id
-                    WHERE l.puuid IN ({placeholders})
+                    WHERE l.puuid IN ({placeholders}) {'AND l.match_id = ?' if match_id else ''}
                     ORDER BY l.started_at ASC
-                """, puuids)
+                """, [*puuids, match_id] if match_id else puuids)
             columns = [column[0] for column in cursor.description]
             for row in cursor:
                 result = dict(zip(columns, row))
@@ -1567,7 +1311,7 @@ class DatabaseManager:
                 conn.close()
 
     def get_linked_accounts(self, puuids: List[str]) -> List[Dict[str, Any]]:
-        """Who linked these PUUIDs: discord_id, username and puuid, oldest link first."""
+        """Who linked these PUUIDs: discord_id, username, tag and puuid, oldest link first."""
         if not puuids:
             return []
         with self._lock:
@@ -1575,7 +1319,7 @@ class DatabaseManager:
             try:
                 marks = ','.join('?' * len(puuids))
                 rows = conn.execute(
-                    f"SELECT discord_id, username, puuid FROM valorant_accounts "
+                    f"SELECT discord_id, username, tag, puuid FROM valorant_accounts "
                     f"WHERE puuid IN ({marks}) ORDER BY id", list(puuids)).fetchall()
                 return [dict(r) for r in rows]
             finally:
@@ -1672,8 +1416,7 @@ class DatabaseManager:
                 
                 conn.commit()
                 
-                # Check if we need size-based cleanup
-                self._check_and_cleanup_accounts(conn)
+                self._make_room(conn, 'henrik_accounts', 'account_key', 5)
                 
                 return True
             
@@ -1684,74 +1427,21 @@ class DatabaseManager:
             finally:
                 conn.close()
     
-    def _check_and_cleanup_matches(self, conn, max_size_mb: int = 50) -> None:
-        """Clean up old match data if storage exceeds size limit"""
+    def _make_room(self, conn, table: str, key: str, max_size_mb: int) -> None:
+        """Drop the quarter of a cache table read longest ago once it is too large."""
         try:
-            # Check total size
-            size_row = conn.execute("SELECT SUM(data_size) as total_size FROM henrik_matches").fetchone()
-            total_size_mb = (size_row['total_size'] or 0) / (1024 * 1024)
-            
-            if total_size_mb > max_size_mb:
-                # Delete oldest accessed entries until we're under the limit
-                deleted = conn.execute("""
-                    DELETE FROM henrik_matches WHERE match_id IN (
-                        SELECT match_id FROM henrik_matches
-                        ORDER BY last_accessed ASC
-                        LIMIT (SELECT COUNT(*) / 4 FROM henrik_matches)
-                    )
+            size = conn.execute(f"SELECT SUM(data_size) FROM {table}").fetchone()[0] or 0
+            if size > max_size_mb * 1024 * 1024:
+                deleted = conn.execute(f"""
+                    DELETE FROM {table} WHERE {key} IN (
+                        SELECT {key} FROM {table} ORDER BY last_accessed ASC
+                        LIMIT (SELECT COUNT(*) / 4 FROM {table}))
                 """).rowcount
-
-                if deleted > 0:
-                    logging.info(f"Cleaned up {deleted} old match entries (size limit exceeded)")
-                    conn.commit()
-                    
+                conn.commit()
+                logging.info(f"Dropped {deleted} old rows of {table}, which was over {max_size_mb} MB")
         except Exception as e:
-            logging.error(f"Error during match cleanup: {e}")
-    
-    def _check_and_cleanup_player_stats(self, conn, max_size_mb: int = 20) -> None:
-        """Clean up old player stats if storage exceeds size limit"""
-        try:
-            size_row = conn.execute("SELECT SUM(data_size) as total_size FROM henrik_player_stats").fetchone()
-            total_size_mb = (size_row['total_size'] or 0) / (1024 * 1024)
-            
-            if total_size_mb > max_size_mb:
-                deleted = conn.execute("""
-                    DELETE FROM henrik_player_stats WHERE stats_key IN (
-                        SELECT stats_key FROM henrik_player_stats
-                        ORDER BY last_accessed ASC
-                        LIMIT (SELECT COUNT(*) / 4 FROM henrik_player_stats)
-                    )
-                """).rowcount
+            logging.error(f"Error making room in {table}: {e}")
 
-                if deleted > 0:
-                    logging.info(f"Cleaned up {deleted} old player stats entries (size limit exceeded)")
-                    conn.commit()
-                    
-        except Exception as e:
-            logging.error(f"Error during player stats cleanup: {e}")
-    
-    def _check_and_cleanup_accounts(self, conn, max_size_mb: int = 5) -> None:
-        """Clean up old account data if storage exceeds size limit"""
-        try:
-            size_row = conn.execute("SELECT SUM(data_size) as total_size FROM henrik_accounts").fetchone()
-            total_size_mb = (size_row['total_size'] or 0) / (1024 * 1024)
-            
-            if total_size_mb > max_size_mb:
-                deleted = conn.execute("""
-                    DELETE FROM henrik_accounts WHERE account_key IN (
-                        SELECT account_key FROM henrik_accounts
-                        ORDER BY last_accessed ASC
-                        LIMIT (SELECT COUNT(*) / 4 FROM henrik_accounts)
-                    )
-                """).rowcount
-
-                if deleted > 0:
-                    logging.info(f"Cleaned up {deleted} old account entries (size limit exceeded)")
-                    conn.commit()
-                    
-        except Exception as e:
-            logging.error(f"Error during account cleanup: {e}")
-    
     def get_henrik_storage_stats(self) -> Dict[str, Any]:
         """Get Henrik storage statistics"""
         with self._lock:
@@ -1760,8 +1450,7 @@ class DatabaseManager:
                 stats = {}
                 
                 # Get counts and sizes for each table
-                for table, name in [('henrik_matches', 'matches'), 
-                                   ('henrik_player_stats', 'player_stats'), 
+                for table, name in [('henrik_matches', 'matches'),
                                    ('henrik_accounts', 'accounts')]:
                     row = conn.execute(f"""
                         SELECT COUNT(*) as count, SUM(data_size) as total_size 
@@ -1776,26 +1465,6 @@ class DatabaseManager:
             except Exception as e:
                 logging.error(f"Error getting Henrik storage stats: {e}")
                 return {}
-            finally:
-                conn.close()
-    
-    def clear_all_henrik_storage(self) -> bool:
-        """Clear all Henrik storage data"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                conn.execute("DELETE FROM henrik_matches")
-                conn.execute("DELETE FROM henrik_player_stats")
-                conn.execute("DELETE FROM henrik_accounts")
-                
-                conn.commit()
-                logging.info("All Henrik storage cleared")
-                return True
-            
-            except Exception as e:
-                logging.error(f"Error clearing Henrik storage: {e}")
-                conn.rollback()
-                return False
             finally:
                 conn.close()
     
@@ -1823,26 +1492,6 @@ class DatabaseManager:
                 logging.error(f"Error saving match tracker state for user {user_id}: {e}")
                 conn.rollback()
                 return False
-            finally:
-                conn.close()
-    
-    def get_match_tracker_state(self, user_id: int, server_id: int) -> Optional[Dict[str, Any]]:
-        """Get match tracker state for a user in a server"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                row = conn.execute("""
-                    SELECT tracking_data FROM match_tracker_state 
-                    WHERE user_id = ? AND server_id = ?
-                """, (user_id, server_id)).fetchone()
-                
-                if row:
-                    return json.loads(row['tracking_data'])
-                return None
-            
-            except Exception as e:
-                logging.error(f"Error getting match tracker state for user {user_id}: {e}")
-                return None
             finally:
                 conn.close()
     
@@ -1898,35 +1547,6 @@ class DatabaseManager:
             finally:
                 conn.close()
     
-    def get_stack_state(self, channel_id: int) -> Optional[Dict[str, Any]]:
-        """Get stack state for a channel"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                row = conn.execute("""
-                    SELECT has_played, last_activity, participant_count, last_updated 
-                    FROM stack_state WHERE channel_id = ?
-                """, (channel_id,)).fetchone()
-                
-                if row:
-                    last_activity = None
-                    if row['last_activity']:
-                        last_activity = datetime.fromisoformat(row['last_activity'])
-                    
-                    return {
-                        'has_played': bool(row['has_played']),
-                        'last_activity': last_activity,
-                        'participant_count': row['participant_count'],
-                        'last_updated': row['last_updated']
-                    }
-                return None
-            
-            except Exception as e:
-                logging.error(f"Error getting stack state for channel {channel_id}: {e}")
-                return None
-            finally:
-                conn.close()
-    
     def get_all_stack_states(self) -> Dict[int, Dict[str, Any]]:
         """Get all stack states"""
         with self._lock:
@@ -1955,26 +1575,6 @@ class DatabaseManager:
             except Exception as e:
                 logging.error(f"Error getting all stack states: {e}")
                 return {}
-            finally:
-                conn.close()
-    
-    def remove_match_tracker_state(self, user_id: int, server_id: int) -> bool:
-        """Remove match tracker state for a user in a server"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                conn.execute("""
-                    DELETE FROM match_tracker_state 
-                    WHERE user_id = ? AND server_id = ?
-                """, (user_id, server_id))
-                
-                conn.commit()
-                return True
-            
-            except Exception as e:
-                logging.error(f"Error removing match tracker state for user {user_id}: {e}")
-                conn.rollback()
-                return False
             finally:
                 conn.close()
     

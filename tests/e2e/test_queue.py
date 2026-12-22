@@ -16,9 +16,10 @@ import bot as bot_module
 import context_manager as cm_module
 import data_manager as dm_module
 import handlers.reaction_handler as reaction_handler
+import match_recap
+import recap_posts
 import setup_view
 from database import DatabaseManager
-from match_tracker import MatchTracker
 from valorant_client import valorant_client
 from tests.replays import FakeAssets, FakeWorker, raw_match, tiny_video
 from tests.e2e.fake_discord import CHANNEL, FITNESS, ROLE, VOICE, FakeDiscord, text_of, walk
@@ -323,6 +324,24 @@ async def test_ending_leaves_nothing_to_press(server, launch, how):
             await server.until(lambda: 'over' in text_of(panel), "the open panel says so")
 
 
+async def test_a_session_from_before_a_restart_still_counts_and_ends(server, launch):
+    """Nobody who joined after a restart was in the session, and /stend left it
+    open in the history forever."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.react(ALEX, queue, '👍')
+        await server.until(lambda: 'alex' in text_of(queue), "joined")
+        await settled(client)
+    async with launch() as client:
+        session = client.contexts.get_context(CHANNEL).current_session_id
+        await server.react(SAM, queue, '👍')
+        await server.until(lambda: 'sam' in text_of(queue), "joined after the restart")
+        await settled(client)
+        await server.slash(MING, 'stend')
+        await server.until(lambda: client.db.get_session(session)['end_time'], "the end")
+        assert set(client.db.get_session(session)['participants']) == {MING, ALEX, SAM}
+
+
 async def test_failed_send_keeps_the_running_queue(server, launch):
     async with launch() as client:
         queue = await open_queue(server)
@@ -407,7 +426,7 @@ async def test_help_dropdown_and_typed_commands(server, launch):
 
 async def test_member_menus_answer_privately(server, launch):
     async with launch():
-        for name in ('Shooty stats', 'Valorant rank', 'Compare with me', 'Stat trends'):
+        for name in ('Shooty stats', 'Compare with me', 'Stat trends'):
             state = await server.user_menu(MING, name, ALEX)
             await server.until(lambda: state['followups'], name)
             assert state['followups'][0]['flags'] & 64, name
@@ -423,20 +442,6 @@ async def test_link_form(server, launch):
             await server.until(lambda: state['followups'], "the link result")
         linked.assert_awaited_once_with(MING, 'Player', 'NA1')
         assert state['followups'][0]['flags'] & 64
-
-
-async def test_leaderboard_switches_stat_in_place(server, launch):
-    async with launch() as client:
-        cog = client.get_cog('ValorantCommands')
-        entry = {'member': client.get_guild(100).get_member(MING), 'account': {},
-                 'stats': {'total_matches': 5, 'kda_ratio': 1.5, 'win_rate': 60.0, 'wins': 3, 'losses': 2}}
-        with patch.object(cog, '_gather_member_stats', AsyncMock(return_value=[entry])):
-            state = await server.slash(MING, 'shootyleaderboard')
-            await server.until(lambda: state['followups'], "the leaderboard")
-            board = state['followups'][0]
-            assert 'KDA' in text_of(board)
-            await server.click(MING, board, 'shooty:leaderboard', ['winrate'])
-            await server.until(lambda: 'Win Rate' in text_of(board), "switched")
 
 
 @pytest.fixture
@@ -704,17 +709,20 @@ async def test_a_replay_that_cannot_open_is_only_said_to_who_asked(server, playe
 def finish(monkeypatch):
     """Post the recap of the ``played`` match, as the tracker does when it ends."""
     async def run(client, match_id='match-1'):
-        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
-        monkeypatch.setattr('match_tracker.database_manager', client.db)
+        recap_goes_to(monkeypatch, client, match_id)
         guild = client.get_channel(CHANNEL).guild
-        tracker = MatchTracker(client)
-        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
-        tracker._create_match_embed = AsyncMock(return_value=discord.Embed(title='Victory'))
-        await tracker._send_match_results(
-            guild, {'metadata': {'matchid': match_id}},
-            [{'member': guild.get_member(uid)} for uid in (MING, ALEX)])
-        return tracker
+        posts = recap_posts.RecapPosts(client)
+        await posts.post(guild, {}, [{'member': guild.get_member(uid)} for uid in (MING, ALEX)])
+        return posts
     return run
+
+
+def recap_goes_to(monkeypatch, client, match_id):
+    """Post from this bot's queues and settings, with a recap that is made already."""
+    monkeypatch.setattr(recap_posts, 'context_manager', client.contexts)
+    monkeypatch.setattr(recap_posts, 'database_manager', client.db)
+    monkeypatch.setattr(match_recap, 'build', AsyncMock(return_value=match_recap.Recap(
+        discord.Embed(title='Victory'), match_id, 'We won', [], {}, [], {})))
 
 
 async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, slow_video, finish):
@@ -777,17 +785,24 @@ async def test_an_old_fitness_queue_gets_no_match_recaps(server, launch, monkeyp
     not collect every match its players finish from then on."""
     server.channel_name = name
     async with launch() as client:
-        monkeypatch.setattr('match_tracker.context_manager', client.contexts)
-        monkeypatch.setattr('match_tracker.database_manager', client.db)
+        recap_goes_to(monkeypatch, client, None)
         guild = client.get_channel(CHANNEL).guild
         players = [guild.get_member(MING), guild.get_member(ALEX)]
         old = client.contexts.get_context(FITNESS)
         old.bot_soloq_user_set = set(players)
         old.last_active = {p.id: int(time.time()) - 3 * 86400 for p in players}
 
-        tracker = MatchTracker(client)
-        tracker._check_rank_ups = AsyncMock(return_value=({}, []))
-        tracker._create_match_embed = AsyncMock(return_value=discord.Embed(title='Victory'))
-        await tracker._send_match_results(guild, {}, [{'member': p} for p in players])
+        await recap_posts.RecapPosts(client).post(guild, {}, [{'member': p} for p in players])
         posts = [path for method, path in server.requests if method == 'POST' and path.endswith('/messages')]
         assert [f'/channels/{where}/messages' in path for path in posts] == [True] * (where is not None)
+
+
+async def test_an_unlinked_account_is_gone_at_once(server, played):
+    """It used to stay until the next restart."""
+    async with played() as client:
+        assert valorant_client.get_linked_account(ALEX)
+        state = await server.slash(ALEX, 'shootyunlink')
+        await server.until(lambda: state['followups'] or state['responses'], "the answer")
+        assert not client.db.get_user(ALEX)['valorant_accounts']
+        assert valorant_client.get_linked_account(ALEX) is None
+        assert valorant_client.get_all_linked_accounts(ALEX) == []

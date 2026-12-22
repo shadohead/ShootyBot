@@ -18,7 +18,7 @@ import discord
 
 import chart_runtime
 from coach_recap import Note
-from match_awards import Award, awards
+from match_awards import Award, awards, more, upset
 from match_card import Art, printable, render_card
 from match_facts import Facts, Flow, flow
 from match_page import VIEWS, Page, render_view
@@ -55,6 +55,8 @@ class MatchCard(NamedTuple):
     facts: Facts
     played: Flow
     given: Dict[int, Award]     # by index in the replay
+    more: List[Tuple[int, Award]]   # what else stood out, which isn't in the picture
+    upset: Optional[str]        # the round won against far better gear, if any
     puuids: List[str]           # whom each index is
 
 
@@ -83,8 +85,8 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
     if team is None:
         return None
     squad = facts.ranked(team)
-    called = {i: printable(names.get(puuids[i])) or printable(replay["players"][i][3])
-              or facts.agent[i] for i in squad}
+    called = {i: printable(names.get(puuid)) or printable(replay["players"][i][3])
+              or facts.agent[i] for i, puuid in enumerate(puuids)}
     played = flow(replay, team)
     given = awards(facts, squad, called.get)
     art = await _collect(Art(replay["map"], facts.agent[squad[0]],
@@ -100,7 +102,8 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
         lines.append(f"{called[i]} ({facts.agent[i]}): {numbers}"
                      + (f", {given[i].title}: {given[i].text}" if i in given else ""))
         lines += [note.words() for note in notes.get(puuids[i], ())]
-    return MatchCard(picture.getvalue(), "\n".join(lines)[:1024], facts, played, given, puuids)
+    return MatchCard(picture.getvalue(), "\n".join(lines)[:1024], facts, played, given,
+                     more(facts, squad, called.get, given), upset(facts, team), puuids)
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],

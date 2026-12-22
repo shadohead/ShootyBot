@@ -47,12 +47,6 @@ class APIResponse(Generic[T]):
         """Check if the response was successful."""
         return 200 <= self.status_code < 300
     
-    @property
-    def rate_limited(self) -> bool:
-        """Check if the response indicates rate limiting."""
-        return self.status_code == 429
-
-
 class BaseAPIClient(ABC):
     """Abstract base class for external API clients."""
     
@@ -358,31 +352,3 @@ class BaseAPIClient(ABC):
         """Make GET request."""
         return await self._make_request('GET', endpoint, params=params,
                                        use_cache=use_cache, cache_ttl=cache_ttl)
-
-    @abstractmethod
-    async def health_check(self) -> bool:
-        """Check if the API is healthy."""
-        pass
-    
-    def clear_cache(self) -> None:
-        """Clear all cached data."""
-        self._cache.clear()
-        self._cache_ttl.clear()
-        self.logger.info("API cache cleared")
-    
-    def get_cache_stats(self) -> Dict[str, Any]:
-        """Get cache statistics."""
-        total_entries = len(self._cache)
-        now = datetime.now(timezone.utc)
-        
-        fresh_entries = sum(
-            1 for timestamp in self._cache_ttl.values()
-            if now - timestamp < timedelta(minutes=5)
-        )
-        
-        return {
-            'total_entries': total_entries,
-            'fresh_entries': fresh_entries,
-            'hit_rate': fresh_entries / max(total_entries, 1),
-            'oldest_entry': min(self._cache_ttl.values()) if self._cache_ttl else None
-        }

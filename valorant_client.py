@@ -17,7 +17,7 @@ from api_clients import BaseAPIClient, RateLimitInfo, APIResponse
 from database import database_manager
 from match_backfill import MatchBackfill
 from position_geometry import geometry_cache
-from trends import (ANALYSIS_VERSION, ROUND_MODES, needs_analysis, normalize_mode,
+from trends import (ANALYSIS_VERSION, ROUND_MODES, normalize_mode,
                     parse_started_at)
 
 # Henrik/Valorant competitive tier numbers -> human readable names.
@@ -87,12 +87,6 @@ class ValorantClient(BaseAPIClient):
 
     # v3 matchlist endpoints return full match details and cap size at 10
     MATCH_LIST_MAX_SIZE = 10
-    # Bound how many single-match detail fetches one stats call may trigger
-    MAX_DETAIL_FETCHES = 10
-    # If at least this many matches are missing, bulk-fetch via the matchlist
-    # endpoint (1 request for up to 10 matches) instead of per-match requests
-    BULK_FETCH_THRESHOLD = 3
-
     def __init__(self):
         # Henrik API rate limits per key tier: Basic = 30 req/min, Advanced = 90.
         # Unless HENRIK_REQUESTS_PER_MINUTE pins it, the cap follows the limit
@@ -127,32 +121,11 @@ class ValorantClient(BaseAPIClient):
         else:
             logging.info("Using Henrik API without key - most endpoints now require one")
     
-    @property
-    def headers(self) -> Dict[str, str]:
-        """Get current headers for backward compatibility with tests."""
-        return self._get_default_headers()
-    
     def _get_auth_headers(self) -> Dict[str, str]:
         """Get authentication headers for Henrik API."""
         if self.api_key:
             return {'Authorization': self.api_key}
         return {}
-    
-    async def health_check(self) -> bool:
-        """Check if the Henrik API is healthy."""
-        try:
-            response = await self.get(f'v1/status/{self.region}', use_cache=False, cache_ttl=0)
-            if response.success:
-                return True
-        except Exception:
-            pass
-        # If the status endpoint is unavailable, try a basic query
-        try:
-            response = await self.get('v1/account/test/0000', use_cache=False, cache_ttl=0)
-            # Even 404 means API is responding
-            return response.status_code in [200, 404]
-        except Exception:
-            return False
     
     async def get_account_info(self, username: str, tag: str) -> Optional[Dict[str, Any]]:
         """Get account information by username and tag"""
@@ -212,11 +185,8 @@ class ValorantClient(BaseAPIClient):
                 'error': 'Invalid account data from API'
             }
         
-        # Save to data manager
-        user_data = data_manager.get_user(discord_id)
-        user_data.link_valorant_account(name, actual_tag, puuid)
-        data_manager.save_user(discord_id)
-        
+        data_manager.get_user(discord_id).link_valorant_account(name, actual_tag, puuid)
+
         return {
             'success': True,
             'username': name,
@@ -228,22 +198,9 @@ class ValorantClient(BaseAPIClient):
     async def unlink_account(self, discord_id: int) -> bool:
         """Unlink a Discord user's Valorant account"""
         try:
-            user_data = data_manager.get_user(discord_id)
-
-            # Remove all linked accounts from the database
-            for account in user_data.get_all_accounts():
-                database_manager.remove_valorant_account(
-                    discord_id,
-                    account.get("username"),
-                    account.get("tag"),
-                )
-
-            # Clear cached compatibility fields
-            user_data.valorant_username = None
-            user_data.valorant_tag = None
-            user_data.valorant_puuid = None
-
-            data_manager.save_user(discord_id)
+            user = data_manager.get_user(discord_id)
+            for account in user.get_all_accounts():
+                user.remove_valorant_account(account['username'], account['tag'])
             return True
         except Exception as e:
             log_error(f"unlinking account for {discord_id}", e)
@@ -251,13 +208,11 @@ class ValorantClient(BaseAPIClient):
     
     def get_linked_account(self, discord_id: int) -> Optional[Dict[str, str]]:
         """Get primary linked Valorant account for a Discord user"""
-        user_data = data_manager.get_user(discord_id)
-        return user_data.get_primary_account()
+        return data_manager.get_user(discord_id).get_primary_account()
     
     def get_all_linked_accounts(self, discord_id: int) -> List[Dict[str, str]]:
         """Get all linked Valorant accounts for a Discord user"""
-        user_data = data_manager.get_user(discord_id)
-        return user_data.get_all_accounts()
+        return data_manager.get_user(discord_id).get_all_accounts()
     
     def is_playing_valorant(self, member: discord.Member) -> bool:
         """Check if a Discord member is currently playing Valorant"""
@@ -277,13 +232,7 @@ class ValorantClient(BaseAPIClient):
     
     def get_playing_members(self, guild: discord.Guild) -> list:
         """Get list of members currently playing Valorant"""
-        playing_members = []
-        
-        for member in guild.members:
-            if self.is_playing_valorant(member):
-                playing_members.append(member)
-        
-        return playing_members
+        return [member for member in guild.members if self.is_playing_valorant(member)]
     
     @staticmethod
     def _unwrap(response: APIResponse) -> Any:
@@ -298,130 +247,6 @@ class ValorantClient(BaseAPIClient):
         if puuid and not str(puuid).startswith('manual_'):
             return puuid
         return None
-
-    async def get_match_history(self, username: str, tag: str, size: int = 5, mode: str = None, force_refresh: bool = False) -> Optional[List[Dict[str, Any]]]:
-        """Get full match details for a player's recent matches (heavy call).
-
-        This hits the v3 matchlist endpoint which returns *complete* match
-        objects (all players, all rounds, all kill events) fetched live from
-        Riot — payloads are large. Prefer get_player_stats() for stats and
-        get_stored_matches_light() / get_recent_competitive_updates() for
-        polling; use this only when full match details are actually needed.
-
-        Args:
-            username: Valorant username
-            tag: Valorant tag
-            size: Number of matches to fetch (API max is 10)
-            mode: Game mode filter (competitive, unrated, replication, etc.)
-        """
-        try:
-            # First get the account to find PUUID for cache lookup
-            account_info = await self.get_account_info(username, tag)
-            if not account_info:
-                return None
-
-            puuid = account_info.get('puuid')
-            if not puuid:
-                return None
-
-            size = min(size, self.MATCH_LIST_MAX_SIZE)
-
-            # Check database storage first (unless forcing refresh)
-            if not force_refresh:
-                stored_data = database_manager.get_stored_player_stats(puuid, mode, size, max_age_minutes=10)
-                if stored_data:
-                    stats_data, match_history_data = stored_data
-                    logging.debug(f"Using stored match history for {username}#{tag}")
-                    return match_history_data
-
-            params = {'size': size}
-            if mode:
-                # Henrik has accepted both names across versions; send both
-                params['filter'] = mode
-                params['mode'] = mode
-
-            usable_puuid = self._usable_puuid(puuid)
-            if usable_puuid:
-                endpoint = f'v3/by-puuid/matches/{self.region}/{usable_puuid}'
-            else:
-                endpoint = f'v3/matches/{self.region}/{username}/{tag}'
-
-            response = await self.get(endpoint, params=params, cache_ttl=180)
-
-            if response.success:
-                match_history = [played_rounds(m) for m in self._unwrap(response) or []]
-
-                # Calculate stats and store both together
-                stats = self.calculate_player_stats(match_history, puuid, competitive_only=(mode == 'competitive'))
-                database_manager.store_player_stats(puuid, mode, size, stats, match_history)
-
-                return match_history
-            else:
-                log_error("fetching match history", Exception(f"Status {response.status_code}"))
-                return None
-
-        except Exception as e:
-            log_error("fetching match history", e)
-            return None
-
-    async def get_stored_matches_light(self, username: str, tag: str, puuid: str = None,
-                                       size: int = 20, mode: str = None,
-                                       force_refresh: bool = False) -> Optional[List[Dict[str, Any]]]:
-        """Get a lightweight match list from Henrik's stored-matches endpoint.
-
-        Served from Henrik's database (no live Riot fetch): each entry has only
-        match metadata, the requested player's own scoreboard line, and team
-        scores — a tiny payload compared to full match details, and cheaper
-        against the API quota. No round/kill-event data.
-
-        Returns a normalized list (most recent first)::
-
-            [{'match_id', 'started_at' (ISO str or None), 'map', 'mode',
-              'stats' (player's own line), 'teams'}, ...]
-        """
-        try:
-            usable_puuid = self._usable_puuid(puuid)
-            if usable_puuid:
-                endpoint = f'v1/by-puuid/stored-matches/{self.region}/{usable_puuid}'
-            else:
-                endpoint = f'v1/stored-matches/{self.region}/{username}/{tag}'
-
-            params = {'size': size}
-            if mode:
-                params['mode'] = mode
-
-            response = await self.get(
-                endpoint, params=params,
-                use_cache=not force_refresh,
-                cache_ttl=60
-            )
-            if not response.success:
-                logging.debug(f"stored-matches fetch failed for {username}#{tag}: {response.status_code}")
-                return None
-
-            entries = self._unwrap(response) or []
-            normalized = []
-            for entry in entries:
-                meta = entry.get('meta', {}) or {}
-                match_id = meta.get('id')
-                if not match_id:
-                    continue
-                started = parse_henrik_timestamp(meta.get('started_at'))
-                map_info = meta.get('map') or {}
-                normalized.append({
-                    'match_id': match_id,
-                    'started_at': started.isoformat() if started else None,
-                    'map': map_info.get('name') if isinstance(map_info, dict) else map_info,
-                    'mode': (meta.get('mode') or '').lower() or None,
-                    'stats': entry.get('stats', {}),
-                    'teams': entry.get('teams', {}),
-                })
-
-            normalized.sort(key=lambda m: m['started_at'] or '', reverse=True)
-            return normalized
-        except Exception as e:
-            log_error(f"fetching stored matches for {username}#{tag}", e)
-            return None
 
     async def get_recent_competitive_updates(self, username: str, tag: str,
                                              puuid: str = None,
@@ -579,59 +404,18 @@ class ValorantClient(BaseAPIClient):
             return None
 
     # ------------------------------------------------------------------
-    # Stats pipeline
+    # Stat lines
     #
-    # Architecture: completed matches are immutable, so each (player, match)
-    # stat line is computed exactly once (build_match_stats_row), persisted to
-    # the queryable player_match_stats table, and aggregate stats are built by
-    # folding rows together (aggregate_match_rows). New statlines can be added
-    # by extending the row dict / 'extra' JSON column without re-fetching
-    # anything from the API.
+    # A finished match never changes, so each player's line is computed once
+    # (build_match_stats_row) and kept in player_match_stats. trends.py adds
+    # the lines up. A new stat goes in the 'extra' JSON column.
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _is_competitive_match(match: Dict[str, Any]) -> bool:
-        """Check whether a match was played in the competitive queue."""
-        metadata = match.get('metadata', {})
-        fields = [
-            (metadata.get('mode') or '').lower(),
-            (metadata.get('mode_id') or '').lower(),
-            (metadata.get('queue') or '').lower(),
-        ]
-        return any('competitive' in field for field in fields)
 
     @staticmethod
     def _match_id_of(match: Dict[str, Any]) -> Optional[str]:
         """Extract the match id from a full match object."""
         metadata = match.get('metadata', {})
         return metadata.get('matchid') or metadata.get('match_id')
-
-    def calculate_player_stats(self, matches: List[Dict[str, Any]], player_puuid: str, competitive_only: bool = True) -> Dict[str, Any]:
-        """Calculate comprehensive player statistics from full match objects.
-
-        Pure computation (no API or database access): builds one stat row per
-        match and aggregates them. Prefer get_player_stats() in command code —
-        it reuses previously computed rows from the database.
-
-        Args:
-            matches: List of full match data from the API
-            player_puuid: Player's PUUID to find in matches
-            competitive_only: If True, only calculate stats from competitive matches
-        """
-        if not matches:
-            return {}
-
-        rows = []
-        for match in matches:
-            if not match.get('is_available', True):
-                continue
-            if competitive_only and not self._is_competitive_match(match):
-                continue
-            row = self.build_match_stats_row(match, player_puuid)
-            if row:
-                rows.append(row)
-
-        return self.aggregate_match_rows(rows)
 
     def build_match_stats_row(self, match: Dict[str, Any], player_puuid: str) -> Optional[Dict[str, Any]]:
         """Compute one player's full stat line for a single match.
@@ -804,24 +588,6 @@ class ValorantClient(BaseAPIClient):
                 })
         events.sort(key=lambda e: e['kill_time'])
         return events
-
-    @classmethod
-    def enemy_kills_by_round(cls, match: Dict[str, Any]) -> List[Dict[str, int]]:
-        """Per round, how many enemies each player killed ({puuid: kills}).
-
-        The one kill count every multikill figure uses, so the recap and the
-        stored rows cannot disagree.
-        """
-        all_players = (match.get('players') or {}).get('all_players') or []
-        players = {p['puuid']: p for p in all_players if p.get('puuid')}
-        result = []
-        for round_data in match.get('rounds') or []:
-            counts: Dict[str, int] = defaultdict(int)
-            for event in cls._normalize_kill_events(round_data, players):
-                if event['enemy_kill']:
-                    counts[event['killer_puuid']] += 1
-            result.append(dict(counts))
-        return result
 
     @staticmethod
     def _real_defuse_time(round_data: Dict[str, Any]) -> Optional[float]:
@@ -1176,459 +942,9 @@ class ValorantClient(BaseAPIClient):
         name = str(name).strip()
         return name or None
 
-    def aggregate_match_rows(self, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Fold per-match stat rows (newest first) into the aggregate stats dict
-        consumed by the stats/leaderboard/comparison commands.
-
-        Every rate comes from summed counts, and a rate with no measured
-        denominator is None (rendered as "-"), never 0.
-        """
-        if not rows:
-            return {}
-
-        clutch_keys = ('1v1', '1v2', '1v3', '1v4', '1v5')
-        stats = {
-            'total_matches': 0,
-            'analysed_matches': 0,
-            'wins': 0,
-            'losses': 0,
-            'undecided_matches': 0,
-            'total_kills': 0,
-            'total_deaths': 0,
-            'total_assists': 0,
-            'total_headshots': 0,
-            'total_bodyshots': 0,
-            'total_legshots': 0,
-            'total_score': 0,
-            'total_rounds': 0,
-            'total_damage_made': 0,
-            'total_damage_received': 0,
-            # Per-round stats only pool matches that have a round count (and,
-            # for ACS, a recorded score) to divide by.
-            'round_score': 0,
-            'scored_rounds': 0,
-            'round_damage_made': 0,
-            'round_damage_received': 0,
-            'kast_rounds': 0,
-            'maps_played': {},
-            'agents_played': {},
-            'recent_matches': [],
-            'multikills': {'2k': 0, '3k': 0, '4k': 0, '5k': 0},
-            'clutches_attempted': {key: 0 for key in clutch_keys},
-            'clutches_won': {key: 0 for key in clutch_keys},
-            'first_bloods': 0,
-            'first_deaths': 0,
-            'total_rounds_played': 0,
-            'rounds_survived': 0,
-            'mvp_count': 0,
-            'match_mvp_count': 0,
-            'pistol_rounds_won': 0,
-            'pistol_rounds_played': 0,
-            'eco_rounds_won': 0,
-            'eco_rounds_played': 0,
-            'current_win_streak': 0,
-            'current_loss_streak': 0,
-            'max_win_streak': 0,
-            'max_loss_streak': 0,
-            'agent_performance': {},
-            'map_performance': {},
-            'total_shots_fired': 0,
-            'total_shots_hit': 0,
-            'weapon_kills': {},
-            # Summed over the matches that measured them; None when none did.
-            'plants': None,
-            'defuses': None,
-            'ninja_defuses': None,
-            'money_spent': None,
-            'friendly_fire_damage': None,
-            'afk_rounds': None,
-            'ability_casts': None,
-            'fastest_kill_ms': 0,
-            'longest_kill_distance': 0,
-            'most_expensive_death': 0,
-        }
-
-        for row in rows:
-            stats['total_matches'] += 1
-
-            kills = row.get('kills', 0) or 0
-            deaths = row.get('deaths', 0) or 0
-            assists = row.get('assists', 0) or 0
-            score = row.get('score')
-            damage_made = row.get('damage_made', 0) or 0
-            damage_received = row.get('damage_received', 0) or 0
-            rounds_played = row.get('rounds_played', 0) or 0
-
-            stats['total_kills'] += kills
-            stats['total_deaths'] += deaths
-            stats['total_assists'] += assists
-            stats['total_headshots'] += row.get('headshots', 0) or 0
-            stats['total_bodyshots'] += row.get('bodyshots', 0) or 0
-            stats['total_legshots'] += row.get('legshots', 0) or 0
-            stats['total_score'] += score or 0
-            stats['total_damage_made'] += damage_made
-            stats['total_damage_received'] += damage_received
-            stats['total_rounds'] += rounds_played
-            if rounds_played > 0:
-                stats['round_damage_made'] += damage_made
-                stats['round_damage_received'] += damage_received
-                # A legacy row without a score has no ACS; it is left out
-                # rather than estimated from kills and damage.
-                if score is not None:
-                    stats['round_score'] += score
-                    stats['scored_rounds'] += rounds_played
-            analysis = row.get('extra') or {}
-            current = analysis.get('analysis_version') == ANALYSIS_VERSION
-            measured = bool(current and analysis.get('analysis_valid'))
-            if measured:
-                stats['total_rounds_played'] += rounds_played
-                stats['analysed_matches'] += 1
-            else:
-                # Keep scoreboard totals while excluding legacy estimates.
-                row = dict(row)
-                for field in self._ROUND_COUNTERS:
-                    row[field] = None
-                row['clutches_attempted'] = row['clutches_won'] = {}
-                row['weapon_kills'] = {}
-
-            # 1 = win, 0 = loss, anything else (a draw, an unknown team) is
-            # undecided and counts for neither.
-            won = row.get('won')
-            result = True if won == 1 else False if won == 0 else None
-            if result is True:
-                stats['wins'] += 1
-            elif result is False:
-                stats['losses'] += 1
-            else:
-                stats['undecided_matches'] += 1
-
-            map_name = row.get('map') or 'Unknown'
-            agent_name = row.get('agent') or 'Unknown'
-            stats['maps_played'][map_name] = stats['maps_played'].get(map_name, 0) + 1
-            stats['agents_played'][agent_name] = stats['agents_played'].get(agent_name, 0) + 1
-
-            stats['kast_rounds'] += row.get('kast_rounds', 0) or 0
-            stats['first_bloods'] += row.get('first_bloods', 0) or 0
-            stats['first_deaths'] += row.get('first_deaths', 0) or 0
-            stats['rounds_survived'] += row.get('rounds_survived', 0) or 0
-            stats['pistol_rounds_won'] += row.get('pistol_rounds_won', 0) or 0
-            stats['pistol_rounds_played'] += row.get('pistol_rounds_played', 0) or 0
-            stats['eco_rounds_won'] += row.get('eco_rounds_won', 0) or 0
-            stats['eco_rounds_played'] += row.get('eco_rounds_played', 0) or 0
-            stats['total_shots_hit'] += row.get('shots_hit', 0) or 0
-            stats['total_shots_fired'] += row.get('shots_fired', 0) or 0
-
-            for mk_key in ('2k', '3k', '4k', '5k'):
-                stats['multikills'][mk_key] += row.get(f'multikills_{mk_key}', 0) or 0
-
-            for clutch_key in clutch_keys:
-                stats['clutches_attempted'][clutch_key] += (
-                    (row.get('clutches_attempted') or {}).get(clutch_key, 0) or 0)
-                stats['clutches_won'][clutch_key] += (
-                    (row.get('clutches_won') or {}).get(clutch_key, 0) or 0)
-
-            for weapon, count in (row.get('weapon_kills') or {}).items():
-                stats['weapon_kills'][weapon] = stats['weapon_kills'].get(weapon, 0) + count
-
-            # Fold the extra statlines. The round-derived ones only come from
-            # measured rows; ability casts are a match-level field, so any row
-            # of the current analysis version that knows them counts.
-            extra = analysis if measured else {}
-            for extra_key in ('plants', 'defuses', 'ninja_defuses', 'money_spent',
-                              'friendly_fire_damage', 'afk_rounds'):
-                if extra.get(extra_key) is not None:
-                    stats[extra_key] = (stats[extra_key] or 0) + extra[extra_key]
-            if current and analysis.get('ability_casts') is not None:
-                stats['ability_casts'] = (stats['ability_casts'] or 0) + analysis['ability_casts']
-            fastest = extra.get('fastest_kill_ms') or 0
-            if fastest and (stats['fastest_kill_ms'] == 0 or fastest < stats['fastest_kill_ms']):
-                stats['fastest_kill_ms'] = fastest
-            stats['longest_kill_distance'] = max(
-                stats['longest_kill_distance'], extra.get('longest_kill_distance') or 0)
-            stats['most_expensive_death'] = max(
-                stats['most_expensive_death'], extra.get('most_expensive_death') or 0)
-
-            # Agent performance tracking ('decided' is the win-rate denominator)
-            agent_stats = stats['agent_performance'].setdefault(agent_name, {
-                'matches': 0, 'decided': 0, 'wins': 0, 'kills': 0, 'deaths': 0,
-                'assists': 0, 'damage': 0, 'score': 0
-            })
-            agent_stats['matches'] += 1
-            if result is not None:
-                agent_stats['decided'] += 1
-            if result:
-                agent_stats['wins'] += 1
-            agent_stats['kills'] += kills
-            agent_stats['deaths'] += deaths
-            agent_stats['assists'] += assists
-            agent_stats['damage'] += damage_made
-            agent_stats['score'] += score or 0
-
-            # Map performance tracking. 'round_damage' / 'rounds' is the map's
-            # ADR: damage only from the matches that have a round count.
-            map_stats = stats['map_performance'].setdefault(map_name, {
-                'matches': 0, 'decided': 0, 'wins': 0, 'kills': 0, 'deaths': 0,
-                'damage': 0, 'rounds': 0, 'round_damage': 0
-            })
-            map_stats['matches'] += 1
-            if result is not None:
-                map_stats['decided'] += 1
-            if result:
-                map_stats['wins'] += 1
-            map_stats['kills'] += kills
-            map_stats['deaths'] += deaths
-            map_stats['damage'] += damage_made
-            if rounds_played > 0:
-                map_stats['rounds'] += rounds_played
-                map_stats['round_damage'] += damage_made
-
-            stats['recent_matches'].append({
-                'map': map_name,
-                'agent': agent_name,
-                'kills': kills,
-                'deaths': deaths,
-                'assists': assists,
-                'score': score or 0,
-                'damage_made': damage_made,
-                'damage_received': damage_received,
-                'rounds_played': rounds_played,
-                # True = win, False = loss, None = undecided (a draw)
-                'won': result
-            })
-
-        # Calculate win/loss streaks
-        self._calculate_streaks(stats)
-
-        # Calculate derived stats
-        self._finalize_aggregate_stats(stats)
-
-        return stats
-
-    @staticmethod
-    def _percentage(part: float, whole: float) -> Optional[float]:
-        """``part / whole`` as a percentage, None when nothing was measured."""
-        return (part / whole) * 100 if whole else None
-
-    def _finalize_aggregate_stats(self, stats: Dict[str, Any]) -> None:
-        """Compute all derived/percentage stats from accumulated totals.
-
-        A stat whose denominator was never measured is None, never 0.
-        """
-        if stats['total_matches'] <= 0:
-            return
-
-        pct = self._percentage
-        round_total = stats['total_rounds']
-        measured_rounds = stats['total_rounds_played']
-
-        # Win rate over decided games: a draw is neither a win nor a loss.
-        stats['decided_matches'] = stats['wins'] + stats['losses']
-        stats['win_rate'] = pct(stats['wins'], stats['decided_matches'])
-        stats['avg_kills'] = stats['total_kills'] / stats['total_matches']
-        stats['avg_deaths'] = stats['total_deaths'] / stats['total_matches']
-        stats['avg_assists'] = stats['total_assists'] / stats['total_matches']
-        stats['avg_score'] = stats['total_score'] / stats['total_matches']
-        stats['avg_damage_made'] = stats['total_damage_made'] / stats['total_matches']
-        stats['avg_damage_received'] = stats['total_damage_received'] / stats['total_matches']
-
-        stats['clutch_success_rate'] = self._calculate_clutch_success_rate(stats)
-
-        # Round-analysis rates, over the rounds that were analysed
-        stats['first_blood_rate'] = pct(stats['first_bloods'], measured_rounds)
-        stats['survival_rate'] = pct(stats['rounds_survived'], measured_rounds)
-        stats['kast_percentage'] = pct(stats['kast_rounds'], measured_rounds)
-        stats['pistol_win_rate'] = pct(stats['pistol_rounds_won'], stats['pistol_rounds_played'])
-        stats['eco_win_rate'] = pct(stats['eco_rounds_won'], stats['eco_rounds_played'])
-        # Opening duels won: first kills against first kills plus first deaths
-        stats['entry_success_rate'] = pct(stats['first_bloods'],
-                                          stats['first_bloods'] + stats['first_deaths'])
-
-        # Accuracy (shots hit / shots fired). The payload has no shots fired,
-        # so this stays None until a data source measures it.
-        stats['accuracy'] = pct(stats['total_shots_hit'], stats['total_shots_fired'])
-
-        # DD (Damage Delta) - per-round difference between damage dealt and received
-        stats['damage_delta_per_round'] = (
-            (stats['round_damage_made'] - stats['round_damage_received']) / round_total
-            if round_total else None)
-        stats['adr'] = stats['round_damage_made'] / round_total if round_total else None
-
-        # ACS (Average Combat Score): combat score per round, the same
-        # definition as trends.py and the recap
-        stats['acs'] = (stats['round_score'] / stats['scored_rounds']
-                        if stats['scored_rounds'] else None)
-
-        if stats['total_deaths'] > 0:
-            stats['kd_ratio'] = stats['total_kills'] / stats['total_deaths']
-            stats['kda_ratio'] = (stats['total_kills'] + stats['total_assists']) / stats['total_deaths']
-        else:
-            stats['kd_ratio'] = float(stats['total_kills'])
-            stats['kda_ratio'] = float(stats['total_kills'] + stats['total_assists'])
-
-        # Plus/Minus (+/-) - kills minus deaths
-        stats['plus_minus'] = stats['total_kills'] - stats['total_deaths']
-
-        total_shots = stats['total_headshots'] + stats['total_bodyshots'] + stats['total_legshots']
-        stats['headshot_percentage'] = pct(stats['total_headshots'], total_shots)
-
-        # Ratings read the derived stats above, so they come last.
-        stats['performance_ratings'] = self._calculate_performance_ratings(stats)
-
     # ------------------------------------------------------------------
     # High-level stats orchestration (incremental fetch + SQLite rows)
     # ------------------------------------------------------------------
-
-    async def get_player_stats(self, username: str, tag: str, size: int = 20,
-                               mode: str = 'competitive',
-                               force_refresh: bool = False) -> Optional[Dict[str, Any]]:
-        """Get aggregate stats over a player's last `size` matches, cheaply.
-
-        Strategy:
-        1. Discover recent match ids via lightweight endpoints (stored-matches
-           and, for competitive, mmr-history) - tiny payloads.
-        2. Reuse per-match stat rows already in SQLite. Versioned round analysis
-           is refreshed by the bounded rich backfill when viewing rich stats.
-        3. Fetch full details only for unseen matches: one bulk matchlist call
-           when several are missing, otherwise per-match requests (bounded).
-        4. Aggregate rows into the same stats dict calculate_player_stats
-           produces.
-
-        Returns None when the account/API is unavailable; {} when no matches.
-        """
-        try:
-            account_info = await self.get_account_info(username, tag)
-            if not account_info:
-                return None
-
-            puuid = account_info.get('puuid')
-            if not puuid:
-                return None
-
-            mode_norm = mode.lower() if mode else None
-
-            ordered_ids = await self._discover_recent_match_ids(
-                username, tag, puuid, size, mode_norm, force_refresh
-            )
-
-            if ordered_ids:
-                known = database_manager.get_player_match_stats_for_ids(puuid, ordered_ids)
-                missing = [mid for mid in ordered_ids if mid not in known]
-                new_rows = []  # (puuid, match_id, row) persisted in one batch
-
-                # Fill from cached match data (no API cost)
-                still_missing = []
-                for mid in missing:
-                    stored = database_manager.get_stored_match(mid)
-                    if stored:
-                        self._record_positions(stored)
-                    row = self.build_match_stats_row(stored, puuid) if stored else None
-                    if row:
-                        new_rows.append((puuid, mid, row))
-                        known[mid] = row
-                    else:
-                        still_missing.append(mid)
-
-                # Several gaps: one bulk matchlist call covers up to 10 matches
-                if len(still_missing) >= self.BULK_FETCH_THRESHOLD:
-                    matches = await self.get_match_history(
-                        username, tag, size=self.MATCH_LIST_MAX_SIZE,
-                        mode=mode_norm, force_refresh=force_refresh
-                    )
-                    for match in matches or []:
-                        mid = self._match_id_of(match)
-                        if not mid:
-                            continue
-                        database_manager.store_match(mid, match)
-                        if mid in still_missing:
-                            self._record_positions(match)
-                            row = self.build_match_stats_row(match, puuid)
-                            if row:
-                                new_rows.append((puuid, mid, row))
-                                known[mid] = row
-                    still_missing = [mid for mid in still_missing if mid not in known]
-
-                # Fetch the remainder individually (bounded per call)
-                for mid in still_missing[:self.MAX_DETAIL_FETCHES]:
-                    match = await self.get_match_details(mid)
-                    if match:
-                        self._record_positions(match)
-                    row = self.build_match_stats_row(match, puuid) if match else None
-                    if row:
-                        new_rows.append((puuid, mid, row))
-                        known[mid] = row
-
-                database_manager.store_player_match_stats_bulk(new_rows)
-
-                rows = [known[mid] for mid in ordered_ids if mid in known]
-                if mode_norm:
-                    rows = [r for r in rows if not r.get('mode') or r.get('mode') == mode_norm]
-                if rows:
-                    return self.aggregate_match_rows(rows[:size])
-
-            # Fallback: lightweight discovery unavailable - use the matchlist
-            matches = await self.get_match_history(
-                username, tag, size=min(size, self.MATCH_LIST_MAX_SIZE),
-                mode=mode_norm, force_refresh=force_refresh
-            )
-            if matches is None:
-                return None
-
-            # Compute rows once: persist them for future incremental calls and
-            # aggregate the same rows for the response
-            rows = []
-            new_rows = []
-            for match in matches:
-                if not match.get('is_available', True):
-                    continue
-                mid = self._match_id_of(match)
-                if mid:
-                    database_manager.store_match(mid, match)
-                if mode_norm == 'competitive' and not self._is_competitive_match(match):
-                    continue
-                self._record_positions(match)
-                row = self.build_match_stats_row(match, puuid)
-                if not row:
-                    continue
-                rows.append(row)
-                if mid:
-                    new_rows.append((puuid, mid, row))
-            database_manager.store_player_match_stats_bulk(new_rows)
-
-            return self.aggregate_match_rows(rows)
-        except Exception as e:
-            log_error(f"getting player stats for {username}#{tag}", e)
-            return None
-
-    async def _discover_recent_match_ids(self, username: str, tag: str, puuid: str,
-                                         size: int, mode: Optional[str],
-                                         force_refresh: bool) -> List[str]:
-        """Discover a player's recent match ids using only lightweight calls.
-
-        Combines Henrik's stored-matches (database-backed, deep history) with
-        mmr-history (live competitive updates) so brand-new competitive matches
-        are not missed. Returns ids ordered most recent first.
-        """
-        entries = []
-
-        light = await self.get_stored_matches_light(
-            username, tag, puuid=puuid, size=size, mode=mode, force_refresh=force_refresh
-        )
-        for match in light or []:
-            entries.append((match.get('started_at') or '', match['match_id']))
-
-        if mode == 'competitive':
-            updates = await self.get_recent_competitive_updates(username, tag, puuid=puuid)
-            for update in updates or []:
-                started = update.get('started_at')
-                entries.append((started.isoformat() if started else '', update['match_id']))
-
-        seen = set()
-        ordered = []
-        for _, match_id in sorted(entries, key=lambda e: e[0], reverse=True):
-            if match_id not in seen:
-                seen.add(match_id)
-                ordered.append(match_id)
-        return ordered[:size]
 
     # ------------------------------------------------------------------
     # Stat trends: lightweight per-match history in every game mode
@@ -1903,10 +1219,7 @@ class ValorantClient(BaseAPIClient):
             try:
                 geometry_cache.refresh()    # the payload won't be there to do this again
                 self.record_match_stats_for_players(match, puuids)
-                # One player at a time, to never hold the database for long.
-                complete = not any(row['match_id'] == match_id and needs_analysis(row)
-                                   for puuid in puuids
-                                   for row in database_manager.get_trend_rows([puuid]))
+                complete = all(database_manager.is_analysed(puuid, match_id) for puuid in puuids)
             except Exception as e:
                 log_error(f"analysing past match {match_id}", e)
         if not complete:
@@ -1978,163 +1291,5 @@ class ValorantClient(BaseAPIClient):
         database_manager.store_player_match_light_bulk(light_entries)
         return database_manager.store_player_match_stats_bulk(entries)
 
-    def _calculate_streaks(self, stats: Dict[str, Any]):
-        """Calculate win/loss streaks from recent matches.
 
-        ``recent_matches`` is newest first and stays that way (it is displayed
-        in that order); streaks walk a reversed copy, oldest to newest. An
-        undecided game (a draw) ends a streak without starting one.
-        """
-        recent_matches = stats.get('recent_matches', [])
-        if not recent_matches:
-            return
-
-        current_streak = 0
-        current_streak_type = None  # 'win', 'loss' or None after a draw
-        max_win_streak = 0
-        max_loss_streak = 0
-
-        for match in reversed(recent_matches):
-            won = match.get('won')
-            if won is None:
-                current_streak = 0
-                current_streak_type = None
-                continue
-            streak_type = 'win' if won else 'loss'
-            if current_streak_type == streak_type:
-                current_streak += 1
-            else:
-                current_streak = 1
-                current_streak_type = streak_type
-            if won:
-                max_win_streak = max(max_win_streak, current_streak)
-            else:
-                max_loss_streak = max(max_loss_streak, current_streak)
-
-        stats['current_win_streak'] = current_streak if current_streak_type == 'win' else 0
-        stats['current_loss_streak'] = current_streak if current_streak_type == 'loss' else 0
-        stats['max_win_streak'] = max_win_streak
-        stats['max_loss_streak'] = max_loss_streak
-
-    def _calculate_clutch_success_rate(self, stats: Dict[str, Any]) -> Optional[float]:
-        """Overall clutch success rate (1v1 through 1v5); None with no attempts."""
-        total_attempted = sum(stats['clutches_attempted'].values())
-        total_won = sum(stats['clutches_won'].values())
-        return self._percentage(total_won, total_attempted)
-
-    def _calculate_performance_ratings(self, stats: Dict[str, Any]) -> Dict[str, str]:
-        """Calculate fun performance ratings/badges.
-
-        A badge is only awarded from measured inputs: no survival or clutch
-        badge without analysed rounds, and no accuracy verdict without shot
-        data.
-        """
-        ratings = {}
-
-        # Fragger rating
-        avg_kills = stats.get('avg_kills', 0)
-        if avg_kills >= 20:
-            ratings['fragger'] = '🔥 Demon Fragger'
-        elif avg_kills >= 15:
-            ratings['fragger'] = '💀 Elite Fragger'
-        elif avg_kills >= 12:
-            ratings['fragger'] = '⚡ Solid Fragger'
-        else:
-            ratings['fragger'] = '🎯 Entry Fragger'
-
-        # Support rating
-        avg_assists = stats.get('avg_assists', 0)
-        if avg_assists >= 8:
-            ratings['support'] = '👑 Support King'
-        elif avg_assists >= 6:
-            ratings['support'] = '🤝 Team Player'
-        elif avg_assists >= 4:
-            ratings['support'] = '✨ Helper'
-        else:
-            ratings['support'] = '🔫 Solo Player'
-
-        # Survival rating
-        survival_rate = stats.get('survival_rate')
-        if survival_rate is None:
-            pass
-        elif survival_rate >= 80:
-            ratings['survival'] = '🛡️ Untouchable'
-        elif survival_rate >= 70:
-            ratings['survival'] = '🏃 Escape Artist'
-        elif survival_rate >= 60:
-            ratings['survival'] = '💪 Survivor'
-        else:
-            ratings['survival'] = '💥 Risk Taker'
-
-        # Accuracy rating. Headshot share is measured (head / all hits); the
-        # shot-accuracy tiers need shots fired, which the data does not have,
-        # so without it nobody is called precise or a spray master.
-        accuracy = stats.get('accuracy')
-        headshot_percentage = stats.get('headshot_percentage')
-        if headshot_percentage is not None and headshot_percentage >= 35:
-            ratings['accuracy'] = '🎯 Headshot Machine'
-        elif headshot_percentage is not None and headshot_percentage >= 25:
-            ratings['accuracy'] = '🔥 Sharp Shooter'
-        elif accuracy is not None and headshot_percentage is not None:
-            ratings['accuracy'] = '💯 Precise' if accuracy >= 70 else '🌀 Spray Master'
-
-        # Clutch rating
-        if stats.get('analysed_matches', 0) > 0:
-            clutch_rate = stats.get('clutch_success_rate') or 0
-            total_clutches = sum(stats.get('clutches_won', {}).values())
-            if total_clutches >= 5 and clutch_rate >= 60:
-                ratings['clutch'] = '🏆 Clutch God'
-            elif total_clutches >= 3 and clutch_rate >= 50:
-                ratings['clutch'] = '⭐ Clutch King'
-            elif total_clutches >= 1:
-                ratings['clutch'] = '💎 Clutch Player'
-            else:
-                ratings['clutch'] = '🎲 Learning Clutches'
-
-        return ratings
-
-    def get_storage_stats(self) -> Dict[str, Any]:
-        """Get storage usage statistics"""
-        try:
-            henrik_stats = database_manager.get_henrik_storage_stats()
-
-            return {
-                'stored_matches': henrik_stats.get('stored_matches', 0),
-                'stored_player_stats': henrik_stats.get('stored_player_stats', 0),
-                'stored_accounts': henrik_stats.get('stored_accounts', 0),
-                'matches_size_mb': henrik_stats.get('matches_size_mb', 0),
-                'player_stats_size_mb': henrik_stats.get('player_stats_size_mb', 0),
-                'accounts_size_mb': henrik_stats.get('accounts_size_mb', 0),
-                'total_size_mb': sum([
-                    henrik_stats.get('matches_size_mb', 0),
-                    henrik_stats.get('player_stats_size_mb', 0),
-                    henrik_stats.get('accounts_size_mb', 0)
-                ])
-            }
-        except Exception as e:
-            logging.error(f"Error getting storage stats: {e}")
-            return {
-                'stored_matches': 0, 'stored_player_stats': 0, 'stored_accounts': 0,
-                'matches_size_mb': 0, 'player_stats_size_mb': 0, 'accounts_size_mb': 0,
-                'total_size_mb': 0
-            }
-
-# Global Valorant client instance
-_valorant_client_instance: Optional[ValorantClient] = None
-
-def get_valorant_client() -> ValorantClient:
-    """Get the global Valorant client instance."""
-    global _valorant_client_instance
-    if _valorant_client_instance is None:
-        _valorant_client_instance = ValorantClient()
-    return _valorant_client_instance
-
-async def close_valorant_client() -> None:
-    """Close the global Valorant client session."""
-    global _valorant_client_instance
-    if _valorant_client_instance is not None:
-        await _valorant_client_instance.close()
-        _valorant_client_instance = None
-
-# Maintain backward compatibility
-valorant_client = get_valorant_client()
+valorant_client = ValorantClient()

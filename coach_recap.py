@@ -2,7 +2,7 @@
 did far better or worse than they usually do, and how their goal stands.
 
 One ``Note`` is one line. The match card draws it in the player's row and the
-recap in words prints it (``match_card``, ``match_tracker``).
+recap in words prints it (``match_card``, ``match_recap``).
 """
 
 import asyncio

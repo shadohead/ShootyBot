@@ -421,7 +421,7 @@ async def test_games_analysed_with_made_up_rounds_are_done_again(world, db):
     old = world.client.build_match_stats_row(surrendered(), 'ana')
     del old['extra']['only_played_rounds']      # as saved before they were left out
     assert old['extra']['analysis_valid'] and old['rounds_played'] == 5
-    db.store_player_match_stats('ana', 'surrender', old)
+    db.store_player_match_stats_bulk([('ana', 'surrender', old)])
     (before,) = db.get_trend_rows(['ana'])      # the scoreboard says two rounds
     assert not before['has_rich'] and trends.needs_analysis(before)
     await world.run(1)
@@ -453,3 +453,21 @@ async def test_a_database_that_cannot_be_read_is_not_asked_over_and_over(world, 
     monkeypatch.setattr(match_failures, 'blocked', broken)
     await world.run(lambda: world.client.schedule_rich_backfill(rows), 0.01)
     assert 1 <= len(tries) <= 2
+
+
+async def test_more_players_than_usual_do_not_make_every_step_read_everyone(world, db):
+    """The histories kept in memory used to be 16, so 20 players pushed each
+    other out and every match read all of them again."""
+    names = [f'player{n}' for n in range(20)]
+    for n, name in enumerate(names):
+        db.create_or_update_user(100 + n)
+        db.link_valorant_account(100 + n, name, 'X', name)
+        world.play(f'match{n}', name, days_ago=1 + n / 24)
+    read, reads = db._read_trend_rows, []
+    def counted(puuids, match_id=None):
+        reads.extend(puuids if match_id is None else [])
+        return read(puuids, match_id)
+    db._read_trend_rows = counted
+    await world.run(3)
+    assert len(world.analysed(*names)) == 20
+    assert len(reads) == 23 + 20        # everyone once, and each again after their match
