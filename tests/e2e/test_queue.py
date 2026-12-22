@@ -477,7 +477,7 @@ def played(launch, videos, monkeypatch):
     async def run():
         async with launch() as client:
             for module in ('database', 'valorant_client', 'replay_view', 'replay_posts',
-                           'replay_filler', 'trend_view'):
+                           'replay_filler', 'trend_view', 'commands.replay_commands'):
                 monkeypatch.setattr(sys.modules[module], 'database_manager', client.db)
             monkeypatch.setattr(sys.modules['valorant_client'], 'data_manager', dm_module.data_manager)
             for uid, puuid in ((MING, 'red0'), (ALEX, 'red1')):

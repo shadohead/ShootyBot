@@ -2140,68 +2140,12 @@ class MatchTracker:
         return (datetime.now(timezone.utc) - last_activity) <= timedelta(
             hours=self.RESTART_ACTIVITY_WINDOW_HOURS)
 
-    async def manual_check_recent_match(self, guild: discord.Guild, member: discord.Member = None, force_fresh: bool = False) -> Optional[Recap]:
-        """The recap of a recent match with someone from this server, if there is one."""
-        if member:
-            members_to_check = [member]
-        else:
-            # Check all members with linked accounts
-            members_to_check = []
-            for m in guild.members:
-                if not m.bot and valorant_client.get_all_linked_accounts(m.id):
-                    members_to_check.append(m)
-        
-        if not members_to_check:
-            return None
-        
-        # Check the most recent matches for each member: discover match ids via
-        # the lightweight competitive-updates endpoint, then pull full details
-        # from the permanent SQLite cache (API only for genuinely new matches)
-        for member in members_to_check:
-            try:
-                # Get all linked accounts for this user, not just primary
-                all_accounts = valorant_client.get_all_linked_accounts(member.id)
-                if not all_accounts:
-                    continue
-
-                # Check matches for all linked accounts to get better coverage
-                for account in all_accounts:
-                    updates = await valorant_client.get_recent_competitive_updates(
-                        account['username'],
-                        account['tag'],
-                        puuid=account.get('puuid'),
-                        force_refresh=force_fresh
-                    )
-
-                    if not updates:
-                        continue
-
-                    # Check the most recent matches to find one with Discord members
-                    for update in updates[:5]:
-                        match_id = update.get('match_id')
-                        if not match_id:
-                            continue
-
-                        was_stored = database_manager.get_stored_match(match_id) is not None
-                        match = await valorant_client.get_match_details(match_id)
-                        if not match:
-                            continue
-
-                        # Find Discord members in this match
-                        discord_members_in_match = await self._find_discord_members_in_match(guild, match)
-
-                        if len(discord_members_in_match) >= 1:
-                            recap = await self._build_recap(match, discord_members_in_match)
-                            # Add manual check indicator
-                            recap.embed.set_footer(
-                                text=f"🔍 Manual match lookup ({'cached' if was_stored else 'fresh'})"
-                                     " • ShootyBot")
-                            return recap
-
-            except Exception as e:
-                log_error(f"in manual check for {member.display_name}", e)
-
-        return None
+    async def recap_of(self, guild: discord.Guild, match_id: str) -> Optional[Recap]:
+        """The recap of any match with somebody from this server, or None when
+        its details can't be had any more."""
+        match = await valorant_client.get_match_details(match_id)
+        members = await self._find_discord_members_in_match(guild, match) if match else []
+        return await self._build_recap(match, members) if members else None
 
     async def _load_state_from_database(self) -> None:
         """Load match tracker state from database on startup"""

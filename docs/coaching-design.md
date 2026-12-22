@@ -326,27 +326,21 @@ Checked on this match:
 
 So the snapshots are exact and everything between them is a guess.
 
-### Two pictures, shared by the whole stack
+### One video, shared by the whole stack
 
-`/shootyreplay` and the Replay button under a match recap open one card for everyone.
-It names every linked player in the match and singles nobody out, so each picture is drawn once and reused, instead of once per player.
+Every round of a match is a video in the thread on its recap.
+It names everyone in the match and singles nobody out, so each round is drawn once, instead of once per player.
 
-1. **The moment.**
-   One snapshot as a still image: everyone's position and facing, the kill line, who is still standing, and the head count.
-   Back and Next step through the round, and every step is exact.
-   This is the one to use for coaching.
-2. **The round played back.**
-   The whole round as a video that stops for a second on every kill, runs at normal speed around it and is sped up in between.
-   Each stop names the killer and the victim and draws an arrow in the killer's team colour, so it is plain who shot whom.
-   When people are bunched up a magnifier opens beside the fight, and the map stays whole so lurkers and the other site are never out of sight.
-   That makes a typical round about 30 seconds instead of over a minute.
-   Beside it the card lists the video's times, so any moment can be scrubbed to.
-   Around the map it shows who is alive, what everyone bought, the kill feed with weapons and headshots, and the key moments.
-   Snapshots are solid.
-   Between them, players fade and move along the shortest walkable route, never through walls.
-   The picture itself says "Faded players: position estimated".
+The video stops for a second on every kill, runs at normal speed around it and is sped up in between.
+Each stop is a recorded snapshot, so pausing there shows exact positions.
+It names the killer and the victim and draws an arrow in the killer's team colour, so it is plain who shot whom.
+When people are bunched up a magnifier opens beside the fight, and the map stays whole so lurkers and the other site are never out of sight.
+That makes a typical round about 30 seconds instead of over a minute.
+Around the map it shows who is alive, what everyone bought, the kill feed with weapons and headshots, and the key moments.
+Between snapshots, players fade and move along the shortest walkable route, never through walls.
+The picture itself says "Faded players: position estimated".
 
-The card opens on the round that says most about the match and stars the five standouts.
+The thread stars the five rounds that say most about the match.
 These are marked in words, with a shape and a colour:
 
 - first blood and first death
@@ -363,9 +357,7 @@ It would show where the whole squad died in a match, and later across many games
 - Never describe an estimated path as what someone did.
 - If a route would need more than 8 metres a second, show the player at both ends instead of sliding them.
 - Name everyone in the stack and nobody else: strangers are only ever an agent, never a name.
-- The recap button answers privately and `/shootyreplay` posts for the channel.
-  Anyone else using a posted card's controls gets their own copy.
-- A personal review can still point at one player's moments, by linking to a round and a time on the shared card.
+- A personal review can still point at one player's moments, by opening that round.
 
 ### Cost
 
@@ -378,9 +370,9 @@ It would show where the whole squad died in a match, and later across many games
 | Saved replay for a whole match | 5 to 15 KB compressed |
 
 The Pi will be several times slower and has not been measured.
-Pictures are drawn on request only, one at a time, on their own worker, and kept in a small cache.
+Videos are made in processes of their own, after each match and in quiet times, and kept on disk.
 Pillow does the drawing and already arrives with matplotlib.
-Videos need the system's `ffmpeg`, which `setup_pi_env.sh` installs; without it the card offers stills only.
+Videos need the system's `ffmpeg`, which `setup_pi_env.sh` installs; without it there are none.
 Every match processed from the first release on is saved, because raw payloads are evicted and this is what makes old rounds replayable.
 
 ### Where players can work on it
