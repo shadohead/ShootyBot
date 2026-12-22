@@ -41,6 +41,10 @@ class MatchTracker:
     STATE_CLEANUP_INTERVAL_HOURS = 24
     MATCH_CUTOFF_HOURS = 2
     MIN_DISCORD_MEMBERS = 2
+    # What makes a channel a Valorant channel: its /shootysetgame name, or
+    # failing any of those in the guild, a word in the channel's own name.
+    VALORANT_GAME_NAMES = frozenset({'VALORANT', 'VALO', 'VAL'})
+    VALORANT_CHANNEL_WORDS = ('shooty', 'valorant')
     LEG_SHOT_THRESHOLD_PERCENT = 15
     HEADSHOT_THRESHOLD_PERCENT = 30
     HIGH_DAMAGE_THRESHOLD = 3000
@@ -409,28 +413,59 @@ class MatchTracker:
             })
         return unlinked
 
+    @classmethod
+    def _valorant_channels(cls, guild: discord.Guild) -> List[Any]:
+        """This guild's Valorant channels, best first: the ones registered with
+        ``/shootysetgame valorant``, otherwise text channels named after the
+        bot or the game."""
+        registered = []
+        for settings in database_manager.get_all_channel_settings():
+            if (settings.get('game_name') or '').strip().upper() in cls.VALORANT_GAME_NAMES:
+                channel = guild.get_channel(settings['channel_id'])
+                if channel is not None:
+                    registered.append(channel)
+        if registered:
+            return registered
+
+        return [
+            channel
+            for word in cls.VALORANT_CHANNEL_WORDS
+            for channel in guild.text_channels
+            if word in channel.name.lower()
+        ]
+
+    def _recap_channels(self, guild: discord.Guild, discord_members: List[Dict[str, Any]]) -> List[Any]:
+        """Channels a match recap belongs in, possibly none.
+
+        A guild's Valorant channels are the only candidates when it has any.
+        Otherwise the recap goes where the players queued. It never falls back
+        to an unrelated channel.
+        """
+        queued = {}  # {channel_id: (channel, number of this match's players queued there)}
+        for channel, _context, stack_users in self._iter_active_stacks(guild):
+            count = len({dm['member'].id for dm in discord_members if dm['member'] in stack_users})
+            if count:
+                queued[channel.id] = (channel, count)
+
+        valorant_channels = self._valorant_channels(guild)
+        if valorant_channels:
+            valorant_ids = {channel.id for channel in valorant_channels}
+            queued = {cid: entry for cid, entry in queued.items() if cid in valorant_ids}
+
+        stacks = [channel for channel, count in queued.values() if count >= self.MIN_DISCORD_MEMBERS]
+        if stacks:
+            return stacks
+        # Only one of the players is queued (the rest joined without reacting)
+        if queued:
+            return [next(iter(queued.values()))[0]]
+        return valorant_channels[:1]
+
     async def _send_match_results(self, guild: discord.Guild, match: Dict[str, Any], discord_members: List[Dict[str, Any]], game_number: int = 1) -> None:
-        """Send match results to relevant stack channels"""
+        """Send match results to this guild's Valorant channel(s)"""
 
-        target_channels = []
-
-        # Determine which channels have these members queued
-        for channel, _context, all_stack_users in self._iter_active_stacks(guild):
-            participants = [dm for dm in discord_members if dm['member'] in all_stack_users]
-            if len(participants) >= self.MIN_DISCORD_MEMBERS:
-                target_channels.append(channel)
-
-        # Fallback to a general channel if none matched
+        target_channels = self._recap_channels(guild, discord_members)
         if not target_channels:
-            for ch in guild.text_channels:
-                if ch.name.lower() in ['general', 'valorant', 'gaming', 'shooty']:
-                    target_channels.append(ch)
-                    break
-
-        if not target_channels and guild.text_channels:
-            target_channels.append(guild.text_channels[0])
-
-        if not target_channels:
+            logging.info(f"No Valorant channel or queue for a recap in {guild.name}; not posting")
             return
 
         try:
