@@ -750,7 +750,6 @@ class TestDisplayHelpers:
         pdata = {'stats': {'kills': 1, 'deaths': 1, 'assists': 0, 'score': 100}}
         stats = msd.player_display_stats(match, pdata, puuid=None)
         assert stats['hs'] is None
-        assert msd._format_value('hs', stats['hs']) == '-'
 
 
 def test_fixture_matches_are_not_mutated_by_the_row_builder(client):

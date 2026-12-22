@@ -1,34 +1,21 @@
-"""Rendering helpers for the post-match recap.
+"""Numbers and buttons for the match recap.
 
-Keeps the heavier presentation logic out of ``match_tracker``:
+* the stats behind each player's line when the recap is in words, and
+* the buttons under every recap, which keep working across restarts because
+  the match id is in their custom ids.
 
-* per-player display stats for the squad list (ACS / ADR),
-* the round-flow strip (emoji squares, split at half-time),
-* the advanced tracker.gg-style scoreboard rendered as a Discord ``ansi``
-  code block with the best value per column colour-highlighted, and
-* the persistent button (a ``DynamicItem`` keyed on the match id) that reveals
-  that scoreboard on demand without cluttering the recap.
-
-The button reloads the match from the bounded ``henrik_matches`` cache.
-It works across restarts while the raw payload remains cached.
+The picture on the recap is ``match_card``, the page behind the button is
+``match_page``, and ``match_view`` puts both into Discord.
 """
 
-import logging
-import re
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, Optional
 
 import discord
 
-import chart_runtime
-from valorant_client import valorant_client
-from database import database_manager
-from economy_chart import render_economy_chart, pick_squad_team
+from match_view import AdvancedStatsButton
 from replay_view import ReplayButton
-from utils import log_error
+from valorant_client import valorant_client
 
-logger = logging.getLogger(__name__)
-
-# --- per-player display stats ----------------------------------------------
 
 def _rounds_played(match: Dict[str, Any]) -> int:
     return (match.get('metadata', {}).get('rounds_played')
@@ -83,214 +70,11 @@ def player_display_stats(match: Dict[str, Any], player_data: Dict[str, Any],
     }
 
 
-# --- advanced scoreboard (ANSI) --------------------------------------------
-
-_RESET = "[0m"
-_BEST_GAME = "[1;33m"   # bold yellow - best in the whole match
-_BEST_TEAM = "[0;36m"   # cyan - best on the team
-_HDR = "[1;37m"         # bold white header
-# Sides are coloured by their fixed Valorant identity: blue team always
-# blue, red team always red - used for both the team headers and the
-# round-flow strip, so no squad-side detection is needed.
-_BLUE = "[1;34m"        # blue team
-_RED = "[1;31m"         # red team
-
-_NAME_W = 14
-_AGENT_W = 9  # widest agent name (Brimstone) fits without truncation
-# (header, key, width, higher_is_better)
-_COLS = [
-    ("ACS", 'acs', 4, True),
-    ("K", 'kills', 3, True),
-    ("D", 'deaths', 3, False),
-    ("A", 'assists', 3, True),
-    ("K/D", 'kd', 4, True),
-    ("KDA", 'kda', 4, True),
-    ("ADR", 'adr', 4, True),
-    ("HS%", 'hs', 5, True),
-    ("KAST", 'kast', 5, True),
-    ("FK", 'fk', 3, True),
-    ("FD", 'fd', 3, False),
-    ("MK", 'mk', 3, True),
-]
-
-
-def _truncate(text: str, width: int) -> str:
-    return text if len(text) <= width else text[:width - 1] + "…"
-
-
-def _format_value(key: str, value: Any) -> str:
-    if value is None:
-        return '-'
-    if key in ('kd', 'kda'):
-        return f"{value:.1f}"
-    if key in ('hs', 'kast'):
-        return f"{value}%"
-    return str(value)
-
-
-def _cell(key: str, value: Any, width: int, higher_is_better: bool,
-          game_best: Dict[str, Any], team_best: Dict[str, Any]) -> str:
-    """Right-justified cell, colour-wrapped if it's a leading value.
-
-    Padding happens before colour codes so column alignment is preserved (the
-    escape sequences have zero visible width).
-    """
-    text = _format_value(key, value).rjust(width)
-    if not higher_is_better or value in (None, 0, 0.0):
-        return text
-    if value == game_best.get(key):
-        return f"{_BEST_GAME}{text}{_RESET}"
-    if value == team_best.get(key):
-        return f"{_BEST_TEAM}{text}{_RESET}"
-    return text
-
-
-def build_advanced_scoreboard(match: Dict[str, Any]) -> str:
-    """Full both-teams scoreboard as a colour-highlighted ``ansi`` code block."""
-    all_players = match.get('players', {}).get('all_players', [])
-    if not all_players:
-        return ""
-
-    teams = match.get('teams', {})
-    metadata = match.get('metadata', {})
-
-    rows = []
-    for player in all_players:
-        stats = player_display_stats(match, player, player.get('puuid'))
-        name = player.get('name', 'Unknown')
-        tag = player.get('tag', '')
-        stats['name'] = f"{name}#{tag}" if tag else name
-        stats['agent'] = player.get('character', '') or ''
-        rows.append((stats, (player.get('team') or '').lower()))
-
-    game_best = {key: max((r[key] for r, _ in rows if r[key] is not None), default=0)
-                 for _, key, _, hib in _COLS if hib}
-
-    header = "Player".ljust(_NAME_W) + "Agent".ljust(_AGENT_W) + "".join(
-        h.rjust(w + 1) for h, _, w, _ in _COLS)
-
-    lines = [f"{_HDR}{header}{_RESET}"]
-
-    def team_rounds(tcol: str) -> int:
-        return teams.get(tcol, {}).get('rounds_won', 0)
-
-    by_team: Dict[str, List[Dict[str, Any]]] = {}
-    for stats, tcol in rows:
-        by_team.setdefault(tcol, []).append(stats)
-
-    # Winner first so the scoreboard reads like the result.
-    for tcol in sorted(by_team, key=team_rounds, reverse=True):
-        members = sorted(by_team[tcol], key=lambda r: r['acs'], reverse=True)
-        team_best = {key: max((r[key] for r in members if r[key] is not None), default=0)
-                     for _, key, _, hib in _COLS if hib}
-
-        won = teams.get(tcol, {}).get('has_won', False)
-        label = f"{tcol.title() or 'Team'} \u2014 {team_rounds(tcol)}" + (" 🏆" if won else "")
-        lines.append("")
-        team_color = _BLUE if tcol == "blue" else _RED if tcol == "red" else _HDR
-        lines.append(f"{team_color}{label}{_RESET}")
-
-        for r in members:
-            cells = _truncate(r['name'], _NAME_W).ljust(_NAME_W)
-            cells += _truncate(r.get('agent', ''), _AGENT_W).ljust(_AGENT_W)
-            cells += "".join(
-                " " + _cell(key, r[key], w, hib, game_best, team_best)
-                for _, key, w, hib in _COLS)
-            lines.append(cells)
-
-    body = "\n".join(lines)
-    # Just the map name + the table; the recap headline and the economy chart
-    # (which carries its own title) supply the rest of the context.
-    title = f"**{metadata.get('map', 'Unknown')}**"
-    return f"{title}\n```ansi\n{body}\n```"
-
-
-# --- persistent reveal button ----------------------------------------------
-
-class AdvancedStatsButton(
-        discord.ui.DynamicItem[discord.ui.Button],
-        template=r'shooty:advstats:(?P<match_id>[\w-]+)'):
-    """Button that reveals the advanced scoreboard ephemerally.
-
-    Because it's a ``DynamicItem`` registered on the bot, it survives restarts:
-    the match id is encoded in the custom id and the match is reloaded from the
-    bounded match cache when clicked.
-    """
-
-    def __init__(self, match_id: str) -> None:
-        self.match_id = match_id
-        super().__init__(
-            discord.ui.Button(
-                label="Advanced Stats",
-                emoji="📊",
-                style=discord.ButtonStyle.secondary,
-                custom_id=f"shooty:advstats:{match_id}",
-            )
-        )
-
-    @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction,
-                             item: discord.ui.Button, match) -> "AdvancedStatsButton":
-        return cls(match["match_id"])
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        match = database_manager.get_stored_match(self.match_id)
-        if not match:
-            await interaction.followup.send(
-                "Detailed stats for this match aren't cached anymore.", ephemeral=True)
-            return
-        try:
-            content = build_advanced_scoreboard(match)
-        except Exception as e:
-            log_error("building advanced scoreboard", e)
-            content = ""
-        if not content:
-            await interaction.followup.send(
-                "Couldn't build advanced stats for this match.", ephemeral=True)
-            return
-
-        chart_file = await self._build_economy_chart(match)
-        if chart_file is not None:
-            await interaction.followup.send(content, file=chart_file, ephemeral=True)
-        else:
-            await interaction.followup.send(content, ephemeral=True)
-
-    @staticmethod
-    async def _build_economy_chart(match) -> Optional[discord.File]:
-        """Render the round-economy chart off the event loop, or None on failure.
-
-        Rendering runs on the shared chart worker. Any failure degrades to text.
-        """
-        try:
-            squad_team = pick_squad_team(match, database_manager.get_linked_puuids())
-            buf = await chart_runtime.render(render_economy_chart, match, squad_team)
-            if buf is None:
-                return None
-            return discord.File(buf, filename="economy.png")
-        except Exception as e:
-            log_error("building economy chart", e)
-            return None
-
-
 def recap_view(match_id: Optional[str]) -> Optional[discord.ui.View]:
-    """A view carrying the Advanced Stats and Replay buttons, or None without
-    a match id."""
+    """A view carrying the stats and Replay buttons, or None without a match id."""
     if not match_id:
         return None
     view = discord.ui.View(timeout=None)
     view.add_item(AdvancedStatsButton(match_id))
     view.add_item(ReplayButton(match_id))
     return view
-
-
-_MATCH_ID_RE = re.compile(r'/valorant/match/([\w-]+)')
-
-
-def recap_view_from_embed(embed: Optional[discord.Embed]) -> Optional[discord.ui.View]:
-    """Build the recap view by recovering the match id from a recap embed's
-    Tracker.gg link (used where only the embed is on hand)."""
-    if not embed or not embed.description:
-        return None
-    found = _MATCH_ID_RE.search(embed.description)
-    return recap_view(found.group(1)) if found else None
