@@ -351,6 +351,7 @@ def test_a_review_shows_form_and_what_stood_out(db):
 def test_a_review_says_how_far_off_form_is(db):
     play(db, 200, analysed=False)
     play(db, 30, first=200, seed=2)
+    db.get_analysis_progress = lambda puuids: SimpleNamespace(analysed=30, waiting=0)
     review('m229')
     form, *_ = db.drawn[-1]
     assert (form.score, form.analysed, form.needed) == (None, 29, 60)
