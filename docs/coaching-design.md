@@ -28,7 +28,7 @@ Every number below marked "measured" comes from the six roster players on the st
   Measured on 1,750 player-games: without allowing for the scoreline in every stat, 19% of games lost by eight rounds or more had a low, against 13% of close games.
   With it, 12% and 14%.
   On 47 real matches 37% of players have a line, 27% up and 13% down.
-  Only four or five of the nine stats could be compared in most of them.
+  Only five of the nine stats could be compared in 109 of those 150 games.
   For made-up players with all nine it is 49%, and for the 41 real games that had all nine it was 59%, so two or three players of five.
 - **Only games of 13 rounds or more count**, so remakes and early forfeits don't.
   28 of about 2,900 competitive games were shorter.
