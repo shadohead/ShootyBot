@@ -39,22 +39,18 @@ TOPICS = {
 **⚙️ Channel**
 `/shootysetup` - Role, voice channel, game and size in one place
 `/shootylfg` · `/shootybeacon <message>` - Other servers' queues"""),
-    'party': Topic("The party card", "🎉", "What every button on the queue does", """\
-**👍 I'm in** - You'll play with any party size
-**5️⃣ Full stack only** - You're in only if the party fills up
-**✅ Ready** - Mark yourself ready. Press again to undo
-**👋 Leave** - Drop out. Your guests leave with you
-**+1 guest** - Bring someone who isn't on Discord
-**📣 Ping** - Mention everyone in the queue
-**🔄 Bump** - Move the queue to the bottom of the chat
-**⚙️ More** - Guests, party size, a start time, removing people, clearing and ending
+    'party': Topic("The queue", "🎉", "What each button on the queue does", """\
+👍 I'm in
+5️⃣ Only if we full stack
+Press the same one again to leave.
 
-**Reading the card**
-🟩 in · 🟦 in for a full stack only · ⬜ open
-✅ ready · 🔊 in a voice channel
-**3(5)/5** means 3 are in, 5 counting full stack only
+🔄 Post the queue again at the bottom
+📣 Mention everyone in the queue
+⚙️ See who's gone quiet, and set guests, party size, start time, removing people, clearing and ending
 
--# Reactions still work too: react with 👍, 5️⃣, ✅, 🔄 or 📣 on the queue, and remove yours to leave."""),
+**Reading it**
+**3**(5)**/5** means 3 are in, 5 counting full stack only
+**Bold** is in voice, *italics* is full stack only"""),
     'valorant': Topic("Valorant", "🎯", "Accounts, stats, charts and matches", """\
 **🔗 Accounts**
 `/shootylink <username> <tag>` - Link and verify an account
@@ -90,7 +86,7 @@ TOPICS = {
 `/shootysetup` - Set everything below from one panel
 `/shootysetrole <role>` - Role to ping for sessions
 `/shootysetgame <name>` - Game name for cross-server LFG
-`/shootysetvoice [channel]` - Voice channel for the card's Join button and the bot's status
+`/shootysetvoice [channel]` - Voice channel the bot's status counts
 
 **🌐 Across servers**
 `/shootylfg` - Everyone queued for the same game

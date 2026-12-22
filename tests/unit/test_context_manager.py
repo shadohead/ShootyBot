@@ -18,7 +18,6 @@ class TestShootyContext:
         assert context.channel is None
         assert len(context.bot_soloq_user_set) == 0
         assert len(context.bot_fullstack_user_set) == 0
-        assert len(context.bot_ready_user_set) == 0
         assert context.current_st_message_id is None
         assert context.party_max_size == 5  # DEFAULT_PARTY_SIZE
         assert context._backup is None
@@ -33,7 +32,6 @@ class TestShootyContext:
         
         context.add_soloq_user(user1)
         context.add_fullstack_user(user2)
-        context.bot_ready_user_set.add(user1)
         
         # Backup state
         context.backup_state()
@@ -42,7 +40,6 @@ class TestShootyContext:
         context.reset_users()
         assert len(context.bot_soloq_user_set) == 0
         assert len(context.bot_fullstack_user_set) == 0
-        assert len(context.bot_ready_user_set) == 0
         
         # Restore state
         restored = context.restore_state()
@@ -50,7 +47,6 @@ class TestShootyContext:
         assert restored is True
         assert user1 in context.bot_soloq_user_set
         assert user2 in context.bot_fullstack_user_set
-        assert user1 in context.bot_ready_user_set
     
     def test_restore_without_backup(self):
         """Test restore when no backup exists"""
@@ -72,14 +68,12 @@ class TestShootyContext:
         
         context.bot_soloq_user_set.add(user1)
         context.bot_fullstack_user_set.add(user2)
-        context.bot_ready_user_set.add(user1)
         
         # Reset
         context.reset_users()
         
         assert len(context.bot_soloq_user_set) == 0
         assert len(context.bot_fullstack_user_set) == 0
-        assert len(context.bot_ready_user_set) == 0
     
     def test_soloq_user_functions(self, discord_member_factory):
         """Test solo queue user management"""
@@ -172,7 +166,7 @@ class TestShootyContext:
         assert user1 not in context.bot_soloq_user_set
         assert user2 not in context.bot_fullstack_user_set
     
-    def test_bold_readied_user(self, discord_member_factory):
+    def test_format_user(self, discord_member_factory):
         """Test user formatting with ready and Valorant status"""
         # Mock the valorant_client module import
         import sys
@@ -186,18 +180,49 @@ class TestShootyContext:
         user.__str__ = Mock(return_value="TestUser#1234")
         
         # Test normal user
-        assert context.bold_readied_user(user) == "TestUser"
+        assert context.format_user(user) == "TestUser"
         
         # Test ready user
-        context.bot_ready_user_set.add(user)
-        assert context.bold_readied_user(user) == "**TestUser**"
+        assert context.format_user(user) == "**TestUser**"
         
         # Test user playing Valorant
         mock_valorant_client.valorant_client.is_playing_valorant.return_value = True
-        assert context.bold_readied_user(user) == "**TestUser** 🎮"
+        assert context.format_user(user) == "**TestUser** 🎮"
         
         # Test with hashtag
-        assert context.bold_readied_user(user, display_hashtag=True) == "**TestUser#1234** 🎮"
+        assert context.format_user(user, display_hashtag=True) == "**TestUser#1234** 🎮"
+        
+        # Clean up
+        del sys.modules['valorant_client']
+    
+    def test_get_user_list_string(self, discord_member_factory):
+        """Test formatted user list generation"""
+        # Mock the valorant_client module import
+        import sys
+        mock_valorant_client = Mock()
+        sys.modules['valorant_client'] = mock_valorant_client
+        mock_valorant_client.valorant_client = Mock()
+        mock_valorant_client.valorant_client.is_playing_valorant = Mock(return_value=False)
+        
+        context = ShootyContext(12345)
+        
+        # Create users
+        user1 = discord_member_factory(name="User1")
+        user2 = discord_member_factory(name="User2")
+        user3 = discord_member_factory(name="User3")
+        
+        # Add users to different sets
+        context.add_soloq_user(user1)
+        context.add_soloq_user(user2)
+        context.add_fullstack_user(user3)
+        
+        # Get user list
+        user_list = context.get_user_list_string()
+        
+        # Should contain all users, fullstack users in italics
+        assert "User1" in user_list
+        assert "User2" in user_list
+        assert "*User3*" in user_list  # Fullstack user in italics
         
         # Clean up
         del sys.modules['valorant_client']
@@ -448,3 +473,31 @@ class TestIntegration:
         context.add_soloq_user(user)
         assert user in context.bot_soloq_user_set
         assert user not in context.bot_fullstack_user_set
+
+class TestLastActive:
+    """When each person last touched the queue"""
+
+    @staticmethod
+    def _context(*names):
+        from types import SimpleNamespace
+        context = ShootyContext(1)
+        users = [SimpleNamespace(id=i, name=name, bot=False, voice=None)
+                 for i, name in enumerate(names, 1)]
+        for user in users:
+            context.add_soloq_user(user)
+        return context, users
+
+    def test_the_queue_lists_names_on_one_line_without_times(self):
+        context, users = self._context('zed', 'amy', 'bob')
+        for user in users:
+            context.touch(user)
+        assert context.get_user_list_string() == 'amy, bob, zed'
+
+    def test_restoring_brings_the_times_back(self):
+        context, (user,) = self._context('amy')
+        context.last_active = {1: 1700000000}
+        context.backup_state()
+        context.reset_users()
+        assert context.last_active == {}
+        assert context.restore_state()
+        assert context.last_active == {1: 1700000000}

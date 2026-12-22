@@ -13,7 +13,7 @@ import discord
 from config import DEFAULT_PARTY_SIZE
 from context_manager import context_manager
 from handlers.reaction_handler import ensure_party_recovered, party_lock, refresh_party_message
-from party_view import MAX_PARTY_SIZE
+from queue_view import MAX_PARTY_SIZE
 from utils import resolve_role
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ def setup_layout(context, guild: discord.Guild) -> discord.ui.LayoutView:
         discord.ui.Separator(),
         discord.ui.TextDisplay("**Role to ping** when a session starts"),
         discord.ui.ActionRow(SetupRole(role)),
-        discord.ui.TextDisplay("**Voice channel** for the card's Join button"),
+        discord.ui.TextDisplay("**Voice channel** the bot's status counts"),
         discord.ui.ActionRow(SetupVoice(voice)),
         discord.ui.TextDisplay("**Party size**"),
         discord.ui.ActionRow(SetupSize(size)),

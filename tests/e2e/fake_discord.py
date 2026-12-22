@@ -123,6 +123,7 @@ class FakeDiscord:
         self.people = {uid: user(uid, name) for uid, name in people.items()}
         self.people[BOT] = user(BOT, 'ShootyBot', bot=True)
         self.messages = {}            # id -> message payload, as Discord stores it
+        self.reactors = defaultdict(list)   # (message id, emoji) -> user ids
         self.interactions = {}        # token -> {'responses', 'original', 'message', ...}
         self.requests = []            # (method, path) in order
         self.rejections = []
@@ -264,15 +265,22 @@ class FakeDiscord:
         message = self.messages.get(int(parts[3]))
         if message is None:
             return 404, {'code': 10008, 'message': 'Unknown Message'}
-        if len(parts) > 4:           # reactions/{emoji}
-            return 200, []
+        if len(parts) > 4:           # reactions/{emoji}[/@me]
+            reactors = self.reactors[(message['id'], parts[5])]
+            if method == 'PUT':
+                reactors.append(BOT)
+                return 204, None
+            return 200, [self.people[uid] for uid in reactors]
         if method == 'PATCH':
             await asyncio.sleep(self.edit_delay)
             return 200, self._edit(message, body)
         if method == 'DELETE':
             del self.messages[int(parts[3])]
             return 204, None
-        return 200, message
+        return 200, {**message, 'reactions': [
+            {'emoji': {'id': None, 'name': emoji}, 'count': len(uids), 'me': BOT in uids,
+             'count_details': {'normal': len(uids), 'burst': 0}, 'me_burst': False, 'burst_colors': []}
+            for (mid, emoji), uids in self.reactors.items() if mid == message['id'] and uids]}
 
     def _create(self, body, ephemeral=False, metadata=None):
         check_message(body)
@@ -446,9 +454,17 @@ class FakeDiscord:
     async def react(self, uid, message, emoji, added=True):
         data = {'user_id': str(uid), 'channel_id': str(CHANNEL), 'message_id': message['id'],
                 'guild_id': str(GUILD), 'emoji': {'id': None, 'name': emoji}, 'type': 0, 'burst': False}
+        reactors = self.reactors[(message['id'], emoji)]
         if added:
             data['member'] = self.member(uid)
+            reactors.append(uid)
+        else:
+            reactors.remove(uid)
         await self.dispatch(f"MESSAGE_REACTION_{'ADD' if added else 'REMOVE'}", data)
+
+    def emojis(self, message):
+        """The reactions on a post, in the order they were added."""
+        return [emoji for (mid, emoji), uids in self.reactors.items() if mid == message['id'] and uids]
 
     async def join_voice(self, uid, channel=VOICE):
         await self.dispatch('VOICE_STATE_UPDATE', {

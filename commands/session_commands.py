@@ -1,5 +1,5 @@
 import copy
-import uuid
+import time
 from datetime import datetime, timedelta
 from typing import List, Optional
 
@@ -13,11 +13,12 @@ from base_commands import BaseCommandCog
 from config import MAX_SCHEDULED_HOURS, MESSAGES
 from context_manager import context_manager
 from data_manager import SessionData, data_manager
-from handlers.party_controls import SCHEDULE_TIMEZONE, parse_schedule_time
-from handlers.reaction_handler import (party_lock, refresh_party_message, retire_party_message,
-                                       serialized_party_command)
+from handlers.message_formatter import get_party_mentions, party_status_message
+from handlers.reaction_handler import (refresh_party_message,
+                                       party_lock, serialized_party_command, retire_party_message)
+from handlers.schedule import SCHEDULE_TIMEZONE, parse_schedule_time
 from match_tracker import get_match_tracker
-from party_view import EndedParty, party_layout, party_mentions, run_it_back_view
+from queue_view import queue_view
 
 
 async def schedule_autocomplete(interaction: discord.Interaction, current: str
@@ -49,7 +50,7 @@ def _time_choice(when: datetime, now: datetime) -> app_commands.Choice:
 
 class SessionCommands(BaseCommandCog):
     """Commands for managing party sessions"""
-
+    
     @commands.hybrid_command(
         name="st",
         description="Starts a Fresh Shooty Session (FSS™)"
@@ -58,39 +59,31 @@ class SessionCommands(BaseCommandCog):
     async def start_session(self, ctx: commands.Context) -> None:
         try:
             await self.defer_if_slash(ctx)
-            await self.open_session(context_manager.get_context(ctx.channel.id),
-                                    ctx.channel, ctx.author, ctx.send)
+            await self._open_session(ctx)
         except Exception as e:
             self.logger.error(f"Error starting session: {e}")
             await self.send_error_embed(ctx, "Session Start Failed", "Failed to start session. Please try again.")
 
-    async def open_session(self, shooty_context, channel, starter, send,
-                           scheduled_for: Optional[int] = None) -> discord.Message:
-        """Post a new party card with ``starter`` in it and make it the queue.
-
-        ``send`` posts the card (``ctx.send`` or a channel's ``send``). The
-        caller holds the channel's party lock.
-        """
+    async def _open_session(self, ctx: commands.Context, scheduled_for: Optional[int] = None) -> None:
+        """Post a new queue with its starter in it. The caller holds the party lock."""
         self.logger.info("Starting new shooty session")
-        channel_id = shooty_context.channel_id
+        channel_id = ctx.channel.id
+        shooty_context = context_manager.get_context(channel_id)
         # Keep a live channel reference so voice-channel presence can be resolved
-        shooty_context.channel = channel
+        shooty_context.channel = ctx.channel
 
-        # Draw the finished card before touching the live queue: it needs a
-        # single request, and a failed send leaves the old session intact.
-        session_id = str(uuid.uuid4())
+        # Write the finished text from a draft: it takes one request, and a
+        # failed send leaves the old queue and session intact.
         draft = copy.copy(shooty_context)
-        draft.bot_soloq_user_set = {starter}
+        draft.bot_soloq_user_set = {ctx.author}
         draft.bot_fullstack_user_set = set()
-        draft.bot_ready_user_set = set()
         draft.plus_ones = {}
-        draft.current_session_id = session_id
-        draft.current_st_message_id = None
-        # Stands in for the id the post is about to get: it only dates the card.
-        draft.party_started_message_id = discord.utils.time_snowflake(discord.utils.utcnow())
+        draft.last_active = {ctx.author.id: int(time.time())}
         draft.scheduled_for = scheduled_for
-        message = await send(view=party_layout(draft), allowed_mentions=discord.AllowedMentions(
-            everyone=shooty_context.role_code == "@everyone", roles=True, users=False))
+        text = party_status_message(True, draft)
+        if not (shooty_context.role_code or "").strip():
+            text += f"\n{MESSAGES['NO_ROLE']}"
+        message = await ctx.send(text, view=queue_view())
         shooty_context.backup_state()
 
         # End previous session if one exists
@@ -100,11 +93,11 @@ class SessionCommands(BaseCommandCog):
         # Create new session in data manager
         session = data_manager.create_session(
             channel_id=channel_id,
-            started_by=starter.id,
-            game_name=shooty_context.game_name,
-            session_id=session_id,
+            started_by=ctx.author.id,
+            game_name=shooty_context.game_name
         )
         session.party_size = shooty_context.party_max_size
+        shooty_context.current_session_id = session.session_id
 
         # A new session starts with a clean slate in the match tracker -
         # activity from an earlier session must not auto-end this one
@@ -115,8 +108,8 @@ class SessionCommands(BaseCommandCog):
         # The new post owns a fresh reaction baseline.
         shooty_context.reaction_users = {}
         shooty_context.reset_users()
-        shooty_context.add_soloq_user(starter)
-        shooty_context.current_session_id = session.session_id
+        shooty_context.add_soloq_user(ctx.author)
+        shooty_context.last_active = draft.last_active
         shooty_context.current_st_message_id = message.id
         shooty_context.party_started_message_id = message.id
         shooty_context.scheduled_for = scheduled_for
@@ -124,13 +117,12 @@ class SessionCommands(BaseCommandCog):
         data_manager.save_session(session.session_id)
 
         # Update user stats for session starter
-        user_data = data_manager.get_user(starter.id)
+        user_data = data_manager.get_user(ctx.author.id)
         user_data.increment_session_count()
         user_data.add_session_to_history(session.session_id)
-        data_manager.save_user(starter.id)
+        data_manager.save_user(ctx.author.id)
 
         await self.bot.update_status_with_queue_count()
-        return message
 
     @commands.hybrid_command(
         name="sts",
@@ -140,12 +132,13 @@ class SessionCommands(BaseCommandCog):
         try:
             self.logger.info("Printing Status")
 
-            shooty_context = context_manager.get_context(ctx.channel.id)
+            channel_id = ctx.channel.id
+            shooty_context = context_manager.get_context(channel_id)
             # Keep a live channel reference so voice-channel presence can be resolved
             shooty_context.channel = ctx.channel
 
-            await ctx.reply(view=party_layout(shooty_context, announce=False),
-                            allowed_mentions=discord.AllowedMentions.none())
+            status_message = party_status_message(False, shooty_context)
+            await ctx.reply(status_message)
         except Exception as e:
             self.logger.error(f"Error getting session status: {e}")
             await self.send_error_embed(ctx, "Status Error", "Failed to get party status.")
@@ -160,7 +153,7 @@ class SessionCommands(BaseCommandCog):
         channel_id = ctx.channel.id
         shooty_context = context_manager.get_context(channel_id)
         
-        mentions = party_mentions(shooty_context)
+        mentions = get_party_mentions(shooty_context)
         if not mentions:
             await self.send_error_embed(ctx, "No Members", MESSAGES["NO_MEMBERS"])
             return
@@ -194,9 +187,8 @@ class SessionCommands(BaseCommandCog):
             # Update bot status after restoring users
             await self.bot.update_status_with_queue_count()
 
-            await ctx.send(view=party_layout(shooty_context, announce=False,
-                                             note=f"↩️ {MESSAGES['RESTORED_SESSION']}"),
-                           allowed_mentions=discord.AllowedMentions.none())
+            await self.send_success_embed(ctx, "Session Restored", MESSAGES["RESTORED_SESSION"])
+            await ctx.send(party_status_message(False, shooty_context))
         except Exception as e:
             self.logger.error(f"Error restoring session: {e}")
             await self.send_error_embed(ctx, "Restore Failed", "Failed to restore session state.")
@@ -217,8 +209,7 @@ class SessionCommands(BaseCommandCog):
             return
         try:
             await self.defer_if_slash(ctx)
-            await self.open_session(context_manager.get_context(ctx.channel.id),
-                                    ctx.channel, ctx.author, ctx.send, scheduled_for=when)
+            await self._open_session(ctx, scheduled_for=when)
         except Exception as e:
             self.logger.error(f"Error scheduling session: {e}")
             await self.send_error_embed(ctx, "Session Start Failed", "Failed to start session. Please try again.")
@@ -270,7 +261,7 @@ class SessionCommands(BaseCommandCog):
         session_id = shooty_context.current_session_id
         # Capture participants before _end_current_session resets the stack
         participants = [user for user in
-                        shooty_context.bot_soloq_user_set.union(shooty_context.bot_fullstack_user_set)
+                        shooty_context.bot_soloq_user_set | shooty_context.bot_fullstack_user_set
                         if not getattr(user, 'bot', False)]
 
         await self._end_current_session(shooty_context)
@@ -279,10 +270,8 @@ class SessionCommands(BaseCommandCog):
 
         # The recap is best-effort; fall back to a plain confirmation
         embed = await self._build_session_recap(guild, session_id, participants)
-        if embed is None:
-            embed = discord.Embed(title="✅ Session Ended",
-                                  description="Session ended and stats recorded!", color=0x00ff00)
-        await send(embed=embed, view=run_it_back_view())
+        await send(embed=embed or discord.Embed(
+            title="✅ Session Ended", description="Session ended and stats recorded!", color=0x00ff00))
 
     async def _build_session_recap(self, guild, session_id: str, participants: list
                                    ) -> Optional[discord.Embed]:
@@ -292,7 +281,7 @@ class SessionCommands(BaseCommandCog):
         except Exception as e:
             self.logger.error(f"Error building session recap: {e}")
             return None
-    
+
     async def _end_current_session(self, shooty_context) -> None:
         async with party_lock(shooty_context):
             await self._end_current_session_locked(shooty_context)
@@ -325,11 +314,10 @@ class SessionCommands(BaseCommandCog):
 
             self.logger.info(f"Ended session {session_id} with {len(all_users)} participants")
 
-        # Clear session reference and reset users, keeping what the card shows
-        party = EndedParty.capture(shooty_context)
+        # Clear session reference and reset users
         shooty_context.current_session_id = None
         shooty_context.reset_users()
-        await retire_party_message(shooty_context.channel, shooty_context, party)
+        await retire_party_message(shooty_context.channel, shooty_context)
 
     @commands.hybrid_command(
         name="stplus",
@@ -352,7 +340,7 @@ class SessionCommands(BaseCommandCog):
                 await self.send_error_embed(
                     ctx,
                     "Not in Party",
-                    "Join the party first, then add your plus ones."
+                    "You must join the party first (press 👍 or 5️⃣ on the queue) before adding plus ones."
                 )
                 return
 
@@ -367,6 +355,7 @@ class SessionCommands(BaseCommandCog):
 
             # Set plus ones
             shooty_context.set_plus_ones(ctx.author, count)
+            shooty_context.touch(ctx.author)
 
             await refresh_party_message(ctx.channel, shooty_context)
             await self.bot.update_status_with_queue_count()
