@@ -131,6 +131,22 @@ def test_a_revived_player_counts_again():
     assert [b.us for b in told.beats] == [4, 4]
 
 
+@pytest.mark.parametrize('sage_dies,headline', [
+    (True, 'ming clutched the 1v4'),        # the revived player finished it alone
+    (False, None)])                         # two were standing: nobody's clutch
+def test_a_resurrection_ends_the_last_stand(sage_dies, headline):
+    events = [(5 + i, 'blue0', f'red{i}') for i in range(4)]
+    events += [(20, 'red4', 'blue0')] + [(22, 'blue1', 'red4')] * sage_dies
+    events += [(30 + i, 'red0', f'blue{i}') for i in range(1, 5)]
+    replay = build(raw_match(('red', *events), revive=('red0',)))
+    for e in replay['rounds'][0]['e'][1:5]:         # still down until after the first trade
+        e['p'] = [p for p in e['p'] if p[0] != 0]
+    told = tell(replay, 1, Cast(replay, {'red0': 'ming', 'red4': 'Sage'}))
+    assert [b.us for b in told.beats[3:6]] == [1, 1, 1 if sage_dies else 2]
+    assert [h for h in told.headlines if 'clutched' in h] == [headline] * bool(headline)
+    assert not any('Sage clutched' in tag for b in told.beats for tag in tags(b))
+
+
 def test_sides_come_from_the_resolver():
     replay = build(raw_match(('red', (5, 'red0', 'blue0'))), lambda rounds, roster, mode: ['blue'])
     assert tell(replay, 1, Cast(replay, NAMES)).side == 'defense'
