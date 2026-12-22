@@ -1,7 +1,7 @@
 """A round replay as a real video, to pause and scrub.
 
-It runs in real time from the moment the barriers drop, so 0:53 in the player
-is 0:53 in the round, the same times the card and the picture show.
+It starts when the barriers drop and runs at the speeds ``replay_pace`` gives:
+real time around every kill, plant and defuse, faster in between.
 
 Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
 long the round is. ``ffmpeg`` is a system package (``setup_pi_env.sh`` installs
@@ -21,7 +21,7 @@ from typing import List, Optional
 from replay_chart import HEIGHT, WIDTH, painter_for
 from round_replay import Cast, Story
 
-FPS = 12
+FPS = 24                        # sped-up players should glide, not jump
 KEYFRAME_SECONDS = 5            # most of the file is keyframes; players still seek exactly
 MAX_BYTES = 9_500_000           # Discord takes 10 MB from a bot
 MAX_SECONDS = 600               # give up rather than hold the worker for ever
@@ -60,8 +60,8 @@ def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
             process = subprocess.Popen(command(path), stdin=subprocess.PIPE,
                                        stdout=subprocess.DEVNULL, stderr=log)
         try:
-            for k in range(int(painter.length * FPS / 1000) + 1):
-                t = k * 1000 / FPS
+            for k in range(int(painter.pace.length * FPS / 1000) + 1):
+                t = painter.pace.to_round(k * 1000 / FPS)
                 while latest + 1 < len(beats) and beats[latest + 1].t <= t:
                     latest += 1
                 process.stdin.write(painter.frame(t, latest).tobytes())

@@ -5,8 +5,9 @@ round from their team's side and marks the moments that mattered. Because
 nobody is singled out, each picture is drawn once and shared by all viewers.
 
 It opens on a still of the round's biggest moment, which is quick to draw, and
-turns into the video on request. The video runs in real time, so the times in
-the card's text are the ones to scrub to.
+turns into the video on request. The video skips quickly through the quiet
+parts, so beside it the card lists the video's times, the ones to scrub to,
+and beside a still the round's.
 
 It follows the trend card's rules: a Components V2 layout whose whole state
 lives in its components' custom ids, so it survives restarts, and a control
@@ -25,6 +26,7 @@ import discord
 
 import replay_chart
 import replay_video
+from replay_pace import Pace
 from database import database_manager
 from replay_assets import assets
 from round_replay import Cast, Story, clock, key_rounds, stories
@@ -136,7 +138,10 @@ def _title(story: Story) -> str:
 
 
 def _events(story: Story, step: Optional[int]) -> str:
-    """The round in words, with key moments in bold and ``step`` pointed at."""
+    """The round in words, with key moments in bold and ``step`` pointed at.
+
+    With no ``step`` it stands beside the video and gives the video's times."""
+    when = Pace(story).to_video if step is None else lambda t: t
     lines = []
     for i, beat in enumerate(story.beats):
         tags = ', '.join(tag.text for tag in beat.tags if tag.key not in _PICTURE_ONLY)
@@ -144,7 +149,7 @@ def _events(story: Story, step: Optional[int]) -> str:
         if beat.key:
             tags = f" · **{tags[3:]}**"
         pointer = '▸ ' if i == step else ''
-        lines.append(f"{pointer}`{clock(beat.t)}` `{beat.us}v{beat.them}` "
+        lines.append(f"{pointer}`{clock(when(beat.t))}` `{beat.us}v{beat.them}` "
                      f"{_plain(beat.text)}{tags}")
     return '\n'.join(lines)
 
@@ -192,8 +197,9 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         try:
             if play:
                 data = await picture(state.match_id, replay, story, cast, None)
-                note = f"Times match the video, so scrub to {clock(story.beats[story.best].t)} " \
-                       "for the big moment."
+                big = clock(Pace(story).to_video(story.beats[story.best].t))
+                note = f"These are the video's times, so scrub to {big} for the big moment. " \
+                       "The clock in the picture is the round's."
                 if data is None:
                     play, note = False, "The video couldn't be made just now."
             if not play:
