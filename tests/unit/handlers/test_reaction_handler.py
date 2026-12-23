@@ -177,7 +177,7 @@ class TestReactionHandler:
         user = Mock(id=123456789, name="TestUser")
         
         # Call the method
-        await track_session_participation("session_123", user)
+        await track_session_participation(Mock(current_session_id="session_123"), user)
         
         # Verify tracking occurred
         mock_session.add_participant.assert_called_once_with(123456789)
@@ -189,7 +189,7 @@ class TestReactionHandler:
         user = Mock(id=123456789)
         
         # Call the method
-        await track_session_participation(None, user)
+        await track_session_participation(Mock(current_session_id=None), user)
         
         # Verify nothing was tracked
         mock_data_manager.get_session.assert_not_called()

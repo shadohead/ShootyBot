@@ -194,6 +194,22 @@ async def test_people_reacting_at_once_share_an_edit(server, launch):
         assert client.db.get_party_state(CHANNEL)['soloq'] == [MING, ALEX, SAM, JO]
 
 
+async def test_someone_who_left_again_still_counts_when_it_ends(server, launch):
+    """Even if the queue is still being redrawn at that moment."""
+    async with launch() as client:
+        client.contexts.get_context(CHANNEL).party_max_size = 2
+        queue = await open_queue(server)
+        await settled(client)
+        context = client.contexts.get_context(CHANNEL)
+        session, server.edit_delay = context.current_session_id, 0.4
+        await server.react(ALEX, queue, '👍')
+        await server.react(ALEX, queue, '👍', added=False)
+        await server.slash(MING, 'stend')
+        await settled(client)
+        ended = client.db.get_session(session)
+        assert set(ended['participants']) == {MING, ALEX} and ended['was_full']
+
+
 async def test_a_queue_works_without_the_right_to_react(server, launch):
     async with launch():
         server.fail_next.append(('PUT', 403))

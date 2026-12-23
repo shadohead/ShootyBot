@@ -303,9 +303,9 @@ async def repost_party_message(message, context):
                      context.channel_id, previous_id, replacement.id)
 
 
-async def track_session_participation(session_id: Optional[str], user) -> None:
-    """Record that ``user`` joined the session."""
-    session = data_manager.get_session(session_id) if session_id else None
+async def track_session_participation(context, user) -> None:
+    """Record that ``user`` joined the current session."""
+    session = data_manager.get_session(context.current_session_id) if context.current_session_id else None
     if not session:
         return
     session.add_participant(user.id)
@@ -486,16 +486,16 @@ class ReactionHandler(commands.Cog):
                     context_manager.save_context(context.channel_id)
                     await self._mention_party(message, context)
                 return
-            session_id = context.current_session_id
             apply_party_reaction(context, user, emoji, added)
+            if added:
+                # Before anything can end the session, which counts who was in it.
+                await track_session_participation(context, user)
         # Outside the lock, so that people reacting at once can share an edit.
         try:
             await update_party_message(message, context)
         except discord.HTTPException as e:
             logging.warning("Could not redraw the queue in channel %s: %s", context.channel_id, e)
         await self.bot.update_status_with_queue_count()
-        if added:
-            await track_session_participation(session_id, user)
 
     @commands.Cog.listener()
     async def on_voice_state_update(
