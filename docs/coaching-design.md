@@ -460,7 +460,7 @@ This was the plan.
 | New stats (first-death rate, assists per round, 2+ kill rounds) | `trends.STATS`, so trends, insights and the site get them too |
 | Goals, round pointers and snapshots | New tables in `database.py` |
 | Moment, time lapse and death map | New `round_replay.py` (pure positions and routes) and `round_chart.py` (Pillow) |
-| Recap line and button | `match_tracker.py` and `recap_view` in `match_stats_display.py` |
+| Recap line and button | `match_tracker.py` and `recap_view` in `replay_posts.py` |
 
 ```sql
 CREATE TABLE player_goals (
