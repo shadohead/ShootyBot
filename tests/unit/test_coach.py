@@ -85,6 +85,22 @@ def test_a_game_is_compared_with_the_same_role():
     assert coach.compare('apr', [dict(today, agent='Newcomer')], rows, role_of).games == 100
 
 
+def test_a_game_without_a_death_counts_with_the_others(pool):
+    """Its kills belong in the K/D of several games; alone it has none."""
+    before, rest = pool[:100], pool[100:104]
+    flawless = dict(rest[0], kills=26, deaths=0)
+    evening = [flawless, *rest[1:]]
+    expected = sum(r['kills'] for r in evening) / sum(r['deaths'] for r in evening)
+    assert coach.value('kd', evening) == pytest.approx(expected)
+    assert coach.compare('kd', evening, before, role_of).value == pytest.approx(expected)
+    assert coach.value('kd', [flawless]) is None
+    assert coach.compare('kd', [flawless], before, role_of) is None
+    # One in the history moves the usual a little, not what counts as luck.
+    plain, moved = coach.baseline('kd', before), coach.baseline('kd', [*before[1:], flawless])
+    assert plain.value < moved.value < plain.value + 0.1
+    assert moved.spread == pytest.approx(plain.spread, rel=0.1)
+
+
 def test_the_scoreline_is_allowed_for(pool):
     """A K/D is judged against games that went the same way, or every loss would be a bad game."""
     history = pool[:100]
