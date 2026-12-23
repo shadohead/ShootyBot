@@ -1,6 +1,7 @@
 """The tables of the bot: what a new database gets, and what an old one keeps."""
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -44,3 +45,17 @@ def test_the_table_of_an_older_version_is_left_alone(tmp_path):
     conn.commit()
     conn.close()
     assert count(DatabaseManager(path), 'henrik_player_stats') == 1
+
+
+def test_posted_recaps_are_remembered_by_server(tmp_path):
+    db = DatabaseManager(str(tmp_path / 'posted.db'))
+    now = datetime.now(timezone.utc)
+    for server, match in ((5, 'm1'), (5, 'm2'), (6, 'm1'), (5, 'm1')):
+        assert db.save_posted_recap(server, match)
+    found = db.get_posted_recaps(now - timedelta(hours=2))
+    assert {server: sorted(matches) for server, matches in found.items()} == {
+        5: ['m1', 'm2'], 6: ['m1']}
+    assert all(now <= at <= datetime.now(timezone.utc) for at in found[5].values())
+    assert db.get_posted_recaps(now + timedelta(hours=1)) == {}
+    db.cleanup_old_tracker_state(days=-1)
+    assert db.get_posted_recaps(now - timedelta(hours=2)) == {}

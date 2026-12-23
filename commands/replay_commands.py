@@ -14,13 +14,14 @@ from base_commands import BaseCommandCog
 from database import database_manager
 from match_tracker import get_match_tracker
 from replay_filler import Filler
-from replay_posts import find_rounds, finish, follow, recap_view
+from replay_posts import find_rounds, finish, follow, recap_view, thread_deleted
 from replay_studio import studio
 from round_replay import ROUND_MODES
 from trend_view import load_player_data, missing_history_text
+from utils import SEND_ERRORS
 from valorant_client import valorant_client
 
-_SETTLE_SECONDS = 60            # after connecting, before past matches get their videos
+_SETTLE_SECONDS = 60            # after connecting, before going back to older matches
 
 
 class ReplayCommands(BaseCommandCog):
@@ -29,27 +30,42 @@ class ReplayCommands(BaseCommandCog):
     async def cog_load(self) -> None:
         await super().cog_load()
         self.filler = Filler(self.bot)
+        self.finish_threads.start()
         self.fill_library.start()
 
     async def cog_unload(self) -> None:
+        self.finish_threads.cancel()
         self.fill_library.cancel()
         await studio.close()
         await super().cog_unload()
 
-    @tasks.loop(minutes=20)
-    async def fill_library(self) -> None:
-        """Make what is missing: older matches, and any a restart cut short."""
+    @tasks.loop(minutes=10)
+    async def finish_threads(self) -> None:
+        """Go on with what a restart or a lost connection cut short. Apart from
+        the library, which can take hours to fill."""
         try:
             await finish(self.bot)
+        except Exception as e:
+            self.logger.error(f"Error finishing the threads of matches: {e}")
+
+    @tasks.loop(minutes=20)
+    async def fill_library(self) -> None:
+        """Make the videos of older matches."""
+        try:
             if config.REPLAY_VIDEOS_GB > 0:
                 await self.filler.fill()
         except Exception as e:
             self.logger.error(f"Error making missing videos: {e}")
 
+    @finish_threads.before_loop
     @fill_library.before_loop
-    async def _before_fill(self) -> None:
+    async def _settle(self) -> None:
         await self.bot.wait_until_ready()
         await asyncio.sleep(_SETTLE_SECONDS)
+
+    @commands.Cog.listener()
+    async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
+        await thread_deleted(payload.thread_id, self.bot.get_channel(payload.parent_id))
 
     @commands.hybrid_command(
         name="shootymatch",
@@ -89,8 +105,12 @@ class ReplayCommands(BaseCommandCog):
             if link is None:
                 # The answer to a slash command can't get a thread, so take the
                 # message as anyone else would see it.
-                await follow([await ctx.channel.fetch_message(sent.id)], match_id, ctx.guild,
-                             self.bot)
+                try:
+                    seen = await ctx.channel.fetch_message(sent.id)
+                except SEND_ERRORS as e:        # its button is still there to open them
+                    self.logger.warning(f"No rounds under a match in {ctx.channel}: {e}")
+                    return
+                await follow([seen], match_id, ctx.guild, self.bot)
         except Exception as e:
             self.logger.error(f"Error in shootymatch command: {e}")
             await self.send_error_embed(ctx, "Error Opening Match", str(e))

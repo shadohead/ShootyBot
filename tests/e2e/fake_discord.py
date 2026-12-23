@@ -149,6 +149,8 @@ class FakeDiscord:
         self.pings = []               # what each new message notified: set of ids
         self.presences = []
         self.fail_next = []           # (method, status) to answer once with an error
+        self.lose_next = 0                  # answers to posts that get lost on the way
+        self.once = {}                      # nonce -> the message that has it
         self.edit_delay = 0
         self._ids = itertools.count(discord_now_snowflake(), 1 << 22)
         self._ws = None
@@ -244,6 +246,9 @@ class FakeDiscord:
             self.rejections.append((request.method, path, str(e)))
             status, data = 400, {'code': 50035, 'message': f'Invalid Form Body: {e}'}
         self.changed.set()
+        if self.lose_next and request.method == 'POST' and status == 200:
+            self.lose_next -= 1
+            return reply({'code': 0, 'message': 'lost'}, status=503)
         return reply(data, status=status) if data is not None else web.Response(status=status)
 
     @staticmethod
@@ -330,7 +335,13 @@ class FakeDiscord:
     def _create(self, body, ephemeral=False, metadata=None, files=None, channel=CHANNEL):
         check_message(body)
         check_uploads(body, files or {})
+        nonce = body.get('nonce') if body.get('enforce_nonce') else None
+        assert len(nonce or '') <= 25, "nonce length"
+        if nonce in self.once:
+            return self.messages[self.once[nonce]]
         mid = next(self._ids)
+        if nonce:
+            self.once[nonce] = mid
         self.uploads[mid] = files or {}
         message = {
             'id': str(mid), 'channel_id': str(channel), 'author': self.people[BOT],

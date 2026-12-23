@@ -160,5 +160,10 @@ def thread_of(db, match_id, guild_id):
     return found[0] if found else None
 
 
+def thread_by_id(db, thread_id):
+    found = _query(db, _THREADS + "WHERE thread_id = ?", (thread_id,))
+    return found[0] if found else None
+
+
 def unfinished_threads(db):
     return _query(db, _THREADS + "WHERE NOT done")

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 import discord
 
@@ -14,7 +14,7 @@ from config import RECAP_ROUNDS
 from context_manager import context_manager
 from database import database_manager
 from match_squad import MIN_SQUAD
-from utils import SEND_ERRORS, log_error
+from utils import SEND_ERRORS, log_error, once
 
 # What makes a channel a Valorant channel: its /shootysetgame name, or, when a
 # server has none of those, a word in the channel's own name, best first.
@@ -67,21 +67,17 @@ def channels_for(guild: discord.Guild, members: List[Dict[str, Any]]) -> List[An
             if used >= since and channel.id not in other_games][:1]
 
 
-async def _send(channel, recap: match_recap.Recap) -> Optional[discord.Message]:
+async def _send(channel, recap: match_recap.Recap) -> discord.Message:
     """Post a recap in one channel, without its card where that can't be sent,
-    for example without the right to attach files. A channel that takes neither
-    doesn't cost the others theirs."""
+    for example without the right to attach files."""
+    nonce = once('recap', recap.match_id, channel.id)
     try:
-        try:
-            return await channel.send(**recap.message())
-        except SEND_ERRORS as e:
-            if not recap.card:
-                raise
-            log_error(f"sending a match card to {channel}, so it goes out in words", e)
-            return await channel.send(**recap.in_words().message())
-    except Exception as e:
-        log_error(f"sending a match recap to {channel}", e)
-        return None
+        return await channel.send(**recap.message(), nonce=nonce)
+    except SEND_ERRORS as e:
+        if not recap.card:
+            raise
+        log_error(f"sending a match card to {channel}, so it goes out in words", e)
+        return await channel.send(**recap.in_words().message(), nonce=nonce)
 
 
 class RecapPosts:
@@ -106,24 +102,34 @@ class RecapPosts:
             log_error("posting a recap's rounds", e)
 
     async def post(self, guild: discord.Guild, match: Dict[str, Any],
-                   members: List[Dict[str, Any]], game_number: int = 1) -> None:
-        """Post a match in this server, if it has a channel for it."""
+                   members: List[Dict[str, Any]], game_number: int = 1) -> bool:
+        """Post a match in this server, if it has a channel for it. False when
+        that failed in a way another try can mend."""
         channels = channels_for(guild, members)
         if not channels:
             logging.info(f"No Valorant channel or queue in use for a recap in {guild.name}")
-            return
+            return True
         try:
             recap = await match_recap.build(match, members, self.bot, game_number)
         except Exception as e:
             log_error("making a match recap", e)
-            return
+            return False
         logging.info(f"Posting the recap of match {recap.match_id}: {len(recap.rank_ups)} "
                      f"rank-up(s), {len(recap.pending)} rank(s) not known yet")
-        messages = [m for m in [await _send(channel, recap) for channel in channels] if m]
-        if not messages or not recap.match_id:
-            return
+        messages, mendable = [], False
+        for channel in channels:
+            try:
+                messages.append(await _send(channel, recap))
+            except Exception as e:      # doesn't cost the other channels theirs
+                log_error(f"sending a match recap to {channel}", e)
+                mendable = mendable or not isinstance(e, discord.Forbidden)
+        if not messages:
+            return not mendable
+        if not recap.match_id:
+            return True
         if recap.pending:
             self._in_background(rank_ups.follow_up(
                 messages, recap.squad, recap.match_id, recap.rank_ups, recap.pending))
         if RECAP_ROUNDS:
             self._in_background(self._rounds(messages, guild, recap.match_id))
+        return True

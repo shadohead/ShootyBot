@@ -189,6 +189,16 @@ class DatabaseManager:
                     )
                 """)
 
+                # The matches a server has had a recap of, for the next start
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS posted_recaps (
+                        server_id INTEGER NOT NULL,
+                        match_id TEXT NOT NULL,
+                        posted_at TEXT NOT NULL,
+                        PRIMARY KEY (server_id, match_id)
+                    ) WITHOUT ROWID
+                """)
+
                 # Henrik API persistent storage tables
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS henrik_matches (
@@ -1574,6 +1584,38 @@ class DatabaseManager:
             finally:
                 conn.close()
     
+    def save_posted_recap(self, server_id: int, match_id: str) -> bool:
+        """Remember that a server has had a match's recap."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                with conn:
+                    conn.execute("INSERT OR IGNORE INTO posted_recaps VALUES (?, ?, ?)",
+                                 (server_id, match_id, datetime.now(timezone.utc).isoformat()))
+                return True
+            except Exception as e:
+                logging.error(f"Error saving the posted recap of match {match_id}: {e}")
+                return False
+            finally:
+                conn.close()
+
+    def get_posted_recaps(self, since: datetime) -> Dict[int, Dict[str, datetime]]:
+        """Server id, match id and when, for the recaps posted after ``since``."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                found: Dict[int, Dict[str, datetime]] = {}
+                for row in conn.execute("SELECT * FROM posted_recaps WHERE posted_at >= ?",
+                                        (since.isoformat(),)):
+                    found.setdefault(row['server_id'], {})[row['match_id']] = (
+                        datetime.fromisoformat(row['posted_at']))
+                return found
+            except Exception as e:
+                logging.error(f"Error reading the posted recaps: {e}")
+                return {}
+            finally:
+                conn.close()
+
     def cleanup_old_tracker_state(self, days: int = 30) -> int:
         """Clean up old match tracker state data"""
         with self._lock:
@@ -1591,6 +1633,8 @@ class DatabaseManager:
                     DELETE FROM stack_state WHERE last_updated < ?
                 """, (cutoff_date,)).rowcount
                 
+                conn.execute("DELETE FROM posted_recaps WHERE posted_at < ?", (cutoff_date,))
+
                 conn.commit()
                 
                 total_deleted = tracker_deleted + stack_deleted

@@ -288,8 +288,7 @@ in-progress session. Two cooperating mechanisms:
   their lock. 🔄 reposts the queue below newer chat with mentions
   disabled and takes the buttons off the old post. It explicitly transfers the active message ID
   while retaining members, guests and session identity. Its fresh
-  reaction baseline prevents a restart from treating old reactions as removals;
-  `party_started_message_id` keeps the original session start across reposts.
+  reaction baseline prevents a restart from treating old reactions as removals.
   Repeated READY events neither rebuild live party state nor start another match tracker.
 - **End/restore:** ending retires the active message ID; later reactions cannot
   revive it. Restore copies the backup sets/dict so later mutations do not erase
@@ -815,6 +814,9 @@ Rules that are easy to break:
 - **The recap never waits long for its picture.**
   `ART_SECONDS` limits the wait for art, which keeps loading for next time, and `CARD_SECONDS` limits the whole card.
   When anything goes wrong with it, or a channel refuses pictures, that channel gets the recap in words (`Recap.in_words`), so keep that path working.
+- **A recap comes once and isn't lost.**
+  One that no channel took is tried again with every check while the match is new, unless the bot isn't allowed to post there.
+  `posted_recaps` keeps what each server has had across restarts, and `utils.once` stops Discord from posting it twice when only the answer to it was lost.
 - **Say a thing once.**
   Text under the card leaves out what the card shows, awards included: `match_awards.more` only gets what no award was left for.
 - **A rank-up can arrive minutes later**, so it stays text that `rank_ups.follow_up` edits in, and is never drawn on the card.
@@ -867,6 +869,7 @@ Rules that are easy to break:
   Unlinked teammates are shown when they played next to `FULL_PARTY` linked players, or in most of several matches; anybody else was matched with them.
 - **Whoever played less than half of the matches comes last**, and gold goes to the best of the others.
   Fewest deaths only counts when everyone played the same number of matches.
+- **A queue nobody ends goes on collecting matches**, so the picture shows the newest `TILES` and counts the others.
 - **The coach judges a session's matches together** (`coach_recap.about`), with the same bar and words as one match.
 - **What is saved is posted at once** (`trend_view.post`), and the new ranks and any missing match are edited in within `ASK_SECONDS`.
   RR changes aren't saved, so an older session shows only the rank, read from the next match's replay.
@@ -1035,9 +1038,11 @@ In quiet times the videos of past matches are made too, but not posted.
 - Everything is posted silently and mentions nobody.
 - Where the bot may not open a thread, or the channel can't have one, that is logged once and the videos are made anyway.
   It needs "Create Public Threads", "Send Messages in Threads" and "Attach Files".
-- **A thread that was cut short is taken up again** (`replay_posts.finish`), by a restart or a lost connection.
+- **A thread that was cut short is taken up again** (`replay_posts.finish`, every ten minutes), by a restart or a lost connection.
   `round_threads` has the last round that was posted, saved with every message, so nothing is posted twice unless the bot dies between the two.
-  A deleted thread is forgotten, and one that takes no more messages is left alone.
+  Once the thread is a day old (`GIVE_UP`) the first try that fails is the last.
+  A deleted thread is forgotten and its recap gets the button back (`thread_deleted`).
+  One that takes no more messages is left alone, or forgotten if it never took any.
 - **The filler never asks Henrik.**
   It uses saved replays and full matches still in the raw cache (`replay_store.newest` and `saved`), and only for servers with two linked players from the match.
   A match that can't be made is left alone for a day.

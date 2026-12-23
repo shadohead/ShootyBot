@@ -402,6 +402,16 @@ def test_nothing_overlaps_on_a_card(monkeypatch, count):
         night(games(count), members), names, {'p0': NOTES}, START, gallery('Jett', maps=['Ascent'])))
 
 
+def test_a_session_nobody_ended_still_fits(monkeypatch):
+    """Its matches used to fill the picture, and the players came out black."""
+    members = [member(k, 200 - k, 150) for k in range(12)]
+    said = [w for w, _ in words_of(monkeypatch, lambda: session_card.render_session(
+        night(games(150), members), {m.puuid: f'P{m.user}' for m in members},
+        {m.puuid: NOTES for m in members}, START, gallery('Jett', maps=['Ascent'])))]
+    assert "130 earlier matches, then" in said and {"131", "150"} <= set(said) and "130" not in said
+    assert "P11" in said
+
+
 def test_what_a_card_says(monkeypatch):
     members = [member(0, 200, 3, (30, 40, 10), sessions.Climb('Gold 2', 'Gold 1', 41)),
                member(1, 190, 3, (20, 30, 20), sessions.Climb('Gold 1', None, -8), usual=False),
