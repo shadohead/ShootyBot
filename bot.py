@@ -22,6 +22,7 @@ from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
 from player_view import DYNAMIC_ITEMS as PLAYER_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
 from replay_view import DYNAMIC_ITEMS as REPLAY_DYNAMIC_ITEMS
+from session_view import DYNAMIC_ITEMS as SESSION_DYNAMIC_ITEMS
 from setup_view import DYNAMIC_ITEMS as SETUP_DYNAMIC_ITEMS
 from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
@@ -160,6 +161,8 @@ class ShootyBot(commands.Bot):
         self.add_dynamic_items(*REPLAY_DYNAMIC_ITEMS)
         # The coaching cards and the recap's My review button.
         self.add_dynamic_items(*COACH_DYNAMIC_ITEMS)
+        # The list of /shootyhistory and the way back to it.
+        self.add_dynamic_items(*SESSION_DYNAMIC_ITEMS)
         # Finish warming the shared Agg renderer before accepting interactions.
         try:
             await chart_runtime.render(warm_up_charts)

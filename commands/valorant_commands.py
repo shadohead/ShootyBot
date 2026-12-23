@@ -5,7 +5,6 @@ from discord.ext import commands
 from base_commands import BaseCommandCog
 from valorant_client import valorant_client
 from data_manager import data_manager
-from datetime import datetime
 from match_tracker import get_match_tracker
 from player_view import BOARDS, board_builders, board_key, compare_builders, player_builders
 from trend_view import post
@@ -421,51 +420,6 @@ class ValorantCommands(BaseCommandCog):
             return
         await self._post(ctx, board_builders(key, ctx.guild, self.bot))
 
-    @commands.hybrid_command(
-        name="shootyhistory",
-        description="Show session history for this channel"
-    )
-    async def session_history(self, ctx: commands.Context, limit: int = 5) -> None:
-        """Show recent session history for the channel"""
-        if limit > 10:
-            limit = 10
-        
-        recent_sessions = data_manager.get_channel_sessions(ctx.channel.id, limit)
-        
-        if not recent_sessions:
-            await self.send_embed(
-                ctx,
-                "📋 Session History",
-                "No sessions found for this channel",
-                color=0x808080
-            )
-        else:
-            fields = []
-            for i, session in enumerate(recent_sessions):
-                start_time = datetime.fromisoformat(session.start_time)
-                formatted_time = start_time.strftime("%m/%d/%Y %H:%M")
-                
-                # Get starter's name
-                starter = ctx.guild.get_member(session.started_by)
-                starter_name = starter.display_name if starter else "Unknown User"
-                
-                # Session info
-                participants_count = len(session.participants)
-                duration = f"{session.duration_minutes}m" if session.end_time else "ongoing"
-                
-                fields.append({
-                    "name": f"Session {i+1} - {formatted_time}",
-                    "value": f"Started by: {starter_name}\nParticipants: {participants_count}\nDuration: {duration}",
-                    "inline": True
-                })
-            
-            await self.send_embed(
-                ctx,
-                f"📋 Recent Sessions ({len(recent_sessions)})",
-                color=0xff4655,
-                fields=fields
-            )
-    
     @commands.hybrid_command(
         name="shootylastmatch",
         description="Show stats from the most recent match involving Discord members"

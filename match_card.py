@@ -14,7 +14,7 @@ import math
 import unicodedata
 from functools import lru_cache
 from io import BytesIO
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from match_awards import Award
 from match_facts import Facts, Flow
@@ -240,46 +240,60 @@ def hero(image, portrait, middle: float, tall: int, mirrored: bool = False) -> N
     image.paste(body, (round(middle - body.width / 2), 14), shaded)
 
 
-def _head(image, d, map_name: str, played: Flow, art: Art) -> None:
-    scenery(image, art.splash, HEAD)
-    hero(image, art.portrait, WIDTH - PAD - 150, HEAD)
-    d.text((PAD, 52), map_name.upper(), font=_font(34, True), fill=INK2, anchor="lm")
-    d.text((PAD - 4, 122), OUTCOME[played.won], font=_font(84, True), fill=INK, anchor="lm")
+def head(image, d, splash, portrait, above: str, outcome: str, us: int, them: int,
+         below: str) -> None:
+    """The top of a card: how it ended, over the map and the best player's agent."""
+    scenery(image, splash, HEAD)
+    hero(image, portrait, WIDTH - PAD - 150, HEAD)
+    d.text((PAD, 52), above.upper(), font=_font(34, True), fill=INK2, anchor="lm")
+    words, font = _fit(d, outcome, 84, 660, True, 60)
+    d.text((PAD - 4, 122), words, font=font, fill=INK, anchor="lm")
     x = PAD - 2
-    for text, colour in ((str(played.us), US), ("-", INK2), (str(played.them), THEM)):
+    for text, colour in ((str(us), US), ("-", INK2), (str(them), THEM)):
         d.text((x, 216), text, font=_font(84, True), fill=colour, anchor="lm")
         x += d.textlength(text, font=_font(84, True)) + 22
-    if played.story:
-        words, font = _fit(d, played.story, 32, 640, True, SMALL)
+    if below:
+        words, font = _fit(d, below, 32, 640, True, SMALL)
         d.text((PAD, 294), words, font=font, fill=INK, anchor="lm")
 
 
-def _numbers(d, y: float, line, best) -> None:
-    """A row's numbers, the squad's best in bold gold."""
-    parts = [(line.kills, "kills"), (line.deaths, "deaths"), (line.assists, "assists")]
-    font, bold = _font(32), _font(32, True)
+def table_head(d, y: float, says: str = "is best of the squad") -> None:
+    """What the columns of the rows below are, and what gold ``says`` in them, if
+    there is any."""
+    x = PAD
+    for text, bold, colour in (("Gold", True, GOLD), (says, False, INK2)) if says else ():
+        d.text((x, y), text, font=_font(SMALL - 2, bold), fill=colour, anchor="lm")
+        x += d.textlength(text + " ", font=_font(SMALL - 2, bold))
+    for name, at in COLUMNS:
+        d.text((at, y), name, font=_font(SMALL - 2, True), fill=INK2, anchor="mm")
 
-    def look(key, value):
+
+def _numbers(d, y: float, line, best, size: int = 32, ink=INK) -> None:
+    """A row's numbers, the squad's best in bold gold."""
+    def look(key, size=size):
+        value = getattr(line, key)
         top = value is not None and value == best.get(key)
-        return ("-" if value is None else str(value)), bold if top else font, GOLD if top else INK
-    pieces = []
-    for k, (value, key) in enumerate(parts):
-        if k:
-            pieces.append(("/", font, INK2))
-        pieces.append(look(key, value))
-    wide = sum(d.textlength(t, font=f) for t, f, _ in pieces) + 6 * (len(pieces) - 1)
+        return "-" if value is None else str(value), _font(size, top), GOLD if top else ink
+
+    def first_column(size):
+        slash = "/", _font(size), INK2
+        pieces = [look("kills", size), slash, look("deaths", size), slash, look("assists", size)]
+        return pieces, sum(d.textlength(t, font=f) for t, f, _ in pieces) + 6 * (len(pieces) - 1)
+    # A whole session can have three digits everywhere.
+    pieces, wide = next((p, w) for p, w in map(first_column, range(size, 0, -2))
+                        if w <= 2 * (COLUMNS[0][1] - NAME_END))
     x = COLUMNS[0][1] - wide / 2
     for text, f, colour in pieces:
         d.text((x, y), text, font=f, fill=colour, anchor="lm")
         x += d.textlength(text, font=f) + 6
     for (_, at), key in zip(COLUMNS[1:], ("acs", "hs", "kast")):
-        text, f, colour = look(key, getattr(line, key))
+        text, f, colour = look(key)
         if key != "acs" and text != "-":
             text += "%"
         d.text((at, y), text, font=f, fill=colour, anchor="mm")
 
 
-def _best(lines) -> Dict[str, int]:
+def best_of(lines) -> Dict[str, int]:
     """The best number in each column, when not everyone has the same."""
     best = {}
     for key, pick in (("kills", max), ("deaths", min), ("assists", max), ("acs", max),
@@ -330,26 +344,40 @@ def _note(image, d, left: int, y: int, note) -> None:
     d.text((left, y), text, font=font, fill=INK, anchor="lm")
 
 
-def _row(image, d, y: int, tall: int, name: str, agent: str, line, best,
-         award: Optional[Award], notes: Sequence, art: Art) -> None:
+def _award(d, award: Award, left: float, y: float) -> None:
+    title = _font(SMALL, True)
+    wide = d.textlength(award.title, font=title) + 28
+    d.rounded_rectangle((left, y - 20, left + wide, y + 20), 8, fill=_tint(US, .5))
+    d.text((left + 14, y), award.title, font=title, fill=INK, anchor="lm")
+    text, font = _fit(d, award.text, 28, WIDTH - PAD - 20 - left - wide - 16, False, SMALL)
+    d.text((left + wide + 16, y), text, font=font, fill=INK, anchor="lm")
+
+
+def row(image, d, y: int, name: str, agent: str, line, best, under: Callable[[float, float], None],
+        notes: Sequence, art: Art, usual=None, aside: str = "") -> int:
+    """A player: their numbers, what ``under`` draws from a point on below their
+    name, their ``usual`` numbers next to that and the coach's lines. ``aside``
+    goes behind the name. Returns where the next one goes."""
+    tall = ROW + NOTE * len(notes)
     d.rounded_rectangle((PAD, y, WIDTH - PAD, y + tall), 10, fill=CHIP)
     d.rounded_rectangle((PAD, y, PAD + 8, y + tall), 4, fill=US)
     portrait = face(art, agent, FACE)
     image.paste(portrait, (PAD + 22, y + (ROW - FACE) // 2), portrait)
     left = PAD + 22 + FACE + 22
     first, second = y + 36, y + 82
-    text, font = _fit(d, name, 34, NAME_END - left, True, SMALL)
+    small = _font(SMALL - 2)
+    room = NAME_END - left - (d.textlength(aside, font=small) + 12 if aside else 0)
+    text, font = _fit(d, name, 34, room, True, SMALL)
     d.text((left, first), text, font=font, fill=INK, anchor="lm")
+    d.text((left + d.textlength(text, font=font) + 12, first + 2), aside, font=small, fill=INK2,
+           anchor="lm")
     _numbers(d, first, line, best)
-    if award:
-        title = _font(SMALL, True)
-        wide = d.textlength(award.title, font=title) + 28
-        d.rounded_rectangle((left, second - 20, left + wide, second + 20), 8, fill=_tint(US, .5))
-        d.text((left + 14, second), award.title, font=title, fill=INK, anchor="lm")
-        text, font = _fit(d, award.text, 28, WIDTH - PAD - 20 - left - wide - 16, False, SMALL)
-        d.text((left + wide + 16, second), text, font=font, fill=INK, anchor="lm")
+    if usual:
+        _numbers(d, second, usual, {}, SMALL, INK2)
+    under(left, second)
     for k, note in enumerate(notes):
         _note(image, d, left, y + ROW + 8 + k * NOTE, note)
+    return y + tall + GAP
 
 
 def render_card(facts: Facts, played: Flow, squad: List[int], names: Dict[int, str],
@@ -360,23 +388,20 @@ def render_card(facts: Facts, played: Flow, squad: List[int], names: Dict[int, s
     height = 5000                               # cut to what was used
     image = Image.new("RGB", (WIDTH, height), BG)
     d = ImageDraw.Draw(image)
-    _head(image, d, str(facts.replay["map"] or "Unknown map"), played, art)
+    head(image, d, art.splash, art.portrait, str(facts.replay["map"] or "Unknown map"),
+         OUTCOME[played.won], played.us, played.them, played.story)
     rounds_strip(image, d, facts.replay, played, HEAD + 6, Columns(played))
     y = HEAD + 6 + STRIP + 30
 
     lines = {i: facts.lines[i] for i in squad}
-    best = _best(lines.values())
-    d.text((PAD, y), "Gold", font=_font(SMALL - 2, True), fill=GOLD, anchor="lm")
-    d.text((PAD + d.textlength("Gold ", font=_font(SMALL - 2, True)), y), "is best of the squad",
-           font=_font(SMALL - 2), fill=INK2, anchor="lm")
-    for name, at in COLUMNS:
-        d.text((at, y), name, font=_font(SMALL - 2, True), fill=INK2, anchor="mm")
+    best = best_of(lines.values())
+    table_head(d, y)
     y += 24
     for i in squad:
-        tall = ROW + NOTE * len(notes.get(i, ()))
-        _row(image, d, y, tall, names[i], facts.agent[i], lines[i], best, given.get(i),
-             notes.get(i, ()), art)
-        y += tall + GAP
+        def under(left: float, at: float, award: Optional[Award] = given.get(i)) -> None:
+            if award:
+                _award(d, award, left, at)
+        y = row(image, d, y, names[i], facts.agent[i], lines[i], best, under, notes.get(i, ()), art)
     out = BytesIO()
     # The painting would make a PNG twice the size.
     image.crop((0, 0, WIDTH, y - GAP + 28)).save(out, "JPEG", quality=90, subsampling=0)
