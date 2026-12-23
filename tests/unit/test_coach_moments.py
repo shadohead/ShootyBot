@@ -44,7 +44,7 @@ def test_every_question_is_one():
 def test_a_first_death_asks_about_whoever_was_near():
     lost = ('blue', (9, 'blue0', 'red0'), (40, 'red1', 'blue1'))
     near = told(lost)['first']
-    assert (near.round, near.step, near.t, near.good) == (1, 0, 9_000, False)
+    assert (near.round, near.t, near.good) == (1, 9_000, False)
     assert near.what == "Died first, not traded, nearest teammate 5 m away"
     assert near.ask == "What was the nearest teammate watching?"
 
@@ -80,7 +80,7 @@ def test_what_happens_after_the_round_is_decided_says_nothing():
 
 
 def moment(number, kind, weight=50, good=False):
-    return Moment(number, 0, 0, kind, 'w', 'a?', good, True, weight)
+    return Moment(number, 0, kind, 'w', 'a?', good, True, weight)
 
 
 def test_the_goal_and_the_focus_go_first():

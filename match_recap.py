@@ -16,8 +16,8 @@ import discord
 import coach_recap
 import rank_ups
 from match_squad import UnlinkedPlayer, called, puuid_of, teammates
-from match_stats_display import recap_view
 from match_view import MatchCard, headline, match_card
+from replay_posts import recap_view
 from utils import log_error, parse_henrik_timestamp
 from valorant_client import ValorantClient, get_player_rank, rank_emoji
 

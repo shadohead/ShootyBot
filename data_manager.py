@@ -105,11 +105,6 @@ class DataManager:
         saved = database_manager.get_session(session_id)
         return SessionData(**saved) if saved else None
 
-    def get_channel_sessions(self, channel_id: int, limit: int = 10) -> List[SessionData]:
-        """The newest sessions of a channel."""
-        return [self.get_session(session['session_id'])
-                for session in database_manager.get_channel_sessions(channel_id, limit)]
-
 
 # Global data manager instance
 data_manager = DataManager()
