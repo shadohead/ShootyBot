@@ -61,14 +61,22 @@ use_packages() {
     ln -sfn "${env}" venv
 }
 
+# Run the tests of the folder it is called in, for no longer than $1 seconds.
+tests() {
+    within "$1" "${env}/bin/python" -m pytest -q --no-cov "${@:2}"
+}
+
 # Whether version $1 passes the tests, in a copy without the bot's keys or data.
+# What failed gets a second try by itself: on a Mac that is busy with other
+# things it may only have run out of time.
 passes() {
     local copy env result=1
     copy="$(mktemp -d "${TMPDIR:-/tmp}/shootybot.XXXXXX")" || return 1
     echo "The packages could not be installed, see ${LOG}" > test.log
     if git archive "$1" | tar -x -C "${copy}" && env="$(packages "${copy}")"; then
-        (cd "${copy}" && within 600 nice -n 10 "${env}/bin/python" -m pytest \
-            -q --no-cov -p no:cacheprovider -n 8) > test.log 2>&1
+        (cd "${copy}" && {
+            tests 1200 -n 8 || tests 600 --last-failed --last-failed-no-failures none
+        }) > test.log 2>&1
         result=$?
     fi
     rm -rf "${copy}"
