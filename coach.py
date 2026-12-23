@@ -152,7 +152,7 @@ def baseline(key: str, games: Sequence[Dict[str, Any]]) -> Optional[Usual]:
 
 
 # ---------------------------------------------------------------------------
-# One game against the usual
+# One game, or a session's together, against the usual
 # ---------------------------------------------------------------------------
 
 NOTABLE = 1.28                  # spreads from usual before a game's stat is worth a word
@@ -164,8 +164,8 @@ RoleOf = Callable[[Optional[str]], Optional[str]]
 class Comparison(NamedTuple):
     stat: str
     value: float
-    usual: float                # what this player normally does in a game like it
-    low: float                  # the normal range for a game this long
+    usual: float                # what this player normally does in games like these
+    low: float                  # the normal range for so many rounds
     high: float
     spreads: float              # distance from usual; positive is better
     games: int                  # behind the usual
@@ -184,20 +184,20 @@ def _slope(found: Sequence[Tuple[float, float, float]]) -> Tuple[float, float]:
     return (along / across if across else 0.0), mean
 
 
-def compare(key: str, game: Dict[str, Any], before: Sequence[Dict[str, Any]],
+def compare(key: str, games: Sequence[Dict[str, Any]], before: Sequence[Dict[str, Any]],
             role_of: RoleOf = lambda agent: None,
             level: Sequence[str] = SCORELINE) -> Optional[Comparison]:
-    """How ``game`` compares with the ones ``before`` it, or None when the game
-    or the player's history can't say.
+    """How ``games`` together compare with the ones ``before`` them, or None
+    when they or the player's history can't say.
 
-    Compared with games in the same role once there are enough, because what an
-    agent does decides most openings and assists. The stats in ``level`` are
-    compared with what the player usually does when their team wins that share
-    of the rounds.
+    Each is compared with games in the same role once there are enough, because
+    what an agent does decides most openings and assists. The stats in ``level``
+    are compared with what the player usually does when their team wins that
+    share of the rounds.
     """
-    mine = parts(key, game)
+    mine = [(p, r) for p, r in ((parts(key, r), r) for r in games) if p]
     history = [(p, r) for p, r in ((parts(key, r), r) for r in before) if p][-BASELINE_GAMES:]
-    if mine is None or len(history) < MIN_USUAL_GAMES:
+    if not mine or len(history) < MIN_USUAL_GAMES:
         return None
     slope = mean = 0.0
     if key in level:
@@ -206,21 +206,29 @@ def compare(key: str, game: Dict[str, Any], before: Sequence[Dict[str, Any]],
     def level_out(p, row):
         return p[0] - slope * (rounds_won(row) - mean) * p[1] if slope else p[0], p[1]
 
-    role = role_of(game.get('agent'))
-    same = [h for h in history if role_of(h[1].get('agent')) == role] if role else []
-    if len(same) < MIN_ROLE_GAMES or len(same) == len(history):
-        role, same = None, history
-    normal = usual([level_out(p, r) for p, r in same])
-    if normal is None or not normal.spread:
+    in_role: Dict[Optional[str], List[Tuple[Tuple[float, float], Dict[str, Any]]]] = {}
+    for p, row in history:
+        in_role.setdefault(role_of(row.get('agent')), []).append((p, row))
+    played: Dict[Optional[str], float] = {}     # role to rounds or hits; None is any role
+    for (_, b), row in mine:
+        role = role_of(row.get('agent'))
+        enough = role and MIN_ROLE_GAMES <= len(in_role.get(role, ())) < len(history)
+        played[role if enough else None] = played.get(role if enough else None, 0) + b
+    normals = {role: usual([level_out(p, r) for p, r in (in_role[role] if role else history)])
+               for role in played}
+    if any(normal is None or not normal.spread for normal in normals.values()):
         return None
-    shift = slope * (rounds_won(game) - mean) if slope else 0.0
-    number, expected = mine[0] / mine[1], normal.value + shift
-    error = normal.error(mine[1])
+    top, bottom = (sum(p[k] for p, _ in mine) for k in (0, 1))
+    plain = sum(normals[role].value * b for role, b in played.items()) / bottom
+    shift = slope * (sum(rounds_won(r) * p[1] for p, r in mine) / bottom - mean) if slope else 0.0
+    number, expected = top / bottom, plain + shift
+    error = math.sqrt(sum((normals[role].error(b) * b) ** 2 for role, b in played.items())) / bottom
     low = expected - NOTABLE * error
     return Comparison(key, number, expected, low if stat(key).signed else max(low, 0.0),
                       expected + NOTABLE * error, better(key) * (number - expected) / error,
-                      normal.games, role, normal.value,
-                      better(key) * (number - normal.value) / error)
+                      sum(normal.games for normal in normals.values()),
+                      next(iter(played)) if len(played) == 1 else None, plain,
+                      better(key) * (number - plain) / error)
 
 
 class Review(NamedTuple):
@@ -229,31 +237,32 @@ class Review(NamedTuple):
     all: Tuple[Comparison, ...]
 
 
-def _compare_all(game, before, role_of, **how) -> Tuple[Comparison, ...]:
-    return tuple(c for c in (compare(key, game, before, role_of, **how) for key in REVIEW) if c)
+def _compare_all(games, before, role_of, **how) -> Tuple[Comparison, ...]:
+    return tuple(c for c in (compare(key, games, before, role_of, **how) for key in REVIEW) if c)
 
 
 def review(game: Dict[str, Any], before: Sequence[Dict[str, Any]],
            role_of: RoleOf = lambda agent: None) -> Review:
     """The one thing that went best and the one that went worst, when far enough
     from usual to mean something."""
-    found = _compare_all(game, before, role_of)
+    found = _compare_all([game], before, role_of)
     best = max(found, key=lambda c: c.spreads, default=None)
     worst = min(found, key=lambda c: c.spreads, default=None)
     return Review(best if best and best.spreads >= NOTABLE else None,
                   worst if worst and worst.spreads <= -NOTABLE else None, found)
 
 
-def standouts(game: Dict[str, Any], before: Sequence[Dict[str, Any]],
+def standouts(games: Sequence[Dict[str, Any]], before: Sequence[Dict[str, Any]],
               role_of: RoleOf = lambda agent: None
               ) -> Tuple[Optional[Comparison], Optional[Comparison]]:
-    """What the recap says about a game: the stat furthest above usual and the
-    one furthest below, each only when it is ``STANDOUT`` away.
+    """What a recap says about a game, or about a session's games together: the
+    stat furthest above usual and the one furthest below, each only when it is
+    ``STANDOUT`` away.
 
     It has to be that far both from the plain usual, which is what gets printed,
     and from what the player usually does at that scoreline, whichever stat it
     is. Otherwise a whole team would get a line for losing badly together."""
-    found = _compare_all(game, before, role_of, level=REVIEW)
+    found = _compare_all(games, before, role_of, level=REVIEW)
     best = max(found, key=lambda c: min(c.spreads, c.plain_spreads), default=None)
     worst = min(found, key=lambda c: max(c.spreads, c.plain_spreads), default=None)
     return (best if best and min(best.spreads, best.plain_spreads) >= STANDOUT else None,

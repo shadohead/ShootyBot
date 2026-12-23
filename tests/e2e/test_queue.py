@@ -18,6 +18,7 @@ import data_manager as dm_module
 import handlers.reaction_handler as reaction_handler
 import match_recap
 import recap_posts
+import session_view
 import setup_view
 from database import DatabaseManager
 from valorant_client import valorant_client
@@ -60,10 +61,10 @@ def launch(server, tmp_path, monkeypatch):
     @contextlib.asynccontextmanager
     async def run():
         db = DatabaseManager(str(tmp_path / 'e2e.db'))
-        for module in (cm_module, dm_module, reaction_handler):
+        for module in (cm_module, dm_module, reaction_handler, session_view):
             monkeypatch.setattr(module, 'database_manager', db)
         contexts, data = cm_module.ContextManager(), dm_module.DataManager()
-        for module in (cm_module, bot_module, reaction_handler, setup_view):
+        for module in (cm_module, bot_module, reaction_handler, setup_view, session_view):
             monkeypatch.setattr(module, 'context_manager', contexts)
         # Extensions are executed afresh when the bot loads them, so they pick
         # these up from the modules that own them.
@@ -306,16 +307,15 @@ async def test_ending_leaves_nothing_to_press(server, launch, how):
         panel = await open_panel(server, queue)
         await settled(client)
         client.contexts.get_context(CHANNEL).scheduled_for = int(time.time()) + 3600
-        recap = AsyncMock(return_value=discord.Embed(title="Recap"))
-        with patch.object(client.get_cog('SessionCommands'), '_build_session_recap', recap):
-            if how == 'command':
-                await server.slash(MING, 'stend')
-            else:
-                await server.click(MING, panel, 'b:end')
-            await server.until(lambda: 'Recap' in text_of(server.visible()[-1]), "the recap")
+        if how == 'command':
+            await server.slash(MING, 'stend')
+        else:
+            await server.click(MING, panel, 'b:end')
+        await server.until(lambda: 'Session ended' in text_of(server.visible()[-1]), "the recap")
+        assert 'No ranked games' in text_of(server.visible()[-1])
         assert 'sadge/5' in text_of(queue) and 'Shooty at' not in text_of(queue)
         assert not queue['components']
-        assert not server.visible()[-1]['components']
+        assert not any(c.get('custom_id') for c in walk(server.visible()[-1]['components']))
         await server.react(ALEX, queue, '👍')                    # an ended queue stays ended
         await settled(client)
         assert client.contexts.get_context(CHANNEL).get_unique_user_count() == 0

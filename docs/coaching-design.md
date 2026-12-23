@@ -49,7 +49,6 @@ Every number below marked "measured" comes from the six roster players on the st
 
 ## Not built yet
 
-- The line per player in the `/stend` recap for what stood out across the night.
 - What was different about a single outlier game.
 - Thrown rounds, comebacks and upsets as rounds to rewatch.
   The replay cards name them.
@@ -176,7 +175,10 @@ Two adjustments keep this fair.
 - **Closeness.**
   K/D, damage delta, KAST and survival are compared with what the player usually does in games with that share of rounds won.
 
-`/stend` gains one line per player with a standout across the night, up or down.
+`/stend` says the same about the whole night, one line up and one down for each player.
+Its games are added up before they are compared, each role against its own usual, so several games have less room for luck than one.
+Measured on real histories: 10% of a single game's comparisons reach the bar for a line, 12% for three games together and 14% for five.
+In made-up histories without any form it stays between 10% and 12%, so the rise comes from neighbouring games being alike.
 
 ## Goals
 

@@ -77,12 +77,12 @@ def test_a_game_is_compared_with_the_same_role():
     rows = [game(random.Random(i), START + HOUR * i, i, agent='Sova' if i % 2 else 'Jett',
                  assists=0.45 if i % 2 else 0.15) for i in range(100)]
     today = game(random.Random(5), START + HOUR * 100, 100, agent='Sova', assists=0.45)
-    alike = coach.compare('apr', today, rows, role_of)
+    alike = coach.compare('apr', [today], rows, role_of)
     assert (alike.role, alike.games) == ('initiator', 50)
-    assert alike.usual > coach.compare('apr', today, rows).usual + 0.1
+    assert alike.usual > coach.compare('apr', [today], rows).usual + 0.1
     # Too few games in the role, or an unknown agent: everything is the usual.
-    assert coach.compare('apr', dict(today, agent='Omen'), rows, role_of).role is None
-    assert coach.compare('apr', dict(today, agent='Newcomer'), rows, role_of).games == 100
+    assert coach.compare('apr', [dict(today, agent='Omen')], rows, role_of).role is None
+    assert coach.compare('apr', [dict(today, agent='Newcomer')], rows, role_of).games == 100
 
 
 def test_the_scoreline_is_allowed_for(pool):
@@ -90,9 +90,9 @@ def test_the_scoreline_is_allowed_for(pool):
     history = pool[:100]
     lost = min(pool[100:200], key=coach.rounds_won)
     won = max(pool[100:200], key=coach.rounds_won)
-    in_a_loss, in_a_win = (coach.compare('kd', g, history) for g in (lost, won))
+    in_a_loss, in_a_win = (coach.compare('kd', [g], history) for g in (lost, won))
     assert in_a_loss.usual < in_a_loss.plain - 0.1 and in_a_win.usual > in_a_win.plain + 0.1
-    assert coach.compare('hs', lost, history).usual == coach.compare('hs', won, history).usual
+    assert coach.compare('hs', [lost], history).usual == coach.compare('hs', [won], history).usual
 
 
 def test_a_review_finds_what_was_far_from_usual(pool):
@@ -117,7 +117,7 @@ def test_nothing_is_said_before_there_is_a_usual(pool):
 
 
 def test_the_recap_has_a_line_for_two_or_three_of_five(pool):
-    found = [coach.standouts(pool[i], pool[:i], role_of) for i in range(100, 400)]
+    found = [coach.standouts([pool[i]], pool[:i], role_of) for i in range(100, 400)]
     assert 0.4 < sum(any(f) for f in found) / 300 < 0.6
     ups, downs = zip(*found)
     assert abs(sum(map(bool, ups)) - sum(map(bool, downs))) < 45        # neither is favoured
@@ -125,9 +125,30 @@ def test_the_recap_has_a_line_for_two_or_three_of_five(pool):
     assert all(c.spreads <= -coach.STANDOUT >= c.plain_spreads for c in downs if c)
 
 
+def test_games_together_are_judged_as_strictly_as_one(pool):
+    found = [coach.compare(key, pool[i:i + 4], pool[:i], role_of, coach.REVIEW)
+             for i in range(100, 396, 2) for key in coach.REVIEW]
+    assert 0.05 < sum(abs(c.spreads) >= coach.STANDOUT for c in found) / len(found) < 0.15
+    # Four of them leave less to luck than one.
+    one, four = (coach.compare('hs', pool[100:n], pool[:100]) for n in (101, 104))
+    assert four.high - four.low < 0.7 * (one.high - one.low)
+    assert four.value == pytest.approx(coach.value('hs', pool[100:104]))
+
+
+def test_every_role_of_an_evening_has_its_own_usual():
+    rows = [game(random.Random(i), START + HOUR * i, i, agent='Sova' if i % 2 else 'Jett',
+                 assists=0.45 if i % 2 else 0.15) for i in range(100)]
+    jett, sova = (game(random.Random(7), START + HOUR * 100, 100, agent=a, assists=0.3)
+                  for a in ('Jett', 'Sova'))
+    low, high = (coach.compare('apr', [g], rows, role_of) for g in (jett, sova))
+    both = coach.compare('apr', [jett, sova], rows, role_of)
+    assert both.usual == pytest.approx((low.usual + high.usual) / 2) and both.role is None
+    assert coach.compare('apr', [sova, sova], rows, role_of).role == 'initiator'
+
+
 def test_a_game_can_go_far_up_and_far_down(pool):
     today = dict(pool[100], headshots=30, bodyshots=30, legshots=0, first_deaths=9)
-    best, worst = coach.standouts(today, pool[:100])
+    best, worst = coach.standouts([today], pool[:100])
     assert (best.stat, worst.stat) == ('hs', 'fdr')
     assert best.plain == pytest.approx(coach.baseline('hs', pool[:100]).value)
 
@@ -135,12 +156,12 @@ def test_a_game_can_go_far_up_and_far_down(pool):
 def test_a_line_has_to_look_like_one_next_to_the_plain_usual(pool):
     """Great for a crushing loss is not something to print as "1.4 K/D, usually 1.0"."""
     lost = dict(min(pool[100:200], key=coach.rounds_won))
-    kd = coach.compare('kd', lost, pool[:100])
+    kd = coach.compare('kd', [lost], pool[:100])
     error = (kd.value - kd.usual) / kd.spreads
     lost['kills'] = math.ceil((kd.usual + coach.STANDOUT * error) * lost['deaths'])
-    kd = coach.compare('kd', lost, pool[:100])
+    kd = coach.compare('kd', [lost], pool[:100])
     assert kd.spreads >= coach.STANDOUT > kd.plain_spreads > 0
-    best, _ = coach.standouts(lost, pool[:100])
+    best, _ = coach.standouts([lost], pool[:100])
     assert best is None or best.stat != 'kd'
 
 
@@ -155,10 +176,10 @@ def test_losing_badly_is_not_something_to_work_on():
     assert len(lost) > 15
 
     def lows(level):
-        found = [coach.compare('adr', games[i], games[:i], level=level) for i in lost]
+        found = [coach.compare('adr', [games[i]], games[:i], level=level) for i in lost]
         return sum(c.spreads <= -coach.STANDOUT for c in found) / len(found)
     assert lows(()) > .2 > .1 > lows(coach.REVIEW)
-    low = [coach.standouts(games[i], games[:i])[1] for i in lost]
+    low = [coach.standouts([games[i]], games[:i])[1] for i in lost]
     assert sum(bool(c) and c.stat == 'adr' for c in low) / len(low) < .1
 
 
