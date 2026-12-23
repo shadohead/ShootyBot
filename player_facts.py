@@ -50,8 +50,8 @@ def _over(top: Callable[[Row], float], bottom: Callable[[Row], float],
     def parts(row: Row) -> Optional[Tuple[float, float]]:
         if analysed and not row.get("has_rich"):
             return None
-        below = bottom(row)
-        return (top(row), below) if below > 0 else None
+        above, below = top(row), bottom(row)
+        return (above, below) if above > 0 or below > 0 else None
     return parts
 
 
@@ -109,9 +109,9 @@ def _found(measure: Measure, games: Iterable[Row]) -> List[Tuple[float, float]]:
     return [p for p in map(measure.parts, games) if p]
 
 
-def _pooled(found: Sequence[Tuple[float, float]]) -> Tuple[float, float]:
+def _pooled(found: Sequence[Tuple[float, float]]) -> Tuple[Optional[float], float]:
     top, bottom = map(sum, zip(*found))
-    return top / bottom, bottom
+    return (top / bottom if bottom else None), bottom       # nobody died in any
 
 
 def _counts(key: str, games: Sequence[Row]) -> str:
@@ -139,10 +139,11 @@ def standing(key: str, games: Sequence[Row]) -> Standing:
     """The last ``RECENT`` games against the last hundred they are part of."""
     measure = MEASURES[key]
     recent = [r for r in games[-RECENT:] if measure.parts(r)]
-    if not recent:
+    now = _found(measure, recent)
+    value, bottom = _pooled(now) if now else (None, 0)
+    if value is None:
         return Standing(measure, None, measure.meaning, 0, None, None)
-    now, note = _found(measure, recent), _counts(key, recent) or measure.meaning
-    value, bottom = _pooled(now)
+    note = _counts(key, recent) or measure.meaning
     window = games[-coach.BASELINE_GAMES:]
     others = coach.usual(_found(measure, window[:-RECENT]))
     if others is None or others.games < coach.MIN_USUAL_GAMES:
@@ -350,7 +351,8 @@ def ranking(measure: Measure, players: Dict[Any, Sequence[Row]]) -> List[Place]:
         recent = [r for r in games if measure.parts(r)][-RECENT:]
         if len(recent) >= MIN_BOARD_GAMES:
             value, _ = _pooled(_found(measure, recent))
-            places.append(Place(who, value, len(recent), _behind(measure, recent)))
+            if value is not None:
+                places.append(Place(who, value, len(recent), _behind(measure, recent)))
     return sorted(places, key=lambda p: -p.value)
 
 

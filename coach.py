@@ -62,17 +62,19 @@ _PARTS: Dict[str, Callable[[Dict[str, Any]], Tuple[float, float]]] = {
 
 
 def parts(key: str, row: Dict[str, Any]) -> Optional[Tuple[float, float]]:
-    """One game's top and bottom, or None when the game can't say."""
+    """One game's top and bottom, or None when the game can't say. Only a K/D
+    can have a bottom of 0: such a game has none itself but counts in several."""
     if key in ANALYSED and not row.get('has_rich'):
         return None
     top, bottom = _PARTS[key](row)
-    return (top, bottom) if bottom > 0 else None
+    return (top, bottom) if bottom > 0 or (key == 'kd' and top > 0) else None
 
 
 def value(key: str, rows: Sequence[Dict[str, Any]]) -> Optional[float]:
     """The stat pooled over ``rows``."""
     found = [p for p in (parts(key, r) for r in rows) if p]
-    return sum(t for t, _ in found) / sum(b for _, b in found) if found else None
+    bottom = sum(b for _, b in found)
+    return sum(t for t, _ in found) / bottom if bottom else None
 
 
 def shown(key: str, number: float) -> float:
@@ -142,7 +144,8 @@ def usual(found: Sequence[Tuple[float, float]]) -> Optional[Usual]:
     if len(found) < 2 or not bottom:
         return None
     level = sum(t for t, _ in found) / bottom
-    spread = math.sqrt(sum((t - level * b) ** 2 / b for t, b in found) / (len(found) - 1))
+    strays = [(t - level * b) ** 2 / b for t, b in found if b]
+    spread = math.sqrt(sum(strays) / max(len(strays) - 1, 1))
     return Usual(level, spread, bottom, len(found))
 
 
@@ -197,7 +200,7 @@ def compare(key: str, games: Sequence[Dict[str, Any]], before: Sequence[Dict[str
     """
     mine = [(p, r) for p, r in ((parts(key, r), r) for r in games) if p]
     history = [(p, r) for p, r in ((parts(key, r), r) for r in before) if p][-BASELINE_GAMES:]
-    if not mine or len(history) < MIN_USUAL_GAMES:
+    if not any(b for (_, b), _ in mine) or len(history) < MIN_USUAL_GAMES:
         return None
     slope = mean = 0.0
     if key in level:
@@ -213,7 +216,8 @@ def compare(key: str, games: Sequence[Dict[str, Any]], before: Sequence[Dict[str
     for (_, b), row in mine:
         role = role_of(row.get('agent'))
         enough = role and MIN_ROLE_GAMES <= len(in_role.get(role, ())) < len(history)
-        played[role if enough else None] = played.get(role if enough else None, 0) + b
+        if b:
+            played[role if enough else None] = played.get(role if enough else None, 0) + b
     normals = {role: usual([level_out(p, r) for p, r in (in_role[role] if role else history)])
                for role in played}
     if any(normal is None or not normal.spread for normal in normals.values()):

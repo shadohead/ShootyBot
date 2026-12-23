@@ -72,6 +72,22 @@ def test_what_was_not_measured_is_not_known():
     assert value("kd", [row(deaths=0)]) is None and value("win", [row(won=None)]) is None
 
 
+def test_a_game_without_a_death_counts_like_any_other():
+    """It has no ratio of its own, and its kills used to be lost with it."""
+    games = [row(n, kills=10, deaths=10, assists=5) for n in range(5)]
+    games.append(row(5, map="Bind", kills=26, deaths=0, assists=4))
+    for key, expected in (("kd", 76 / 50), ("kda", 105 / 50)):
+        found = facts.standing(key, games)
+        assert found.value == pytest.approx(expected) and found.games == 6
+        place, = facts.ranking(facts.MEASURES[key], {"me": games})
+        assert place.value == pytest.approx(expected) and place.games == 6
+        assert facts.versus(key, [games, games]).values == pytest.approx((expected, expected))
+        # Five of them have no ratio either, which is no place on the board.
+        assert facts.ranking(facts.MEASURES[key], {"me": games[-1:] * 5}) == []
+        assert value(key, games[-1:] * 5) is None
+    assert [(g.name, g.kd) for g in facts.grouped("map", games) if g.name == "Bind"] == [("Bind", None)]
+
+
 def test_lately_is_compared_with_the_same_usual_as_everywhere():
     games = season(80, seed=4)
     found = facts.standing("adr", games)
@@ -129,7 +145,7 @@ def test_agents_and_maps_come_most_played_first():
              row(2, map="Bind", agent="Sage", deaths=0), row(3, map=None)]
     bind, ascent = facts.grouped("map", games)
     assert (bind.name, bind.games, str(bind.record)) == ("Bind", 2, "1-1")
-    assert bind.kd == pytest.approx(.5) and bind.adr == pytest.approx(150)
+    assert bind.kd == pytest.approx(25 / 10) and bind.adr == pytest.approx(150)
     assert ascent.name == "Ascent" and ascent.games == 1       # the one without a map is no group
     assert [g.name for g in facts.grouped("agent", games)] == ["Jett", "Sage"]      # by name in a tie
 
