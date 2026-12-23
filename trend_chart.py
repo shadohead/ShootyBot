@@ -1,4 +1,4 @@
-"""Line chart for the ``/shootytrends`` view.
+"""Line chart for the trends page.
 
 One line per game mode on a single shared axis. In the per-game view each match
 is a faint dot and the line is the moving average over the last

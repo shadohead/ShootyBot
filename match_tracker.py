@@ -12,10 +12,10 @@ from typing import Any, Dict, List, Optional, Set
 
 import discord
 
-import match_recap
 from context_manager import ShootyContext, context_manager
 from database import database_manager
 from match_squad import MIN_SQUAD, members_in
+from night_recaps import NightRecaps
 from recap_posts import RecapPosts
 from utils import log_error, parse_henrik_timestamp
 from valorant_client import valorant_client
@@ -39,9 +39,10 @@ class MatchTracker:
     # on how long a session may stay open.
     RESTART_ACTIVITY_WINDOW_HOURS = 1.5
 
-    def __init__(self, bot: discord.Client) -> None:
+    def __init__(self, bot: discord.Client, nights: Optional[NightRecaps] = None) -> None:
         self.bot = bot
         self.posts = RecapPosts(bot)
+        self.nights = nights or NightRecaps(bot)
         self.tracked_members: Dict[int, Optional[str]] = {}         # member id to last match id
         self.recent_matches: Dict[int, Dict[str, datetime]] = {}    # server id, match id, when posted
         self.stack_last_activity: Dict[int, datetime] = {}          # channel id to last match
@@ -93,6 +94,7 @@ class MatchTracker:
         for guild in self.bot.guilds:
             try:
                 await self._check_server_matches(guild)
+                await self.nights.check(guild)
             except Exception as e:
                 log_error(f"checking server {guild.id}", e)
 
@@ -179,6 +181,7 @@ class MatchTracker:
             server_matches[match_id] = datetime.now(timezone.utc)
             database_manager.save_posted_recap(guild.id, match_id)
             self._note_activity(guild, match, members)
+            self.nights.match_found(guild)
         return True
 
     # -----------------------------------------------------------------------
@@ -231,13 +234,6 @@ class MatchTracker:
         played = self.stack_last_activity.get(channel_id)
         return played is not None and (datetime.now(timezone.utc) - played) <= timedelta(
             hours=self.RESTART_ACTIVITY_WINDOW_HOURS)
-
-    async def recap_of(self, guild: discord.Guild, match_id: str) -> Optional[match_recap.Recap]:
-        """The recap of any match with somebody from this server, or None when
-        its details can't be had any more."""
-        match = await valorant_client.get_match_details(match_id)
-        members = members_in(guild, match) if match else []
-        return await match_recap.build(match, members, self.bot) if members else None
 
     # -----------------------------------------------------------------------
     # Across restarts
@@ -294,15 +290,3 @@ class MatchTracker:
                 database_manager.cleanup_old_tracker_state(days=30)
         except Exception as e:
             log_error("saving match tracker state to database", e)
-
-
-# Global match tracker instance
-match_tracker = None
-
-
-def get_match_tracker(bot: discord.Client) -> MatchTracker:
-    """Get or create the global match tracker instance"""
-    global match_tracker
-    if match_tracker is None:
-        match_tracker = MatchTracker(bot)
-    return match_tracker

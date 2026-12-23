@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-ShootyBot is a Discord bot for managing gaming sessions and party formation. It helps users organize groups for multiplayer games by tracking who wants to play, managing party sizes, and facilitating cross-server coordination.
+ShootyBot is a Discord bot for managing gaming sessions and party formation. It helps users organize groups for multiplayer games by tracking who wants to play and managing party sizes, and it recaps the matches they play.
 
 ## Architecture
 
@@ -15,21 +15,22 @@ The bot follows a clean, modular architecture:
 - **database.py**: SQLite database layer optimized for Raspberry Pi with ACID compliance
 - **context_manager.py**: State management with database persistence
 - **data_manager.py**: Players with their linked accounts, and queue sessions, as the rest of the bot sees them
-- **commands/**: Command cogs organized by functionality (session, party, admin, valorant)
+- **commands/**: Command cogs: the queue (`session_commands.py`, `party_commands.py`), `/shootysetup` (`admin_commands.py`) and the menu (`menu_commands.py`, see "Commands and the Menu")
+- **menu.py / games_view.py / accounts_view.py / help_view.py**: The menu under every private card, and the pages for a player's games, their linked accounts and how it all works
 - **queue_view.py**: The private settings panel that `/stsettings` opens (see "The Queue")
-- **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`)
-- **setup_view.py / help_view.py / valorant_view.py**: The `/shootysetup` panel, the `/shootyhelp` card, and the account link form
+- **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`); also the background sync of the match history (`history_sync.py`) and of videos and threads (`replay_jobs.py`)
+- **setup_view.py / valorant_view.py**: The `/shootysetup` panel and the account link form
 - **valorant_client.py**: Henrik API integration, account linking, and the stat line of each player in a match
 - **match_tracker.py**: Asks about the queues' players and finds their finished matches
 - **match_squad.py / match_recap.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's words, where it goes, and who ranked up (see "Match Recap and Match Page")
-- **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive `/shootytrends` card
+- **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
-- **player_facts.py / player_card.py / player_view.py**: The pictures behind `/shootystats`, `/shootycompare` and `/shootyleaderboard` (see "Player Card, Comparison and Leaderboard")
-- **sessions.py / session_card.py / session_view.py**: The recap of a session after `/stend`, and `/shootyhistory` (see "Session Recap")
+- **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
+- **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
-- **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread, `/shootymatch` (see "Every Round's Video")
-- **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap, `/shootycoach` (see "Coaching")
+- **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
+- **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -106,7 +107,7 @@ For features not covered by unit tests:
 ## Key Implementation Details
 
 ### Discord Integration:
-- **Hybrid commands**: Use Discord.py's hybrid approach (slash + traditional prefix)
+- **Few commands**: four in the slash menu, everything else posts itself or is a page of the menu (see "Commands and the Menu")
 - **Cog architecture**: Commands organized in separate cog files with `setup()` functions
 - **Emoji reactions**: `/st` posts a plain message and the bot reacts to it with 👍 5️⃣ 🔄 📣, which people tap (see "The Queue")
 - **State management**: Per-channel context in `shooty_context_dict`
@@ -245,6 +246,27 @@ in-progress session. Two cooperating mechanisms:
   best-effort. Without passwordless sudo it logs the one command to run by hand;
   the process-signal restart fallback needs no sudo.
 
+### Commands and the Menu
+
+There were about forty commands, and the people using the bot found that far too many.
+Now the slash menu has `/st`, `/stsettings`, `/shooty` and `/shootysetup`, and right-clicking a member has **Shooty stats**.
+
+- **What is worth seeing is posted by itself**: match recaps with their rounds, and the recap of a night.
+  Everything else is a page only its reader sees, so it can't clutter a channel.
+  Before adding a command, add it to a recap or make it a page (`menu.OWN`, `menu.THEIRS` and `MenuCommands.page`).
+- **A card is a page when its view has a `place`** (`menu.Place`).
+  `trend_view.show` and `privately` put the menu under it whenever only one person sees it, and never under a card in a channel.
+- **`Place.state` is what is chosen on the card**, so that 📣 **Post** posts it the way it looks.
+  None means there is nothing to post, and so there is no button.
+- **The menu's custom ids hold the whole place** (`shooty:menu:to:<page>:<player>`, `shooty:post:<page>:<player>:<state>`), so it outlives restarts.
+  Discord allows 100 characters, and the insights page needs 94 of them.
+- **A typed `$shooty...` or `$st...` command that is gone answers with a button that opens the menu.**
+  Nothing typed can be answered in private.
+  The queue's own typed commands (`$sts`, `$stm`, `$stend`, `$stplus`, `$shootykick`, ...) still work; they are `commands.command`, so they aren't in the slash menu.
+- **Somebody without a linked account is asked where it matters**: a recap has a link button only when somebody in the players' queue or voice channel has none (`match_squad.someone_to_link`).
+  Strangers on the team are no reason to ask.
+- **An alternate account never replaces the main one** (`accounts_view.link`), and PUUIDs and account names never go into a custom id.
+
 ### The Queue (`/st`)
 
 - **Keep it a plain message: the count, the names on one line, and four reactions, 👍 5️⃣ 🔄 📣.**
@@ -263,14 +285,14 @@ in-progress session. Two cooperating mechanisms:
 - **The panel lists when each person last did something with the queue** (`ShootyContext.last_active`), so stale ones are easy to spot.
   Don't put the times on the message itself; that was tried and was too much.
   It is a `<t:...:R>` timestamp that Discord keeps current, so it needs no edits.
-  A reaction added or removed, `/stplus` and a settings change all count; joining voice doesn't.
+  A reaction added or removed, `$stplus` and a settings change all count; joining voice doesn't.
 - **The panel's controls are `DynamicItem`s whose custom id holds their state** (`shooty:panel:b:<action>:<session>`), registered in `bot.setup_hook`.
   Nothing lives in memory, so they keep working across restarts, and a panel from an ended session is recognised.
   Discord drops an interaction after 3 seconds, so anything that has to wait for a lock defers first (`party_busy`).
   A modal must be the first response, so it can never wait.
 - **`/st` sends one finished message.** It is written from a draft copy before the live queue is touched, so a failed send changes nothing.
 - **Only the post that opens a session may ping the role.** Edits and reposts pass `AllowedMentions.none()`.
-- **`/shootytime` stores `scheduled_for` in the saved queue** and a 5 second loop announces it, so a restart doesn't lose it.
+- **`/st` with a time stores `scheduled_for` in the saved queue** and a 5 second loop announces it, so a restart doesn't lose it.
   The time is cleared and saved before the announcement is sent, and one more than 30 minutes late is dropped.
 
 ### Session persistence (restart-safe)
@@ -486,7 +508,7 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 
 ### Key Rules:
 - **Always prefer by-puuid endpoints** - they skip Riot-ID resolution and survive renames.
-  PUUIDs starting with `manual_` are placeholders from `/shootymanuallink` and must not be
+  PUUIDs starting with `manual_` are placeholders from a command that is gone, and must not be
   sent to by-puuid endpoints (`ValorantClient._usable_puuid` handles this).
 - **Never mutate `base_url`** - endpoint paths carry their version prefix (`v1/...`, `v3/...`).
 - **Stats flow**: the stats cards never fetch full matches while somebody waits.
@@ -506,16 +528,16 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 - **A match counts as seen only once its recap could be made.**
   When its details aren't ready the next check tries again, until the match is too old for a recap.
 - **Match recaps only go to a Valorant channel** (`recap_posts.channels_for`).
-  Channels registered with `/shootysetgame valorant` win; without one, channels with "shooty" or "valorant" in their name.
+  Channels set to VALORANT in `/shootysetup` win; without one, channels with "shooty" or "valorant" in their name.
   A queue in any other channel does not redirect the recap there while the guild has a Valorant channel.
   With neither, it goes to the one queue holding the most of the match's players, and only if someone used that queue in the last `QUEUE_HOURS`.
   Queues stay open until ended, so a forgotten one in another channel would otherwise keep attracting recaps.
-  A channel set to another game with `/shootysetgame` never gets one.
+  A channel set to another game never gets one.
   Otherwise it goes nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
 - **Sessions persist until explicitly ended**: idle time, offline presence and
   queue age never end a session or clear its players. Startup recovery accepts open
-  sessions of any age, including their saved guests. `/stend` still
-  ends the session and posts its recap; an explicit new `/st` replaces the old one.
+  sessions of any age, including their saved guests. Only **End** in `/stsettings`,
+  `$stend` or an explicit new `/st` ends one. The recap of a night never does.
 - **4xx responses are returned, not retried** - only 429 (after waiting) and 5xx/network
   errors go through retry with backoff. Henrik's `x-ratelimit-remaining`/`x-ratelimit-reset`
   headers are honored before sending requests. A request counts from when it goes out, not from
@@ -548,18 +570,18 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   Players whose row hasn't landed are re-checked by `rank_ups.follow_up`, which
   edits the posted recap in place.
 
-### Stat Trends (`/shootytrends`)
+### Stat Trends
 
-`/shootytrends [member] [stat] [mode]` charts how a stat moves over time, one line per game mode.
+The trends page charts how a stat moves over time, one line per game mode.
 The pieces are deliberately separated so each is testable alone:
 
 - **`trends.py`** - pure maths: the stat registry (`STATS`), mode normalisation, filtering, bucketing and the recent-vs-previous comparison.
-  Add a stat by adding one `Stat(...)` entry; the select menu, slash choices and chart pick it up.
-  Discord allows 25 choices, and there are 21 stats.
+  Add a stat by adding one `Stat(...)` entry; the select menu and chart pick it up.
+  Discord allows 25 options, and there are 21 stats.
   `higher_is_better=False` (first death %) turns arrows, colours, "best" and the order of maps and agents around, so anything that ranks a stat has to look at it.
 - **`trend_chart.py`** - matplotlib renderer (lazy import, runs in an executor, returns `None` on failure so the card degrades to text).
 - **`trend_view.py`** - the Components V2 `LayoutView` and its controls.
-- **`commands/trend_commands.py`** - the command and the background sync loop.
+- **`handlers/history_sync.py`** - the background sync loop.
 
 Rules that are easy to break:
 
@@ -583,7 +605,7 @@ Rules that are easy to break:
   `trends.needs_analysis(row)` checks `ANALYSIS_VERSION` and validity; a valid analysis with no inferable sides does not loop through backfill forever.
   Viewing a rich stat calls `schedule_rich_backfill()`, which puts the newest five of its games at the front of the background analysis (see "Past Games").
 - **Henrik's stored history only holds matches requested while they were still in the player's recent list.**
-  The cog's background loop re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS`.
+  `handlers/history_sync.py` re-syncs every tracked account every `TRENDS_SYNC_INTERVAL_HOURS`.
   Recent deathmatch and team deathmatch lists are fetched at that cadence (at least one hour), on first sync, and on explicit refresh, through the shared `HENRIK_REQUESTS_PER_MINUTE` limiter.
   Ordinary card loads inside that cadence only request lightweight history; explicit refresh still has its 60-second throttle.
   Either practice endpoint failing, malformed or unavailable entries, write failures, or a failed stored page makes sync return `None` instead of claiming success.
@@ -608,7 +630,7 @@ Rules that are easy to break:
 - **All view state lives in the components' custom ids** (`shooty:trend:<control>:<player>:<stat>:<modes>:<granularity>:<range>`) and every control is a `DynamicItem` registered in `bot.py`.
   There is no in-memory view state and no timeout, so old messages keep working after restarts.
   Modes are packed as indexes into `trend_view._MODE_ORDER`: append to `trends.MODES`, never reorder it.
-- **Someone other than the command's author using a control gets a private copy** (`apply_state`), so exploring never changes the shared message.
+- **On a card in a channel, someone other than whoever posted it gets a private copy** (`apply_state`), so exploring never changes the shared message.
 - Day and week buckets follow `TRENDS_TIMEZONE` (default `US/Pacific`).
 
 ### Past Games (`match_backfill.py`)
@@ -616,7 +638,7 @@ Rules that are easy to break:
 Round stats need a match's full payload, and coaching needs about 100 analysed games per player, so the bot works through past games by itself.
 `ValorantClient.backfill` is one worker that keeps every linked player's newest `trends.ANALYSED_GAMES` (120) competitive games analysed, newest first, one match at a time.
 A player's accounts count together, and one fetched match fills in every linked player who was in it.
-`TrendCommands.cog_load` starts it unless `TRENDS_SYNC_INTERVAL_HOURS` is `0`.
+`HistorySync.cog_load` starts it unless `TRENDS_SYNC_INTERVAL_HOURS` is `0`.
 
 - **The queue is worked out from the database before every match** (`database_manager.get_matches_to_analyse`), so there is no progress to save or to get out of step.
   A restart carries on, and a newly linked player or a new `ANALYSIS_VERSION` needs nothing extra.
@@ -633,9 +655,9 @@ A player's accounts count together, and one fetched match fills in every linked 
   Games that can't be had are passed over for older ones, so `waiting == 0` means there is no more to come.
   Pass all of a player's PUUIDs together. It blocks, but takes about a millisecond.
 
-### Stat Insights (`/shootyinsights`)
+### Stat Insights
 
-`/shootyinsights [member] [view]` answers how stats relate to each other and to the result, from the same rows as trends.
+The page **What wins me games** answers how stats relate to each other and to the result, from the same rows as trends.
 It has five views, switched with a select on the card:
 
 - `factors` - stats ranked by how sharply they separate wins from losses.
@@ -699,10 +721,10 @@ Rules that are easy to break:
 - A shared PNG LRU is bounded by 24 trend, insight and stack charts and 4 MiB, with keys based on card state, row generations and the selected time window.
 - One chart worker serializes all pyplot renders and warms the shared matplotlib backend at startup.
 
-### Stack Insights (`/shootystack`)
+### Stack Insights
 
-`/shootystack [player1..player5] [view]` analyses a stack of 2 to 5 Discord members who queue together.
-With no players named it uses this channel's queued members plus the author.
+The page **Our stack** analyses a stack of 2 to 5 Discord members who queue together, and a select changes who they are.
+It opens with whoever is in this channel's queue with the reader, or else with whom they last played (`MenuCommands`, `_stack_of`).
 It has eight views, switched with a select on the card (the two formation views are described under Formations below):
 
 - `together` - win rate solo, as a duo, as a trio and in bigger stacks.
@@ -832,9 +854,8 @@ Rules that are easy to break:
 
 ### Player Card, Comparison and Leaderboard
 
-`/shootystats [member]` is one picture with three views on buttons: Overview, Agents and maps, and Guns.
-`/shootycompare` puts two players next to each other, and `/shootyleaderboard [stat or gun]` ranks the server, with a select for the stat and one for the gun.
-They replaced `/shootystatsdetailed`, `/shootyrank`, `/shootyfun`, `/shootystatshelp` and `/shootyweaponstats`, whose names still work when typed (`aliases`).
+The stats page is one picture with three views on buttons: Overview, Agents and maps, and Guns.
+The comparison puts two players next to each other, and the leaderboard ranks the server, with a select for the stat and one for the gun.
 
 - **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, two players, and the ranking.
 - **`player_card.py`** - draws all of it with Pillow, in the match card's look and with its pieces.
@@ -855,32 +876,41 @@ Rules that are easy to break:
   Those can't turn into one, so they answer privately, and `_RENAMED` knows the values they send.
 - **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW`, `VERSUS` or `BOARD`.
 
-### Session Recap (`/stend`, `/shootyhistory`)
+### Session Recap
 
-`/stend` and the End button post one picture of the session: its matches, everyone's totals next to their usual, what it did to their rank, and the coach's lines.
-`/shootyhistory` lists the channel's sessions the same way, and a select opens any of them.
+When everyone is done for the night, one picture of it is posted by itself: its matches, everyone's totals next to their usual, what it did to their rank, and the coach's lines.
+The **Sessions** page lists the server's nights the same way, and a select opens any of them.
 
-- **`sessions.py`** - pure apart from the query for a channel's sessions: which matches belong to one, who was in the squad, totals, ranks.
+- **`sessions.py`** - pure: which matches make a night (`nights`), who was in the squad, totals, ranks.
 - **`session_card.py`** - draws the recap and the list, with the match card's `head`, `row` and `table_head`.
-- **`session_view.py`** - looks everything up, asks Henrik after a session that just ended, and has the messages and their controls.
+- **`session_view.py`** - looks everything up, asks Henrik after a night that just ended, and has the messages and their controls.
+- **`night_recaps.py`** - when a night is over, and posting its recap where its matches' recaps went.
 
 Rules that are easy to break:
 
-- **A session's matches are those its players had together**, from 10 minutes before it to 5 after.
-  A queued player's solo games only count when nothing was played together.
-- **Most sessions are never ended.**
-  One is over when the channel's next one starts, and its end is only shown when it was within two hours of the last match.
+- **A night comes from the matches, never from the queue.**
+  Queues stay open for days and are opened again in the middle of an evening, so they say nothing about it.
+  It is matches two linked players of the server played on the same team, less than `sessions.GAP` apart.
+  Squads that play at the same time have a night each.
+- **It is over when nobody who played has the game open**, and they all left voice 15 minutes ago (`LEFT`), or nothing happened for 90 (`QUIET`).
+  Three hours after the last match it is over in any case.
+- **The recap ends nothing**: no queue, and nobody is taken out of one.
+  When they go on playing, a new recap takes the place of the old one, which is deleted.
+- **It comes once.**
+  `night_recaps` in the database has the last match each posted recap covers, and `utils.once` stops Discord from posting it twice.
+  A night of one match gets none, and neither does one whose matches had no recap here.
+- **Ending a queue posts it right away** (`NightRecaps.finish`), if there is one to post.
 - **A saved match doesn't say who was in a party.**
   Unlinked teammates are shown when they played next to `FULL_PARTY` linked players, or in most of several matches; anybody else was matched with them.
 - **Whoever played less than half of the matches comes last**, and gold goes to the best of the others.
   Fewest deaths only counts when everyone played the same number of matches.
-- **A queue nobody ends goes on collecting matches**, so the picture shows the newest `TILES` and counts the others.
-- **The coach judges a session's matches together** (`coach_recap.about`), with the same bar and words as one match.
+- **A long night has more matches than fit**, so the picture shows the newest `TILES` and counts the others.
+- **The coach judges a night's matches together** (`coach_recap.about`), with the same bar and words as one match.
 - **What is saved is posted at once** (`trend_view.post`), and the new ranks and any missing match are edited in within `ASK_SECONDS`.
-  RR changes aren't saved, so an older session shows only the rank, read from the next match's replay.
+  RR changes aren't saved, so an older night shows only the rank, read from the next match's replay.
 - **A channel that refuses the picture gets the recap in words**, so keep `_in_words` complete.
-- **Ids**: `shooty:session:open:<channel>:<page>` and `shooty:session:list:<channel>:<page>`.
-  Whoever ran `/shootyhistory` changes the card in place, anybody else gets a private one.
+- **Ids**: `shooty:session:open:<page>` and `shooty:session:list:<page>`, and a night is named by any of its matches.
+  Up to version 3.3 a channel stood before the page and the values were ids of `/st` sessions, which `session_view.find` still understands.
 
 ### Round Replays
 
@@ -985,13 +1015,13 @@ Rules that are easy to break:
 Nobody should have to press a button and wait for a round.
 After a match every round's video is made, posted in a thread on the recap and kept, so whatever anyone opens later is there at once.
 In quiet times the videos of past matches are made too, but not posted.
-`/shootymatch [member] [games_ago]` brings any of them back with everything under it.
+**My games** in the menu leads to any of them.
 
 - **`replay_worker.py`** - a script that makes videos in a process of its own; it knows nothing of Discord or the database.
 - **`replay_studio.py`** - starts and stops those processes, and decides whose video is next.
 - **`replay_library.py`** - the videos on disk, under `DATA_DIR/replay_videos/<code fingerprint>/<match>/`.
 - **`replay_posts.py`** - what follows a recap, the rounds to watch and the thread with all of them, and the buttons that lead there.
-- **`replay_filler.py`** - past matches in idle time, started by the replay cog.
+- **`replay_filler.py`** - past matches in idle time, started by `handlers/replay_jobs.py`.
 
 **Making them**
 
@@ -1022,7 +1052,7 @@ In quiet times the videos of past matches are made too, but not posted.
 
 **One way to watch**
 
-- **A match has one thread in a server, and everything leads there**: the recap's **All rounds** button, the same button on the rounds to watch, `/shootymatch` and the session recap.
+- **A match has one thread in a server, and everything leads there**: the recap's **All rounds** button, the same button on the rounds to watch, the session recap and **My games**.
   Buttons are made with `replay_posts.rounds_button` and links with `rounds_link`, so never post a round some other way.
 - As soon as the thread is open the button under the recap becomes a plain link, one tap for everyone.
   On a recap without a thread it opens one there, and whoever pressed it gets the way there privately.
@@ -1031,9 +1061,6 @@ In quiet times the videos of past matches are made too, but not posted.
 - **Each recap is followed by the rounds worth watching** (`RECAP_ROUNDS=0` turns them and the thread off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
   A round under `RECAP_WEIGHT` is left out, but a match always gets its most telling one if any can be shown.
   They are a silent reply posted once the videos are made; the recap never waits for it.
-- `/shootymatch` posts the recap as after the match.
-  A match that has its thread here isn't posted a second time.
-  `/shootylastmatch` and `/shootyreplay` are gone as slash commands and still work when typed.
 
 **Posting and filling**
 
@@ -1053,9 +1080,9 @@ In quiet times the videos of past matches are made too, but not posted.
   A match that can't be made is left alone for a day.
 - On a machine with one worker it waits while a session is running.
 
-### Coaching (`/shootycoach`)
+### Coaching
 
-`/shootycoach` opens a player's goal: one stat, twenty ranked games, one honest answer.
+The page **My goal** is one stat, twenty ranked games, one honest answer.
 **My review** (`coach_view.ReviewButton(match_id)`) shows one match against the player's own usual: Form, what went best and worst, the goal so far, and up to three rounds to watch again.
 `coach.py` is the pure maths, `coach_moments.py` picks the rounds, `coach_store.py` keeps goals, `coach_chart.py` draws, `coach_view.py` builds the cards and `coach_recap.py` writes the lines on a recap.
 The measurements behind the rules are in `docs/coaching-design.md`.
@@ -1064,7 +1091,7 @@ The measurements behind the rules are in `docs/coaching-design.md`.
   K/D, damage delta, KAST and survival are mostly the scoreline, so they are compared with what the player usually does when their team wins that share of the rounds, and can't be goals.
 - **A stat is always `top / bottom` summed over games** (`coach.parts`), and luck is one number per player and stat, `Usual.spread`.
   `usual.error(bottom)` is how far a game or a block strays by luck alone.
-  `/shootystats` prints the same usual, and on every range in a picture the right is better, also for a stat where less is better.
+  The stats page prints the same usual, and on every range in a picture the right is better, also for a stat where less is better.
 - **Never call luck improvement.**
   A goal freezes the usual it started from, counts the next 20 games as one block and gives one verdict at the end, and one that wasn't reached can be extended once to 40.
   Nothing is said about a block before it is complete, because stopping on a good day brings the luck back.
@@ -1077,16 +1104,17 @@ The measurements behind the rules are in `docs/coaching-design.md`.
 - **What to work on is public, like what went well.**
   Say it as something to work on, never as a joke at someone's expense, and never call one game a trend.
   Cards are written so that anybody can read them: they name the player and never say "you".
-- **A recap's lines** (`coach_recap.notes` for a match, `about` for a session; one `Note` each) are the stat furthest above usual, the one furthest below, and the goal.
+- **A recap's lines** (`coach_recap.notes` for a match, `about` for a night; one `Note` each) are the stat furthest above usual, the one furthest below, and the goal.
   A stat needs `coach.STANDOUT` spreads both with and without allowing for the scoreline, whichever stat it is, so losing badly together gives nobody a line.
   That is two or three players of five once their games are analysed.
   How a goal stands is said under its newest game only, because it is about today.
   A verdict that is due is settled there, after checking for missing games.
   Up and down differ by shape, not only by colour.
 - **A control changes the goal of whoever pressed it, never someone else's** (`coach_view._change`).
-  Custom ids carry the Discord id of the player a card is about: that player's press changes the card in place, anyone else's opens a private one of their own.
-- **My review opens privately only because five of them would flood the channel.**
-  The Post button on it and on a private goal card shows it to everyone, whatever it says.
+  Custom ids carry the Discord id of the player a card is about.
+  Their press on a private card changes it in place; a press on a posted one, and anyone else's, opens a private one of their own.
+- **Goals and reviews open privately only because five of them would flood the channel.**
+  📣 **Post** shows them to everyone, whatever they say.
 - `player_goals` is emptied from the public site state (`site_export._STATE_DROP`).
 - `coach.finding` names one condition that goes with the goal's stat, and only if it beats 95% of shuffles of the same games.
   Say "goes with", never "because of".

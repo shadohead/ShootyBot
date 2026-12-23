@@ -1,5 +1,5 @@
-"""``/shootystats``, ``/shootycompare`` and ``/shootyleaderboard``: a picture
-each, from the games that are already saved.
+"""A player's card, two players next to each other, and the leaderboard: a
+picture each, from the games that are already saved.
 
 The saved games are shown at once. Henrik is asked for the rank and the newest
 games meanwhile, and the card is drawn again when that took longer than a
@@ -30,6 +30,7 @@ from database import database_manager
 from match_awards import Award, awards
 from match_card import printable
 from match_facts import Facts
+from menu import Place
 from player_card import Entry, Fighter, Gallery, Overview, Rank
 from replay_assets import assets
 from replay_view import _card, _plain
@@ -88,11 +89,13 @@ def _nothing(player: Player) -> Optional[Built]:
     words = missing_history_text(player.data)
     if words is None and not player.games:
         words = (f"**{_plain(player.data.name)}** has no finished competitive games yet.\n"
-                 "-# `/shootytrends` shows every other mode.")
+                 "-# **Trends** in the menu shows every other mode.")
     if words is None:
         return None
     link = [discord.ui.ActionRow(LinkButton())] if not player.data.accounts else []
-    return _card(discord.ui.TextDisplay(words), *link), []
+    view = _card(discord.ui.TextDisplay(words), *link)
+    view.place = Place('stats', player.id)
+    return view, []
 
 
 async def _rank(account: dict) -> Optional[Rank]:
@@ -167,7 +170,7 @@ def _backdrop(player: Player) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# /shootystats
+# One player
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=512)
@@ -280,7 +283,9 @@ async def build_player(user_id: int, view: str, guild: Optional[discord.Guild],
     items.append(discord.ui.TextDisplay("\n".join(under)))
     items.append(discord.ui.ActionRow(*(
         PlayerButton(user_id, name, current=name == view) for name in VIEWS)))
-    return _card(*items), files
+    card = _card(*items)
+    card.place = Place('stats', user_id, view)
+    return card, files
 
 
 def player_builders(user_id: int, view: str, guild: Optional[discord.Guild],
@@ -312,7 +317,7 @@ class PlayerButton(discord.ui.DynamicItem[discord.ui.Button],
 
 
 # ---------------------------------------------------------------------------
-# /shootycompare
+# Two of them
 # ---------------------------------------------------------------------------
 
 async def build_compare(user_ids: Tuple[int, int], guild: Optional[discord.Guild],
@@ -338,7 +343,9 @@ async def build_compare(user_ids: Tuple[int, int], guild: Optional[discord.Guild
         items, "\n".join(words), version and ("compare", version, tuple(ranks)),
         Gallery(_backdrop(players[0]), [p.main for p in players]),
         player_card.render_versus, fighters, duels, facts.together(*games))
-    return _card(*items), files
+    card = _card(*items)
+    card.place = Place('versus', user_ids[1], '')
+    return card, files
 
 
 def compare_builders(user_ids: Tuple[int, int], guild: Optional[discord.Guild],
@@ -348,12 +355,9 @@ def compare_builders(user_ids: Tuple[int, int], guild: Optional[discord.Guild],
 
 
 # ---------------------------------------------------------------------------
-# /shootyleaderboard
+# The leaderboard
 # ---------------------------------------------------------------------------
 
-# Everything to rank by: its key and its name.
-BOARDS = ([(key, facts.MEASURES[key].label) for key in facts.BOARD]
-          + [(gun, gun) for gun in VALORANT_WEAPONS])
 # What a stat was called on leaderboards posted before the picture.
 _RENAMED = {"winrate": "win", "headshot": "hs", "multikill": "mk2"}
 
@@ -389,15 +393,21 @@ def _everyone(accounts: Dict[int, List[str]], details: bool
     return games, {who: _detailed(accounts[who], own) for who, own in games.items()}
 
 
+def linked_members(guild: Optional[discord.Guild]) -> Dict[int, List[str]]:
+    """The PUUIDs of everybody in a server who linked an account, by Discord id."""
+    found: Dict[int, List[str]] = {}
+    for link in database_manager.get_linked_accounts(list(database_manager.get_linked_puuids())):
+        member = guild and guild.get_member(int(link["discord_id"]))
+        if member and not member.bot:
+            found.setdefault(member.id, []).append(link["puuid"])
+    return found
+
+
 async def build_board(key: str, guild: discord.Guild, client: discord.Client,
                       live: bool = True) -> Built:
     """The server's ranking by a stat of ``player_facts.BOARD`` or a gun."""
     measure = facts.MEASURES.get(key) or facts.gun_measure(key)
-    accounts: Dict[int, List[str]] = {}
-    for link in database_manager.get_linked_accounts(list(database_manager.get_linked_puuids())):
-        member = guild.get_member(int(link["discord_id"]))
-        if member and not member.bot:
-            accounts.setdefault(member.id, []).append(link["puuid"])
+    accounts = linked_members(guild)
     if live:
         await _update_everyone(list(accounts))
     games, counted = await asyncio.to_thread(
@@ -424,9 +434,11 @@ async def build_board(key: str, guild: discord.Guild, client: discord.Client,
     else:
         items.append(discord.ui.TextDisplay(
             f"### {measure.label}\nNobody here has {facts.MIN_BOARD_GAMES} competitive games "
-            "with this yet.\n-# Link your account with `/shootylink` to be on it."))
+            "with this yet.\n-# Link your Riot account to be on it: `/shooty`, **My accounts**."))
     items += [discord.ui.ActionRow(BoardSelect(key)), discord.ui.ActionRow(GunSelect(key))]
-    return _card(*items), files
+    card = _card(*items)
+    card.place = Place('board', state=key)
+    return card, files
 
 
 def board_builders(key: str, guild: discord.Guild, client: discord.Client

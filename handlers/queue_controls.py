@@ -130,7 +130,7 @@ class QueueControls(commands.Cog):
             if action == 'end':
                 await _show(interaction, notice_layout("Session ended."))
                 await self.bot.get_cog('SessionCommands').close_session(
-                    context, interaction.guild, interaction.channel.send)
+                    context, interaction.channel, interaction.channel.send)
                 return
             await self._apply(interaction, context,
                               self._change(context, interaction.user, action, values))

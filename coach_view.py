@@ -1,10 +1,10 @@
 """The coaching cards: a review of one game, and the goal a player works on.
 
-A card is about one player and written so that anybody can read it. A review
-opens for its player alone, because five of them would flood the channel, and
-has a button that posts it for everyone. ``/shootycoach`` answers in the
-channel. What a control changes is always the goal of whoever pressed it:
-the card in place when it is theirs, otherwise a private one of their own.
+A card is about one player and written so that anybody can read it. It opens for
+its player alone, because five of them would flood the channel, and **Post** in
+the menu under it shows it to everyone. What a control changes is always the
+goal of whoever pressed it: the card in place when it is theirs, otherwise a
+private one of their own.
 
 They follow the other cards' rules: Components V2 layouts whose whole state
 lives in the controls' custom ids. A goal's progress is worked out from the
@@ -16,7 +16,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import discord
 
@@ -28,13 +28,15 @@ import coach_store
 import trends
 from database import database_manager
 from insight_view import _plural
+from menu import Place
 from replay_assets import assets
 from replay_view import ReplayState, _card, _plain, open_replay
 from round_replay import clock
 from trend_view import (PlayerData, TrendState, _timezone, build_trend_message, load_player_data,
-                        missing_history_text, post, show)
+                        missing_history_text, privately, show)
 from utils import log_error
 from valorant_client import valorant_client
+from valorant_view import LinkButton
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +45,6 @@ RECENT_FORMS = 8
 PAST_GOALS = 4
 VERDICT_GAMES = 5               # later reviews that still show an ended goal
 AWAY = timedelta(days=14)
-
-GOAL = 'goal'                   # what a share button posts, when it isn't a match
-# Where a card is, which decides the controls on it.
-PRIVATE, CHANNEL, POSTED = 'private', 'channel', 'posted'   # posted: only to look at
 
 ROLES = {'duelist': 'duelists', 'initiator': 'initiators', 'controller': 'controllers',
          'sentinel': 'sentinels'}
@@ -161,6 +159,16 @@ def _fetch_analysis(rows: Iterable[dict]) -> None:
 def _to_come(player: Player) -> int:
     """Past games the background job will still analyse."""
     return database_manager.get_analysis_progress(player.data.puuids).waiting
+
+
+def _missing(player: Player, page: str) -> Optional[Built]:
+    """What to say to a player without any history."""
+    words = missing_history_text(player.data)
+    if words is None:
+        return None
+    built = _notice(words, *([] if player.data.accounts else [LinkButton()]))
+    built[0].place = Place(page)
+    return built
 
 
 def _notice(words: str, *controls) -> Built:
@@ -341,20 +349,14 @@ def _review_alt(judged: Judged) -> str:
     return '. '.join(said) + '.'
 
 
-def _share_button(user_id: int, what: str, posted: bool) -> 'CoachButton':
-    return CoachButton('share', user_id, what, disabled=posted,
-                       **({'label': "Posted"} if posted else {}))
-
-
 async def build_review(match_id: str, user_id: int, guild: Optional[discord.Guild],
-                       client: discord.Client, place: str = PRIVATE,
-                       posted: bool = False) -> Built:
-    """How ``match_id`` went for ``user_id``. ``posted`` is for the private one
-    after it was posted. The caller has already deferred."""
+                       client: discord.Client, posted: bool = False) -> Built:
+    """How ``match_id`` went for ``user_id``. A ``posted`` one is for everyone, and
+    only to look at. The caller has already deferred."""
     player = await load_player(user_id, guild, client)
-    missing = missing_history_text(player.data)
+    missing = _missing(player, 'games')
     if missing:
-        return _notice(missing)
+        return missing
     game = next((r for r in player.data.rows if r['match_id'] == match_id), None)
     if game is None:
         return _notice("**You weren't in this match**, so there's nothing to review.",
@@ -397,7 +399,7 @@ async def build_review(match_id: str, user_id: int, guild: Optional[discord.Guil
         if chosen:
             items.append(discord.ui.Separator())
             items += [_watch(match_id, m) for m in chosen]
-    if place == POSTED:
+    if posted:
         controls = [ReviewButton(match_id), CoachButton('open', user_id)]
     else:
         if has_goal or not controls:
@@ -405,9 +407,10 @@ async def build_review(match_id: str, user_id: int, guild: Optional[discord.Guil
                                         label="My goal" if has_goal else "Pick a goal"))
         if ranked:
             controls.append(CoachButton('trends', user_id, focus or goal or trends.DEFAULT_STAT))
-        controls.append(_share_button(user_id, match_id, posted))
     items.append(discord.ui.ActionRow(*controls))
-    return _card(*items), files
+    view = _card(*items)
+    view.place = Place('games', state=match_id)
+    return view, files
 
 
 # ---------------------------------------------------------------------------
@@ -490,16 +493,15 @@ def _past_text(player: Player, shown: Optional[int]) -> str:
 
 async def build_goal(user_id: int, guild: Optional[discord.Guild], client: discord.Client,
                      pick: bool = False, start: Optional[str] = None, ask: bool = False,
-                     extend: Optional[int] = None, place: str = PRIVATE,
-                     posted: bool = False) -> Built:
+                     extend: Optional[int] = None, posted: bool = False) -> Built:
     """The player's goal, or the stats to pick one from when there is none or
     ``pick`` is set. ``start`` sets a new goal first, unless ``ask`` is set and
     that would end another one, and ``extend`` gives the goal with that id
-    twenty more games. ``posted`` is for the private card after it was posted."""
+    twenty more games. A ``posted`` one is for everyone, and only to look at."""
     player = await load_player(user_id, guild, client)
-    missing = missing_history_text(player.data)
+    missing = _missing(player, 'goal')
     if missing:
-        return _notice(missing)
+        return missing
 
     def settle():
         now = datetime.now(timezone.utc)
@@ -520,7 +522,7 @@ async def build_goal(user_id: int, guild: Optional[discord.Guild], client: disco
         return standing, pick
     standing, pick = await asyncio.to_thread(settle)
     if pick or standing is None:
-        return await _build_pick(player, standing, place)
+        return await _build_pick(player, standing, posted)
 
     saved, block = standing
     active = saved.status == coach_store.ACTIVE
@@ -556,13 +558,15 @@ async def build_goal(user_id: int, guild: Optional[discord.Guild], client: disco
         items += [discord.ui.Separator(), discord.ui.TextDisplay(past)]
     if active:
         _fetch_analysis(block.waiting)
-    items.append(discord.ui.ActionRow(*_goal_controls(player, saved, place, posted)))
-    return _card(*items), files
+    items.append(discord.ui.ActionRow(*_goal_controls(player, saved, posted)))
+    view = _card(*items)
+    view.place = Place('goal', state='')
+    return view, files
 
 
-def _goal_controls(player: Player, saved: coach_store.SavedGoal, place: str, posted: bool
+def _goal_controls(player: Player, saved: coach_store.SavedGoal, posted: bool
                    ) -> List['CoachButton']:
-    if place == POSTED:
+    if posted:
         return [CoachButton('open', player.id)]
     controls = []
     if saved.status == coach_store.ACTIVE:
@@ -571,27 +575,24 @@ def _goal_controls(player: Player, saved: coach_store.SavedGoal, place: str, pos
         if saved.status != 'improved' and saved.goal.block_games < coach.EXTENDED_GAMES:
             controls.append(CoachButton('extend', player.id, str(saved.id)))
         controls.append(CoachButton('pick', player.id))
-    if player.games:
-        controls.append(CoachButton('last', player.id))
     controls.append(CoachButton('trends', player.id, saved.goal.stat))
-    if place == PRIVATE:
-        controls.append(_share_button(player.id, GOAL, posted))
     return controls
 
 
-async def _build_pick(player: Player, standing, place: str) -> Built:
+async def _build_pick(player: Player, standing, posted: bool) -> Built:
     """The stats a goal can be about, the ones below the player's usual first."""
     found = await asyncio.to_thread(coach.standings, player.games)
     active = standing[0] if standing and standing[0].status == coach_store.ACTIVE else None
     back = [CoachButton('home', player.id)] if standing else []
-    look = place == POSTED
     name = _plain(player.data.name)
-    heading = f"### 🎯 {name} has no goal yet" if look else f"### 🎯 {name}, pick a goal"
+    heading = f"### 🎯 {name} has no goal yet" if posted else f"### 🎯 {name}, pick a goal"
     if not found:
         have = len(player.games)
-        return _notice(
+        built = _notice(
             f"{heading}\nGoals start after {coach.MIN_GOAL_GAMES} ranked games, so "
             f"there's a usual to beat. That's {coach.MIN_GOAL_GAMES - have} more.", *back)
+        built[0].place = Place('goal')
+        return built
     rows = []
     for s in found:
         better = coach.better(s.stat)
@@ -612,7 +613,7 @@ async def _build_pick(player: Player, standing, place: str) -> Built:
     alt = title + ': ' + ', '.join(
         f"{r.label} {r.shown} ({r.note})" if r.shown else f"{r.label}: {r.note.lower()}"
         for r in rows) + '.'
-    lead = heading if look else f"{heading}\nOne stat, 20 ranked games, then an honest answer."
+    lead = heading if posted else f"{heading}\nOne stat, 20 ranked games, then an honest answer."
     if active:
         played = len(standing[1].games)
         lead = (f"### 🎯 {name}, change the goal?\nThis ends {_lower(coach.stat(active.goal.stat).label)} "
@@ -622,7 +623,7 @@ async def _build_pick(player: Player, standing, place: str) -> Built:
     files = await _picture(items, alt, coach_chart.render_standings, title, tuple(rows))
     offered = [s for s in found if not active or s.stat != active.goal.stat]
     low = [s for s in offered if s.low][:3]
-    if look:
+    if posted:
         items.append(discord.ui.ActionRow(CoachButton('open', player.id, label="Set my own goal")))
         return _card(*items), files
     if low:
@@ -637,64 +638,19 @@ async def _build_pick(player: Player, standing, place: str) -> Built:
         items += [discord.ui.Separator(), discord.ui.TextDisplay(past)]
     if back:
         items.append(discord.ui.ActionRow(*back))
-    return _card(*items), files
+    view = _card(*items)
+    view.place = Place('goal')
+    return view, files
 
 
 # ---------------------------------------------------------------------------
 # Controls
 # ---------------------------------------------------------------------------
 
-async def _privately(interaction: discord.Interaction, build: Callable[[], Awaitable[Built]]
-                     ) -> None:
-    """Answer with a new message only whoever pressed can see."""
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        await post(partial(interaction.followup.send, ephemeral=True), build)
-    except Exception as e:
-        log_error("opening a coaching card", e)
-        await interaction.followup.send(
-            "Couldn't open that just now. Try again in a moment.", ephemeral=True)
-
-
-async def _review_last(interaction: discord.Interaction) -> Built:
-    player = await load_player(interaction.user.id, interaction.guild, interaction.client)
-    if not player.games:
-        return _notice(missing_history_text(player.data)
-                       or "**No ranked games yet**, so there's nothing to review.")
-    return await build_review(player.games[-1]['match_id'], interaction.user.id,
-                              interaction.guild, interaction.client)
-
-
-_posting: Set[int] = set()        # private cards whose post is under way
-
-
-async def _share(interaction: discord.Interaction, what: str) -> None:
-    """Post a private card for everyone: the goal, or the review of a match.
-    Pressing again before the button says so doesn't post it twice."""
-    build = build_goal if what == GOAL else partial(build_review, what)
-    who = interaction.user.id, interaction.guild, interaction.client
-    card = interaction.message.id
-    again = card in _posting
-    _posting.add(card)
-    try:
-        await interaction.response.defer()
-        if again:
-            return
-        try:
-            await post(interaction.followup.send, lambda: build(*who, place=POSTED))
-        except Exception as e:
-            log_error("posting a coaching card", e)
-            await interaction.followup.send("Couldn't post it just now. Try again in a moment.",
-                                            ephemeral=True)
-            return
-        try:
-            view, files = await build(*who, posted=True)
-            await interaction.edit_original_response(view=view, attachments=files)
-        except Exception as e:
-            log_error("marking a coaching card as posted", e)
-    finally:
-        if not again:
-            _posting.discard(card)
+def _open_game(interaction: discord.Interaction, match_id: str = '') -> Awaitable[None]:
+    """One of the presser's games, or their last one."""
+    return interaction.client.get_cog('MenuCommands').open(
+        interaction, Place('games', interaction.user.id, match_id))
 
 
 class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
@@ -712,8 +668,7 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(match['match_id'])
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await _privately(interaction, lambda: build_review(
-            self.match_id, interaction.user.id, interaction.guild, interaction.client))
+        await _open_game(interaction, self.match_id)
 
 
 class WatchButton(discord.ui.DynamicItem[discord.ui.Button],
@@ -748,7 +703,6 @@ _BUTTONS = {
     'work': dict(emoji='💪', style=discord.ButtonStyle.primary),
     'last': dict(label="My last game"),
     'trends': dict(label="My trend"),
-    'share': dict(label="Post", emoji='📣'),
     'home': dict(label="Back", emoji='↩️'),             # these change the card they are on
     'pick': dict(label="New goal", emoji='🎯'),
     'start': dict(style=discord.ButtonStyle.primary),
@@ -758,16 +712,16 @@ _BUTTONS = {
 
 async def _change(interaction: discord.Interaction, player: int, start: Optional[str] = None,
                   **how) -> None:
-    """Change the goal card of ``player`` in place when they are the one asking.
-    Anyone else gets a private card of their own, and is asked before a goal
-    they already have ends."""
+    """Change the goal card of ``player`` in place when they are the one asking and
+    nobody else sees it. Anyone else gets a private card of their own, and is
+    asked before a goal they already have ends."""
     user, guild, client = interaction.user.id, interaction.guild, interaction.client
     if player == user:
-        place = PRIVATE if interaction.message.flags.ephemeral else CHANNEL
-        await show(interaction, lambda: build_goal(
-            user, guild, client, start=start, place=place, **how), shared=True)
+        def build():
+            return build_goal(user, guild, client, start=start, **how)
+        await (show if interaction.message.flags.ephemeral else privately)(interaction, build)
     else:
-        await _privately(interaction, lambda: build_goal(
+        await privately(interaction, lambda: build_goal(
             user, guild, client, start=start, ask=True))
 
 
@@ -791,16 +745,14 @@ class CoachButton(discord.ui.DynamicItem[discord.ui.Button],
     async def callback(self, interaction: discord.Interaction) -> None:
         action, value = self.action, self.value
         user, guild, client = interaction.user.id, interaction.guild, interaction.client
-        if action == 'share':
-            await _share(interaction, value or GOAL)
-        elif action == 'last':
-            await _privately(interaction, lambda: _review_last(interaction))
+        if action == 'last':
+            await _open_game(interaction)
         elif action == 'trends':
             stat = value if value in trends.STATS else trends.DEFAULT_STAT
-            await _privately(interaction, lambda: build_trend_message(
+            await privately(interaction, lambda: build_trend_message(
                 TrendState(user, stat, (coach.MODE,), range='90d'), guild, client))
         elif action in ('open', 'work'):
-            await _privately(interaction, lambda: build_goal(
+            await privately(interaction, lambda: build_goal(
                 user, guild, client, start=value if action == 'work' else None, ask=True))
         else:
             await _change(interaction, self.player, pick=action == 'pick',

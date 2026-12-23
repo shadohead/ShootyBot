@@ -21,8 +21,8 @@ Every number below marked "measured" comes from the six roster players on the st
   Players are told that luck "rarely" gets that far, which stays true.
 - **Things to work on are public.**
   The first design kept lows and goals private.
-  The owner decided there is no need to shy away from showing them, so the recap shows both and `/shootycoach` answers in the channel for anyone.
-  A review still opens privately, because five of them would flood the channel, with a button to post it.
+  The owner decided there is no need to shy away from showing them, so the recap shows both.
+  A goal and a review open privately, because five of them would flood the channel, with a button to post them.
 - **A line on the recap needs 1.64 spreads, not 1.28, both with and without allowing for the scoreline, whichever stat it is.**
   Otherwise the recap would call "0.9 K/D" a high because the game was a crushing loss, and give a whole team a low for losing badly together.
   Measured on 1,750 player-games: without allowing for the scoreline in every stat, 19% of games lost by eight rounds or more had a low, against 13% of close games.
@@ -137,7 +137,7 @@ It ranks this weighted sum, where each part is the gap from the player's usual d
 
 Form always averages about 50, because the baseline moves with the player.
 It answers "was that a good game for me?".
-Goals and `/shootytrends` answer "am I getting better?".
+Goals and trends answer "am I getting better?".
 
 A player needs 60 analysed competitive games for a score.
 Below that, the review shows each stat against their usual and says how many games are left.
@@ -175,7 +175,7 @@ Two adjustments keep this fair.
 - **Closeness.**
   K/D, damage delta, KAST and survival are compared with what the player usually does in games with that share of rounds won.
 
-`/stend` says the same about the whole night, one line up and one down for each player.
+The recap of a session says the same about the whole night, one line up and one down for each player.
 Its games are added up before they are compared, each role against its own usual, so several games have less room for luck than one.
 Measured on real histories: 10% of a single game's comparisons reach the bar for a line, 12% for three games together and 14% for five.
 In made-up histories without any form it stays between 10% and 12%, so the rise comes from neighbouring games being alike.

@@ -1,6 +1,6 @@
-"""Interactive ``/shootyinsights`` message: what goes with winning, and why.
+"""The insights page: what goes with winning, and why.
 
-Where ``/shootytrends`` shows one stat over time, this card answers questions
+Where the trends page shows one stat over time, this card answers questions
 about how stats relate - to each other, to the result, and to the conditions
 of the game. One select switches between five views:
 
@@ -28,6 +28,7 @@ import chart_runtime
 import insight_chart
 import insights
 import trends
+from menu import Place
 from trend_view import (_ACCENT, _MODE_ORDER, _timezone, chart_cache_key, load_player_data,
                         missing_history_text, show)
 from utils import log_error
@@ -544,6 +545,7 @@ async def build_insight_message(state: InsightState, guild: Optional[discord.Gui
     if footer:
         card.add_item(discord.ui.TextDisplay(footer))
     view.add_item(card)
+    view.place = Place('insights', state.target_id, state.encode() if files else None)
     return view, files
 
 

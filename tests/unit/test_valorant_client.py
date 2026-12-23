@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 import sys
 import os
 
@@ -153,41 +153,6 @@ class TestAccountAPI:
                 assert result is None
             else:
                 assert result == {'puuid': 'abc'}
-
-
-class TestAccountLinking:
-    """Test account linking functionality"""
-    
-    @pytest.fixture
-    def client(self):
-        """Create a ValorantClient instance"""
-        with patch('valorant_client.HENRIK_API_KEY', ''):
-            return ValorantClient()
-    
-    @patch('data_manager.data_manager.get_user')
-    @patch.object(ValorantClient, 'get_account_info')
-    @pytest.mark.asyncio
-    async def test_link_account_success(self, mock_get_account, mock_get_user, client):
-        """Test successful account linking"""
-        # Mock user data
-        mock_user = Mock()
-        mock_user.link_valorant_account = Mock()
-        mock_get_user.return_value = mock_user
-        
-        # Mock account info
-        mock_get_account.return_value = {
-            'puuid': 'test-puuid',
-            'name': 'TestPlayer',
-            'tag': 'NA1'
-        }
-        
-        result = await client.link_account(123456789, "TestPlayer", "NA1")
-        
-        # link_account returns the account info, not just True
-        assert result is not None
-        assert result['puuid'] == 'test-puuid'
-        mock_get_account.assert_called_once_with("TestPlayer", "NA1")
-        mock_user.link_valorant_account.assert_called_once_with("TestPlayer", "NA1", "test-puuid")
 
 
 class TestWeaponKillTracking:

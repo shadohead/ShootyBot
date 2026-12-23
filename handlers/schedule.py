@@ -1,4 +1,4 @@
-"""Scheduled sessions: reading the time typed for ``/shootytime``, and
+"""Scheduled sessions: reading the time typed for ``/st``, and
 announcing "shooty time" when it comes."""
 
 import logging
@@ -55,7 +55,7 @@ def parse_schedule_time(text: str) -> int:
 
 
 class ScheduledSessions(commands.Cog):
-    """Announces sessions opened with ``/shootytime``."""
+    """Announces sessions opened with a time."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot

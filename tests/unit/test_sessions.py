@@ -1,4 +1,4 @@
-"""What counts as played in a session, and what is said about it."""
+"""Which matches make a night, and what is said about it."""
 
 import random
 from datetime import timedelta
@@ -7,9 +7,9 @@ import pytest
 
 import sessions
 from database import DatabaseManager
-from sessions import Climb, Diary, Session, climb, story, tally
+from sessions import Climb, climb, nights, story, tally
 from tests import seasons
-from tests.evenings import JUNO, KAI, MIKA, NOVA, NOW, match, session
+from tests.evenings import JUNO, MIKA, NOVA, NOW, match
 
 START = NOW - timedelta(hours=6)
 
@@ -23,55 +23,56 @@ def at(minutes):
     return START + timedelta(minutes=minutes)
 
 
-def evening(*players, end=300):
-    return Session('s', 1, 1, START, None if end is None else at(end), players)
-
-
 def row(match_id, minutes, seed=1, **changes):
     return dict(seasons.game(random.Random(seed), at(minutes), puuid=f'p{seed}'),
                 match_id=match_id, **changes)
 
 
-def played(rows, session):
-    return {m: set(found) for m, found in Diary(rows).played(session).items()}
+def played(rows):
+    """Which matches each night has, and who was there."""
+    return [(list(night.matches), night.players) for night in nights(rows)]
 
 
 # ---------------------------------------------------------------------------
-# Sessions
+# Nights
 # ---------------------------------------------------------------------------
 
-def test_a_session_nobody_ended_is_over_when_the_next_one_starts(db):
-    session(db, [NOVA, MIKA], at(0), name='first')
-    session(db, [NOVA], at(120), at(180), name='second')
-    session(db, [JUNO], at(200), name='third')
-    session(db, [KAI], at(60), name='elsewhere', channel=51)
-    third, second, first = sessions.of_channel(db, 50)
-    assert (third.id, third.end) == ('third', None)
-    assert (second.end, first.end) == (at(180), at(120))
-    assert first.players == (NOVA.id, MIKA.id) and first.started_by == NOVA.id
-    assert sessions.find(db, 'first') == first and sessions.find(db, 'gone') is None
-    assert sessions.of_channel(db, 52) == []
+def test_a_night_is_what_was_played_together():
+    rows = {1: [row('solo', 10), row('b', 90), row('a', 50), row('late', 200)],
+            2: [row('a', 50, 2), row('b', 90, 2)], 3: [row('late', 200, 3), row('own', 220, 3)]}
+    # Somebody else came along in the end, and it is still the same night.
+    assert played(rows) == [(['a', 'b', 'late'], (1, 2, 3))]
+    night, = nights(rows)
+    assert (night.start, night.last, night.last_start) == (at(50), 'late', at(200))
+    assert night.end == at(200) + rows[1][3]['rounds_played'] * sessions.ROUND
+    assert played({1: rows[1]}) == [] == played({})
 
 
-def test_only_ranked_matches_in_its_time_count():
-    rows = [row('before', -11), row('early', -9), row('last', 304), row('after', 306),
-            row('casual', 100, mode='unrated'), row('empty', 120, rounds_played=0)]
-    assert set(played({1: rows}, evening(1))) == {'early', 'last'}
-    assert set(played({1: rows}, evening(1, end=None))) == {'early', 'last', 'after'}
-    assert played({1: rows}, evening(2)) == {}
+def test_only_ranked_matches_count():
+    odd = [row('casual', 100, mode='unrated'), row('empty', 120, rounds_played=0)]
+    assert played({1: [row('a', 10), *odd], 2: [row('a', 10, 2), *odd]}) == [(['a'], (1, 2))]
 
 
-def test_what_the_queue_played_together_is_the_session():
-    """Somebody queued may play on their own before the others are there."""
-    rows = {1: [row('solo', 10), row('b', 90), row('a', 50)], 2: [row('a', 50, 2), row('b', 90, 2)]}
-    assert played(rows, evening(1, 2)) == {'a': {1, 2}, 'b': {1, 2}}
-    assert list(played(rows, evening(1, 2))) == ['a', 'b']
-    # With nothing played together, everything counts.
-    assert set(played(rows, evening(1))) == {'solo', 'a', 'b'}
-    # Meeting as enemies isn't playing together.
-    rows = {1: [row('foes', 10)], 2: [row('foes', 10, 2, team='blue'), row('own', 60, 2)]}
-    assert set(played({1: [dict(rows[1][0], team='red')], 2: rows[2]}, evening(1, 2))) == {
-        'foes', 'own'}
+def test_a_long_break_begins_another_night():
+    gap = sessions.GAP.total_seconds() / 60
+    rows = [row('a', 0), row('b', gap - 1), row('c', 2 * gap)]
+    assert played({1: rows, 2: rows}) == [(['c'], (1, 2)), (['a', 'b'], (1, 2))]
+
+
+def test_two_squads_at_once_have_a_night_each():
+    rows = {1: [row('a', 0), row('c', 50)], 2: [row('a', 0), row('c', 50)],
+            3: [row('b', 10), row('d', 60)], 4: [row('b', 10), row('d', 60)]}
+    assert played(rows) == [(['b', 'd'], (3, 4)), (['a', 'c'], (1, 2))]
+    # Somebody who changes over goes with the bigger part of the squad.
+    rows[5] = [row('a', 0), row('d', 60)]
+    assert played(rows) == [(['b', 'd'], (3, 4, 5)), (['a', 'c'], (1, 2, 5))]
+
+
+def test_meeting_as_enemies_is_not_playing_together():
+    foes = {1: [row('foes', 10, team='red')], 2: [row('foes', 10, 2, team='blue')]}
+    assert played(foes) == []
+    foes[3] = [row('foes', 10, 3, team='blue')]
+    assert played(foes) == [(['foes'], (2, 3))]
 
 
 # ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ import discord
 
 import coach_recap
 import rank_ups
-from match_squad import UnlinkedPlayer, called, puuid_of, teammates
+from match_squad import called, puuid_of, someone_to_link, teammates
 from match_view import MatchCard, headline, match_card
 from replay_posts import recap_view
 from utils import log_error, parse_henrik_timestamp
@@ -36,10 +36,12 @@ class Recap(NamedTuple):
     pending: List[Dict[str, Any]]       # of the squad, whose new rank isn't known yet
     notes: coach_recap.Notes            # what the coach says about each player
     card: Optional[MatchCard] = None
+    invite: bool = False                # somebody with them can still link an account
 
     def message(self) -> Dict[str, Any]:
         """The arguments of one send. Views and files can't be sent twice."""
-        parts = {'content': self.headline, 'embed': self.embed, 'view': recap_view(self.match_id)}
+        parts = {'content': self.headline, 'embed': self.embed,
+                 'view': recap_view(self.match_id, invite=self.invite)}
         if self.card:
             parts['file'] = discord.File(BytesIO(self.card.picture), filename="match.jpg",
                                          description=self.card.description)
@@ -199,8 +201,6 @@ def _embed(match: Dict[str, Any], squad: List[Dict[str, Any]], score: Optional[S
     for name, value in fields:
         if value:
             embed.add_field(name=name, value=value, inline=False)
-    if any(isinstance(dm['member'], UnlinkedPlayer) for dm in squad):
-        embed.set_footer(text="Use /shootylink to go by your own name here")
     return embed
 
 
@@ -236,7 +236,9 @@ async def build(match: Dict[str, Any], members: List[Dict[str, Any]], client: di
         drawn(), rank_ups.check(squad, match_id))
     score = card.played if card else _score(match, squad)
     where = metadata.get('map') or "an unknown map"
+    invite = len(squad) > len(members) > 0 and await asyncio.to_thread(
+        someone_to_link, members[0]['member'].guild, [dm['member'].id for dm in members])
     recap = Recap(_embed(match, squad, score, promoted, notes, game_number, card), match_id,
                   headline(score, where) if score else f"**Match over** on {where}",
-                  squad, promoted, pending, notes, card)
+                  squad, promoted, pending, notes, card, invite)
     return recap if card else recap.in_words()

@@ -33,7 +33,7 @@ def response(data):
 
 @pytest.mark.asyncio
 async def test_background_sync_ingests_practice_and_propagates_failure(client, db):
-    from commands.trend_commands import TrendCommands
+    from handlers.history_sync import HistorySync
     account = {'puuid': 'p1', 'username': 'A', 'tag': 'B'}
     practice = build_full_match('dm', 'p1')
     practice['metadata']['mode_id'] = 'deathmatch'
@@ -41,11 +41,11 @@ async def test_background_sync_ingests_practice_and_propagates_failure(client, d
         [practice] if params.get('mode') == 'deathmatch' else []))
     cog = MagicMock()
     with patch('valorant_client.database_manager', db), \
-            patch('commands.trend_commands.database_manager') as tracked, \
-            patch('commands.trend_commands.valorant_client', client), \
-            patch('commands.trend_commands.asyncio.sleep', AsyncMock()):
+            patch('handlers.history_sync.database_manager') as tracked, \
+            patch('handlers.history_sync.valorant_client', client), \
+            patch('handlers.history_sync.asyncio.sleep', AsyncMock()):
         tracked.get_trend_tracked_accounts.return_value = [account]
-        await TrendCommands.sync_tracked_players.coro(cog)
+        await HistorySync.sync_tracked_players.coro(cog)
         assert [r['mode'] for r in db.get_trend_rows(['p1'])] == ['deathmatch']
         client._light_sync_at.clear()
         client.get = AsyncMock(return_value=APIResponse(data={}, status_code=503))

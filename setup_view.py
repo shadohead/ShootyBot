@@ -1,7 +1,6 @@
 """``/shootysetup``: a channel's settings in one panel, with native pickers.
 
-The single-purpose commands (``/shootysetrole`` and friends) stay; this edits
-the same context fields. Every control checks the permission again when used,
+Every control checks the permission again when used,
 since a panel opened with ``$shootysetup`` is visible to the whole channel.
 """
 
@@ -38,7 +37,7 @@ def setup_layout(context, guild: discord.Guild) -> discord.ui.LayoutView:
         discord.ui.ActionRow(SetupVoice(voice)),
         discord.ui.TextDisplay("**Party size**"),
         discord.ui.ActionRow(SetupSize(size)),
-        discord.ui.Section(f"**Game** for cross-server LFG\n{game}", accessory=SetupGame()),
+        discord.ui.Section(f"**Game** played here\n{game}\n-# Match recaps only go to VALORANT channels.", accessory=SetupGame()),
         accent_colour=_ACCENT))
     return view
 
@@ -146,7 +145,7 @@ class GameModal(discord.ui.Modal, title="Which game is this channel for?"):
                                          placeholder="VALORANT")
         self.add_item(discord.ui.Label(
             text="Game name", component=self.game,
-            description="Channels with the same name share /shootylfg and /shootybeacon."))
+            description="Match recaps go to channels set to VALORANT, and never to others."))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         name = self.game.value.strip().upper()

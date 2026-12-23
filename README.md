@@ -2,27 +2,25 @@
 
 A Discord bot for getting a Valorant stack together, plus a stats site built from the same match data.
 
-- **Sessions**: `/st` posts a queue that people join with a tap, `/shootytime` opens one with a start time, and `/stend` ends it.
-  Its recap is a picture of the evening: every match, everyone's totals next to their usual, what stood out, and what it did to their rank.
-  `/shootyhistory` opens any earlier session the same way.
-- **Setup**: `/shootysetup` picks a channel's ping role, voice channel, party size and game.
-- **Stats**: `/shootystats`, `/shootytrends`, `/shootyinsights` and `/shootystack` chart how players and stacks are doing.
+- **Queue**: `/st` posts a queue that people join with a tap, and `/st 8:30 PM` opens one with a start time.
 - **Match recaps**: when a match ends, a picture tells it at a glance: the score, every round, and the squad with their numbers and an award each.
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
-  `/shootymatch` brings back the last match or an older one, with everything under it.
-- **Coaching**: `/shootycoach` lets a player pick a stat to work on and says, after 20 ranked games, whether it really improved or was just luck.
-  **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
-  The recap itself says who was far above or below their usual, how each goal stands, and who reached one.
+- **Session recaps**: when everyone is done for the night, a picture of it follows by itself: every match, everyone's totals next to their usual, what stood out, and what it did to their rank.
+- **Coaching**: **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
+  A player can pick a stat to work on, and hears after 20 ranked games whether it really improved or was just luck.
+  The recaps say who was far above or below their usual, how each goal stands, and who reached one.
 - **Round videos**: every round of a match like a broadcast for the whole stack: the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
   After each match all of them go in a thread on the recap to scroll through, and the best round won and the most telling one lost are posted under it.
   **All rounds** under any recap leads to its thread, and opens one for a match that has none.
   Videos of past matches are made in quiet times, so they are there at once.
   Videos need `ffmpeg` on the host.
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
+- **Everything else**: `/shooty`, or a button under any recap, opens a private menu: stats, games, goal, trends, what goes with winning, the stack, the leaderboard, past sessions and linked accounts.
+  Only whoever opened it sees it, until they press **Post**.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 
-`/shootyhelp` lists every command.
-Right-clicking a member and opening **Apps** shows their stats, rank and trends privately.
+There are four commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, and `/shootysetup` for a channel's ping role, voice channel, party size and game.
+Right-clicking a member and opening **Apps** shows their stats privately.
 
 ## Setup
 

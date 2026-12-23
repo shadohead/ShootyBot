@@ -1,5 +1,5 @@
 """The pictures of a session: its matches and what everyone did over them
-together, and a channel's sessions one below the other.
+together, and a server's sessions one below the other.
 
 They have the match card's look, rows included, and are read on phones as well,
 where a card is about 390 pixels wide. Everything drawn is handed in and worked
@@ -8,7 +8,7 @@ out already (``sessions``). Blocking: draw through ``chart_runtime``.
 
 from datetime import datetime
 from io import BytesIO
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, NamedTuple, Optional, Sequence, Tuple
 
 from match_card import (GOLD, HEAD, INNER, PAD, SMALL, THEM, US, WIDTH, best_of, face, glyph, head,
                         row, table_head)
@@ -19,10 +19,9 @@ from sessions import Climb, Game, Member, Night, story, tally
 TINY = SMALL - 2
 GAP = 10
 TILE = 136                      # a match, painting and all
-TILES = 20                      # the most to show; a queue nobody ends has hundreds
+TILES = 20                      # the most to show
 SQUARE = 46                     # a match in the list of sessions
 LINE = 104                      # a session in it
-SQUARES = 8                     # the most that fit
 
 
 def day(at: datetime) -> str:
@@ -151,7 +150,7 @@ def _crown(sheet: Sheet, y: int) -> None:
 
 class Entry(NamedTuple):
     day: str
-    under: str                          # when, and with how many
+    under: str                          # from when to when
     results: Tuple[Optional[bool], ...]
     agent: str                          # the best player's
 
@@ -170,8 +169,13 @@ def render_sessions(entries: Sequence[Entry], art: Gallery) -> BytesIO:
         x = 500
         for text, colour in ((str(won), US), ("-", INK2), (str(lost), THEM)):
             x += sheet.text(x, middle, text, 48, colour, True) + 10
-        shown: List[Optional[bool]] = list(entry.results[-SQUARES:])
-        x = WIDTH - PAD - 20 - len(shown) * (SQUARE + 6) + 6
+        # The newest results that fit next to the score, and how many came before.
+        end, step = WIDTH - PAD - 20, SQUARE + 6
+        fit = int((end - x - 14 + 6) // step)
+        shown = entry.results[-fit:] if len(entry.results) <= fit else entry.results[1 - fit:]
+        x = end - len(shown) * step + 6
+        if len(shown) < len(entry.results):
+            sheet.text(x - 12, middle, f"+{len(entry.results) - len(shown)}", SMALL, INK2, anchor="rm")
         for result in shown:
             _badge(sheet, result, x, middle - SQUARE / 2, SQUARE)
             x += SQUARE + 6

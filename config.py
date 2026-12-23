@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Information
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 
 # Discord Configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -34,7 +34,7 @@ VALORANT_REGION = os.getenv("VALORANT_REGION", "na")
 HENRIK_REQUESTS_PER_MINUTE = int(os.getenv("HENRIK_REQUESTS_PER_MINUTE") or "30")
 HENRIK_FOLLOW_SERVER_LIMIT = not os.getenv("HENRIK_REQUESTS_PER_MINUTE")
 
-# Stat trends (/shootytrends)
+# Stat trends
 # Calendar used to group games into days and weeks on trend charts.
 TRENDS_TIMEZONE = os.getenv("TRENDS_TIMEZONE", "US/Pacific")
 # How often the background job pulls new games for players who use trends.
@@ -76,7 +76,7 @@ VALORANT_WEAPONS = (
 # Message Templates
 MESSAGES = {
     "NO_ROLE": "-# No role to ping yet. Set one with `/shootysetup`.",
-    "COMMAND_NOT_FOUND": "Command not found. Use *$shootyhelp* for list of commands.",
+    "COMMAND_MOVED": "That's all in one place now, and only you see it:",
     "PARTY_EMPTY_SUFFIX": "sadge/{size} " + CUSTOM_EMOJI["PARTY_EMPTY"],
     "PARTY_FULL_SUFFIX": " " + CUSTOM_EMOJI["PARTY_FULL"],
     "NO_MEMBERS": "No shooty boys to mention.",

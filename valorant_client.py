@@ -159,53 +159,6 @@ class ValorantClient(BaseAPIClient):
             log_error("fetching Valorant account info", e)
             return None
     
-    async def link_account(self, discord_id: int, username: str, tag: str) -> Dict[str, Any]:
-        """Link a Discord user to a Valorant account"""
-        # Remove # if user included it
-        if tag.startswith('#'):
-            tag = tag[1:]
-        
-        # Get account info from API
-        account_info = await self.get_account_info(username, tag)
-        
-        if not account_info:
-            return {
-                'success': False,
-                'error': 'Henrik API now requires authentication. Please get an API key from https://docs.henrikdev.xyz and add it to your .env file as HENRIK_API_KEY=your_key_here'
-            }
-        
-        # Extract relevant data
-        puuid = account_info.get('puuid')
-        name = account_info.get('name', username)
-        actual_tag = account_info.get('tag', tag)
-        
-        if not puuid:
-            return {
-                'success': False,
-                'error': 'Invalid account data from API'
-            }
-        
-        data_manager.get_user(discord_id).link_valorant_account(name, actual_tag, puuid)
-
-        return {
-            'success': True,
-            'username': name,
-            'tag': actual_tag,
-            'puuid': puuid,
-            'card': account_info.get('card', {})
-        }
-    
-    async def unlink_account(self, discord_id: int) -> bool:
-        """Unlink a Discord user's Valorant account"""
-        try:
-            user = data_manager.get_user(discord_id)
-            for account in user.get_all_accounts():
-                user.remove_valorant_account(account['username'], account['tag'])
-            return True
-        except Exception as e:
-            log_error(f"unlinking account for {discord_id}", e)
-            return False
-    
     def get_linked_account(self, discord_id: int) -> Optional[Dict[str, str]]:
         """Get primary linked Valorant account for a Discord user"""
         return data_manager.get_user(discord_id).get_primary_account()
@@ -230,10 +183,6 @@ class ValorantClient(BaseAPIClient):
         
         return False
     
-    def get_playing_members(self, guild: discord.Guild) -> list:
-        """Get list of members currently playing Valorant"""
-        return [member for member in guild.members if self.is_playing_valorant(member)]
-    
     @staticmethod
     def _unwrap(response: APIResponse) -> Any:
         """Henrik API wraps payloads in a 'data' field."""
@@ -243,7 +192,7 @@ class ValorantClient(BaseAPIClient):
 
     @staticmethod
     def _usable_puuid(puuid: Optional[str]) -> Optional[str]:
-        """Return the puuid unless it's a placeholder from /shootymanuallink."""
+        """Return the puuid unless it's a placeholder, which accounts used to get without Riot's answer."""
         if puuid and not str(puuid).startswith('manual_'):
             return puuid
         return None
@@ -1282,7 +1231,7 @@ class ValorantClient(BaseAPIClient):
                     if row['extra'].get('analysis_valid') or not self._analysed(puuid, match_id):
                         entries.append((puuid, match_id, row))
                     # Keep the trend history in step: a match the tracker just
-                    # processed shows on /shootytrends without waiting for a sync.
+                    # processed shows on the trends page without waiting for a sync.
                     light = self.light_row_from_match(match_data, puuid)
                     if light:
                         light_entries.append((puuid, match_id, light))

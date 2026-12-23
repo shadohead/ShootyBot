@@ -6,10 +6,11 @@ Each of them is a dict of ``member`` (a Discord member, or a stand-in),
 ``player_data`` (their entry in the match).
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import discord
 
+from context_manager import context_manager
 from database import database_manager
 
 MIN_SQUAD = 2       # so many linked players make a match worth a recap
@@ -58,6 +59,22 @@ def teammates(match: Dict[str, Any], members: List[Dict[str, Any]]) -> List[Dict
             for p in _players(match)
             if team and (p.get('team') or '').lower() == team.lower()
             and p.get('puuid') not in ours]
+
+
+def someone_to_link(guild: Optional[discord.Guild], players: Iterable[int]) -> bool:
+    """Whether somebody who is around these players, in their queue or in voice
+    with them, has no linked account. Strangers on the team are no reason to ask."""
+    if guild is None:
+        return False
+    players, around = set(players), set()
+    for _, context in context_manager.open_queues(guild):
+        if any(user.id in players for user in context.users):
+            around |= context.users
+    for member in map(guild.get_member, players):
+        if member and member.voice and member.voice.channel:
+            around.update(member.voice.channel.members)
+    return any(not user.bot and not (database_manager.get_user(user.id) or {}).get('valorant_accounts')
+               for user in around)
 
 
 def called(player: Dict[str, Any]) -> str:

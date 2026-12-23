@@ -6,7 +6,7 @@ import pytest
 
 import match_squad
 from database import DatabaseManager
-from match_squad import called, members_in, puuid_of, teammates
+from match_squad import called, members_in, puuid_of, someone_to_link, teammates
 from tests.matches import game
 
 
@@ -74,3 +74,27 @@ def test_a_teammate_without_a_name_still_has_one():
     match = game('r')
     match['players']['all_players'][1].update(name='', puuid=None)
     assert called(teammates(match, ours(match, 'red0'))[0]) == 'Unknown'
+
+
+class Person(SimpleNamespace):
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize('queued, talking, ask', [
+    ((1, 2), (), False), ((1, 2, 3), (), True), ((3,), (), False), ((), (1, 2), False),
+    ((), (1, 3), True), ((1, 4), (2, 4), False), ((), (3,), False)])
+def test_who_is_asked_to_link_an_account(server, monkeypatch, queued, talking, ask):
+    """Members 1 and 2 played. Number 3 has no account, and 4 is a bot."""
+    for user_id in (1, 2):
+        server.link(user_id, f'red{user_id}')
+    people = {i: Person(id=i, bot=i == 4, voice=None) for i in (1, 2, 3, 4)}
+    channel = SimpleNamespace(members=[people[i] for i in talking])
+    for i in talking:
+        people[i].voice = SimpleNamespace(channel=channel)
+    queue = SimpleNamespace(users={people[i] for i in queued})
+    monkeypatch.setattr(match_squad, 'context_manager', SimpleNamespace(
+        open_queues=lambda guild: [('channel', queue)]))
+    guild = SimpleNamespace(get_member=people.get)
+    assert someone_to_link(guild, [1, 2]) == ask
+    assert server.db.get_user(3) is None                # asking about somebody adds nobody
+    assert not someone_to_link(None, [1, 2])
