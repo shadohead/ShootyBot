@@ -1,4 +1,4 @@
-"""The queue's row of emoji buttons and the private settings panel behind ⚙️.
+"""The queue's private settings panel, which ``/stsettings`` opens.
 
 This module only draws. What a control does lives in
 ``handlers/queue_controls.py``, reached through the ``QueueControls`` cog.
@@ -9,35 +9,12 @@ from typing import Any, List, Optional
 
 import discord
 
-from config import EMOJI
-
 _ACCENT = 0xFF4655
 MAX_PANEL_GUESTS = 10
 MAX_PARTY_SIZE = 20
 _MAX_LISTED = 25
 
 _SESSION_RE = r'(?P<session>[\w-]+)'
-
-
-class QueueButton(discord.ui.DynamicItem[discord.ui.Button], template=r'shooty:queue:(?P<action>[a-z]+)'):
-    """One emoji under the queue. Pressing 👍 or 5️⃣ again leaves."""
-
-    # In the order they appear. Five is all that fits on a row.
-    EMOJIS = {'join': EMOJI["THUMBS_UP"], 'fullstack': EMOJI["FULL_STACK"],
-              'repost': EMOJI["REFRESH"], 'mention': EMOJI["MENTION"], 'settings': EMOJI["SETTINGS"]}
-
-    def __init__(self, action: str) -> None:
-        self.action = action
-        super().__init__(discord.ui.Button(
-            emoji=self.EMOJIS.get(action, "❔"), style=discord.ButtonStyle.secondary,
-            custom_id=f"shooty:queue:{action}"))
-
-    @classmethod
-    async def from_custom_id(cls, interaction, item, match) -> 'QueueButton':
-        return cls(match['action'])
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.client.get_cog('QueueControls').handle_button(interaction, self.action)
 
 
 class PanelButton(discord.ui.DynamicItem[discord.ui.Button],
@@ -93,15 +70,7 @@ class PanelSelect(discord.ui.DynamicItem[discord.ui.Select],
             interaction, self.action, self.session_id, list(self.item.values))
 
 
-DYNAMIC_ITEMS = (QueueButton, PanelButton, PanelSelect)
-
-
-def queue_view() -> discord.ui.View:
-    """What goes under the queue's text."""
-    view = discord.ui.View(timeout=None)
-    for action in QueueButton.EMOJIS:
-        view.add_item(QueueButton(action))
-    return view
+DYNAMIC_ITEMS = (PanelButton, PanelSelect)
 
 
 def _last_active(context, members: List[Any]) -> str:

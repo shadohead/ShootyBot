@@ -143,7 +143,7 @@ class ShootyBot(commands.Bot):
         self._ready_lock = asyncio.Lock()
         self._party_state_ready = asyncio.Event()
         await self.load_cogs()
-        # The queue's buttons and settings, plus the help, setup and Valorant controls.
+        # The queue's settings, plus the help, setup and Valorant controls.
         self.add_dynamic_items(*QUEUE_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
                                *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
         # The views of /shootystats and the choices of /shootyleaderboard.

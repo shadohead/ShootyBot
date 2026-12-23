@@ -16,8 +16,8 @@ The bot follows a clean, modular architecture:
 - **context_manager.py**: State management with database persistence
 - **data_manager.py**: Players with their linked accounts, and queue sessions, as the rest of the bot sees them
 - **commands/**: Command cogs organized by functionality (session, party, admin, valorant)
-- **queue_view.py**: The queue's emoji buttons and the private settings panel behind ⚙️ (see "The Queue")
-- **handlers/**: Reactions (`reaction_handler.py`), the queue's text (`message_formatter.py`), the queue's buttons and settings panel (`queue_controls.py`) and start times (`schedule.py`)
+- **queue_view.py**: The private settings panel that `/stsettings` opens (see "The Queue")
+- **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`)
 - **setup_view.py / help_view.py / valorant_view.py**: The `/shootysetup` panel, the `/shootyhelp` card, and the account link form
 - **valorant_client.py**: Henrik API integration, account linking, and the stat line of each player in a match
 - **match_tracker.py**: Asks about the queues' players and finds their finished matches
@@ -108,7 +108,7 @@ For features not covered by unit tests:
 ### Discord Integration:
 - **Hybrid commands**: Use Discord.py's hybrid approach (slash + traditional prefix)
 - **Cog architecture**: Commands organized in separate cog files with `setup()` functions
-- **Emoji buttons**: `/st` posts a plain message with one row of buttons, 👍 5️⃣ 🔄 📣 ⚙️ (see "The Queue"); reacting with the first four still works
+- **Emoji reactions**: `/st` posts a plain message and the bot reacts to it with 👍 5️⃣ 🔄 📣, which people tap (see "The Queue")
 - **State management**: Per-channel context in `shooty_context_dict`
 
 ### Data Management:
@@ -247,18 +247,24 @@ in-progress session. Two cooperating mechanisms:
 
 ### The Queue (`/st`)
 
-- **Keep it a plain message: the count, the names on one line, and one row of emoji-only buttons.**
+- **Keep it a plain message: the count, the names on one line, and four reactions, 👍 5️⃣ 🔄 📣.**
   Version 3.0.0 made it a boxed card with labelled buttons, a tagline and a coloured bar; the people using it found that bigger and more burdensome, so it was undone.
-  Seeded reactions next to a ⚙️ button looked odd, so the reactions became buttons too.
-  A row holds five buttons and it is full; anything else goes in the private panel behind ⚙️.
-- **👍 and 5️⃣ toggle**: the first press joins or switches, pressing the same one again leaves.
-  The press is answered by redrawing the queue in the interaction response, which is one request.
+- **The controls are reactions, not buttons.** Versions 3.1 and 3.2 had buttons, and people asked for the reactions back.
+  Discord shows someone's own reaction at once, so nobody waits for the bot, and one made while the bot is slow or restarting is caught up later.
+  A button press shows nothing until the bot answers, and is lost after 3 seconds.
+  The other side of that: a tap always looks like it worked, so a post that moved or ended loses its reactions (`_withdraw_reactions`).
+- **Adding 👍 or 5️⃣ joins or switches, taking it off leaves.**
+- **The bot adds its reactions in the background** (`offer_reactions`), because Discord takes about a second for four and `/st` shouldn't wait.
+  Without the right to react the queue still works for anyone who adds an emoji by hand.
+- **A reaction is one request: the edit.** Use `get_partial_message`, never `fetch_message`, to edit the queue.
+  Changes are made and saved under the party lock and drawn after it, so several people reacting at once share an edit (`update_party_message`).
 - **There is no ready state.** A name is bold when that person is in a voice channel, and nothing else marks them.
-- **The ⚙️ panel lists when each person last did something with the queue** (`ShootyContext.last_active`), so stale ones are easy to spot.
+- **Everything else is in the private panel behind `/stsettings`.** A reaction can't open something only one person sees.
+- **The panel lists when each person last did something with the queue** (`ShootyContext.last_active`), so stale ones are easy to spot.
   Don't put the times on the message itself; that was tried and was too much.
   It is a `<t:...:R>` timestamp that Discord keeps current, so it needs no edits.
-  A button press, a reaction added or removed, `/stplus` and a settings change all count; joining voice doesn't.
-- **Controls are `DynamicItem`s whose custom id holds their state** (`shooty:panel:b:<action>:<session>`), registered in `bot.setup_hook`.
+  A reaction added or removed, `/stplus` and a settings change all count; joining voice doesn't.
+- **The panel's controls are `DynamicItem`s whose custom id holds their state** (`shooty:panel:b:<action>:<session>`), registered in `bot.setup_hook`.
   Nothing lives in memory, so they keep working across restarts, and a panel from an ended session is recognised.
   Discord drops an interaction after 3 seconds, so anything that has to wait for a lock defers first (`party_busy`).
   A modal must be the first response, so it can never wait.
@@ -266,7 +272,6 @@ in-progress session. Two cooperating mechanisms:
 - **Only the post that opens a session may ping the role.** Edits and reposts pass `AllowedMentions.none()`.
 - **`/shootytime` stores `scheduled_for` in the saved queue** and a 5 second loop announces it, so a restart doesn't lose it.
   The time is cleared and saved before the announcement is sent, and one more than 30 minutes late is dropped.
-- **Components V2 is permanent on a message**: a 3.0.0 card can't become plain text, so recovery reposts that queue without pinging (`repost_party_message`).
 
 ### Session persistence (restart-safe)
 - **`/st` and explicit reposts own the active message ID.** Never infer ownership
@@ -283,10 +288,10 @@ in-progress session. Two cooperating mechanisms:
   A deleted post (404) restores its matching saved snapshot without creating a
   replacement, so an explicit new `/st` remains available. A legacy deleted post
   with no snapshot also permits `/st`; permission/network errors remain pending.
-- **Concurrency:** queue commands, the queue's buttons, the settings panel and raw reactions share a per-channel
+- **Concurrency:** queue commands, the settings panel and raw reactions share a per-channel
   lock. Message edits also serialize and render the latest state after acquiring
   their lock. 🔄 reposts the queue below newer chat with mentions
-  disabled and takes the buttons off the old post. It explicitly transfers the active message ID
+  disabled and takes the reactions off the old post. It explicitly transfers the active message ID
   while retaining members, guests and session identity. Its fresh
   reaction baseline prevents a restart from treating old reactions as removals.
   Repeated READY events neither rebuild live party state nor start another match tracker.

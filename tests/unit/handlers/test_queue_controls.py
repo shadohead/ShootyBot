@@ -51,41 +51,6 @@ async def test_a_change_survives_an_expired_click(cog, world):
     assert 'Player1+2' in world.message.edit.call_args.kwargs['content']
 
 
-async def test_a_press_that_expired_still_joins(cog, world):
-    interaction = click(world, world.people[2])
-    interaction.response.edit_message.side_effect = discord.NotFound(
-        SimpleNamespace(status=404, reason='Not Found'), 'Unknown interaction')
-    await cog.handle_button(interaction, 'join')
-    assert world.db.get_party_state(123)['soloq'] == [1, 2]
-    assert 'Player2' in world.message.edit.call_args.kwargs['content']
-
-
-async def test_leaving_takes_guests_along(cog, world):
-    world.context.set_plus_ones(world.people[1], 2)
-    await cog.handle_button(click(world, world.people[1]), 'join')
-    assert world.db.get_party_state(123)['plus_ones'] == {}
-
-
-@pytest.mark.parametrize('presses, soloq, fullstack', [
-    (['join'], [1, 2], []), (['join', 'join'], [1], []),
-    (['fullstack'], [1], [2]), (['fullstack', 'fullstack'], [1], []),
-    (['fullstack', 'join'], [1, 2], []), (['join', 'fullstack'], [1], [2])])
-async def test_pressing_joins_switches_and_leaves(cog, world, presses, soloq, fullstack):
-    for action in presses:
-        await cog.handle_button(click(world, world.people[2]), action)
-    state = world.db.get_party_state(123)
-    assert (state['soloq'], state['fullstack']) == (soloq, fullstack)
-
-
-@pytest.mark.parametrize('action', ['join', 'fullstack', 'repost', 'mention'])
-async def test_an_old_post_changes_nothing(cog, world, action):
-    before = world.context.party_snapshot()
-    interaction = click(world, world.people[2], SimpleNamespace(id=5))
-    await cog.handle_button(interaction, action)
-    assert world.context.party_snapshot() == before
-    assert interaction.response.send_message.call_args.kwargs['ephemeral'] is True
-
-
 @pytest.mark.parametrize('action, values', [
     ('size', ['9']), ('kick', ['1']), ('clear', []), ('schedule', []), ('end', [])])
 async def test_a_panel_from_another_session_changes_nothing(cog, world, action, values):

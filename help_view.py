@@ -21,6 +21,7 @@ TOPICS = {
 `/sts` - Show the queue
 `/stm` - Mention everyone in the party
 `/stplus <number>` - Bring guests
+`/stsettings` - Guests, size, start time and more in one place
 `/shootytime <time>` - Start a session with a time on it
 `/stend` - End the session and post the recap
 `/shootyrestore` - Bring back the previous party
@@ -40,14 +41,15 @@ TOPICS = {
 **⚙️ Channel**
 `/shootysetup` - Role, voice channel, game and size in one place
 `/shootylfg` · `/shootybeacon <message>` - Other servers' queues"""),
-    'party': Topic("The queue", "🎉", "What each button on the queue does", """\
+    'party': Topic("The queue", "🎉", "What each reaction on the queue does", """\
 👍 I'm in
 5️⃣ Only if we full stack
-Press the same one again to leave.
+Take it off again to leave.
 
 🔄 Post the queue again at the bottom
 📣 Mention everyone in the queue
-⚙️ See who's gone quiet, and set guests, party size, start time, removing people, clearing and ending
+
+`/stsettings` - See who's gone quiet, and set guests, party size, start time, removing people, clearing and ending
 
 **Reading it**
 **3**(5)**/5** means 3 are in, 5 counting full stack only

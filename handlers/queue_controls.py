@@ -1,4 +1,4 @@
-"""What the queue's buttons and its private settings panel do.
+"""What the queue's private settings panel does.
 
 Changes follow the same order as commands and reactions: take the channel's
 party lock, change the context, save it, then draw.
@@ -11,13 +11,10 @@ from typing import List, Optional
 import discord
 from discord.ext import commands
 
-from config import MAX_SCHEDULED_HOURS, MESSAGES
+from config import MAX_SCHEDULED_HOURS
 from context_manager import context_manager
-from handlers.message_formatter import get_party_mentions
 from handlers.reaction_handler import (ensure_party_recovered, party_busy, party_lock,
-                                       party_message_lock, refresh_party_message, rendered_queue,
-                                       repost_party_message, track_session_participation,
-                                       wait_until_party_ready)
+                                       refresh_party_message, wait_until_party_ready)
 from handlers.schedule import parse_schedule_time
 from queue_view import MAX_PANEL_GUESTS, MAX_PARTY_SIZE, notice_layout, panel_layout
 
@@ -74,7 +71,7 @@ async def _show(interaction: discord.Interaction, layout: discord.ui.LayoutView)
 
 
 class QueueControls(commands.Cog):
-    """Answers the queue's buttons and the settings panel."""
+    """Opens the settings panel and answers its controls."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -95,80 +92,15 @@ class QueueControls(commands.Cog):
         context.channel = interaction.channel
         return context
 
-    async def handle_button(self, interaction: discord.Interaction, action: str) -> None:
-        """A button under the queue was pressed."""
-        if action == 'settings':
-            await self.open_panel(interaction)
-            return
-        context = await self._enter(interaction)
-        if context is None:
-            return
-        user = interaction.user
-        async with party_lock(context):
-            if not context.current_session_id or interaction.message.id != context.current_st_message_id:
-                await tell(interaction, "This queue has moved or ended. Use the newest one, or `/st`.")
-                return
-            context.touch(user)
-            if action == 'mention':
-                context_manager.save_context(context.channel_id)
-                await self._mention(interaction, context)
-            elif action == 'repost':
-                if not interaction.response.is_done():
-                    await interaction.response.defer()
-                await repost_party_message(interaction.message, context)
-            elif action in ('join', 'fullstack'):
-                joined = self._toggle(context, user, action)
-                await self._redraw_queue(interaction, context)
-                if joined:
-                    await track_session_participation(context, user)
-        await self.bot.update_status_with_queue_count()
-
-    @staticmethod
-    def _toggle(context, user, action: str) -> bool:
-        """Join, switch, or leave when it's the one they already picked."""
-        chosen = context.bot_soloq_user_set if action == 'join' else context.bot_fullstack_user_set
-        if user in chosen:
-            context.remove_user(user)
-            return False
-        context.bot_soloq_user_set.discard(user)
-        context.bot_fullstack_user_set.discard(user)
-        chosen.add(user)
-        return True
-
-    @staticmethod
-    async def _redraw_queue(interaction: discord.Interaction, context) -> None:
-        """Save, then answer the press with the updated queue: one request."""
-        context_manager.save_context(context.channel_id)
-        async with party_message_lock(context):
-            rendered = rendered_queue(context)
-            try:
-                if interaction.response.is_done():
-                    await interaction.edit_original_response(**rendered)
-                else:
-                    await interaction.response.edit_message(**rendered)
-            except discord.HTTPException as e:
-                # The press expired, but everyone else still needs to see it.
-                logger.warning("Could not answer a queue button, editing instead: %s", e)
-                await interaction.message.edit(**rendered)
-
-    @staticmethod
-    async def _mention(interaction: discord.Interaction, context) -> None:
-        mentions = get_party_mentions(context)
-        if not mentions:
-            await tell(interaction, MESSAGES["NO_MEMBERS"])
-            return
-        send = (interaction.followup.send if interaction.response.is_done()
-                else interaction.response.send_message)
-        await send(mentions, allowed_mentions=discord.AllowedMentions(
-            everyone=False, roles=False, users=True))
-
+    @discord.app_commands.command(
+        name="stsettings", description="Guests, party size, start time and more for this queue")
     async def open_panel(self, interaction: discord.Interaction) -> None:
-        """⚙️ was pressed: show the settings to that person only."""
+        """Show the settings to that person only."""
         context = await self._enter(interaction, ephemeral=True, thinking=True)
         if context is None:
             return
         if not context.current_session_id:
-            await tell(interaction, _SESSION_OVER)
+            await tell(interaction, "There's no queue here. Start one with `/st`.")
             return
         view = panel_layout(context, interaction.user)
         if interaction.response.is_done():

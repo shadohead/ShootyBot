@@ -1,6 +1,7 @@
 """The refresh reaction must repost an intact queue with usable controls."""
-from types import SimpleNamespace
+import asyncio
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import discord
@@ -14,6 +15,7 @@ from tests.unit.test_party_snapshot_recovery import world  # noqa: F401 (fixture
 @pytest.fixture
 def repost(world):
     w = world
+    reactions._background.clear()       # what a test before this one left behind
     w.message.id = discord.utils.time_snowflake(discord.utils.utcnow() - timedelta(minutes=30))
     w.context.current_st_message_id = w.message.id
     w.context.add_soloq_user(w.people[1])
@@ -22,7 +24,6 @@ def repost(world):
     assert w.cm.save_context(123)
     new_message = SimpleNamespace(id=discord.utils.time_snowflake(discord.utils.utcnow()), channel=w.channel,
                                   author=w.bot.user, reactions=[], edit=AsyncMock(),
-                                  flags=SimpleNamespace(components_v2=False),
                                   add_reaction=AsyncMock(), delete=AsyncMock())
     w.message.reply = AsyncMock(return_value=new_message)
     w.new_message = new_message
@@ -45,8 +46,7 @@ async def test_refresh_dispatch_reposts_and_transfers_controls_without_reset(rep
     mentions = w.message.reply.call_args.kwargs['allowed_mentions']
     assert 'Player1+2' in content and 'Player2' in content
     assert mentions.everyone is False and mentions.roles is False and mentions.replied_user is False
-    assert len(w.message.reply.call_args.kwargs['view'].children) == 5
-    w.new_message.add_reaction.assert_not_awaited()
+    assert 'view' not in w.message.reply.call_args.kwargs
     assert w.context.current_st_message_id == w.new_message.id
     after = w.db.get_party_state(123)
     for field in ('session_id', 'soloq', 'fullstack', 'plus_ones'):
@@ -56,7 +56,10 @@ async def test_refresh_dispatch_reposts_and_transfers_controls_without_reset(rep
         assert after[field] == expected
     assert after['message_id'] == w.new_message.id
     assert after['reaction_users'] == {}  # the replacement starts without any
-    w.message.edit.assert_awaited_once_with(view=None)   # the old post keeps its text only
+    await asyncio.gather(*reactions._background)
+    assert [c.args[0] for c in w.new_message.add_reaction.call_args_list] == ['👍', '5️⃣', '🔄', '📣']
+    w.message.clear_reactions.assert_awaited_once()      # the old post keeps its text only
+    w.message.edit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
