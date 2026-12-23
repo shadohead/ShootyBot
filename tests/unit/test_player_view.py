@@ -122,7 +122,7 @@ async def test_all_accounts_are_one_player(db):
         "mine": GOLD, "alt": dict(GOLD, tier="Iron 3", rr=7)}[puuid]
     layout, _ = await card()
     overview = db.drawn[0][1][0]
-    assert overview.recent == 20 and overview.before == 22
+    assert overview.recent == 20 and overview.behind == 42
     # The primary account's rank is on the picture, the other one's under it.
     assert overview.rank == Rank("Gold 2", 48, 19, "Platinum 1")
     assert "Iron 3, 7 RR" in shown(layout) and "Gold 2" not in shown(layout)
