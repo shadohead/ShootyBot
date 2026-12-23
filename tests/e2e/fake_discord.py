@@ -152,6 +152,7 @@ class FakeDiscord:
         self.lose_next = 0                  # answers to posts that get lost on the way
         self.once = {}                      # nonce -> the message that has it
         self.edit_delay = 0
+        self.may_manage = True              # whether the bot may remove other people's reactions
         self._ids = itertools.count(discord_now_snowflake(), 1 << 22)
         self._ws = None
         self._seq = 0
@@ -299,10 +300,19 @@ class FakeDiscord:
         message = self.messages.get(int(parts[3]))
         if message is None:
             return 404, {'code': 10008, 'message': 'Unknown Message'}
-        if len(parts) > 4:           # reactions/{emoji}[/@me]
+        if len(parts) == 5:          # reactions, all of them
+            if not self.may_manage:
+                return 403, {'code': 50013, 'message': 'Missing Permissions'}
+            for at in [at for at in self.reactors if at[0] == message['id']]:
+                del self.reactors[at]
+            return 204, None
+        if len(parts) > 5:           # reactions/{emoji}[/@me]
             reactors = self.reactors[(message['id'], parts[5])]
             if method == 'PUT':
                 reactors.append(BOT)
+                return 204, None
+            if method == 'DELETE':
+                reactors.remove(BOT)
                 return 204, None
             return 200, [self.people[uid] for uid in reactors]
         if method == 'PATCH':

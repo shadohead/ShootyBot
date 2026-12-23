@@ -63,11 +63,11 @@ class TestReactionHandler:
         mock_context_manager.get_context.return_value = ctx
 
         channel = AsyncMock()
-        channel.fetch_message = AsyncMock(return_value=AsyncMock())
         handler.bot.get_channel = Mock(return_value=channel)
 
         payload = make_raw_payload(member=Mock(id=111, name="OtherBot", bot=True))
-        assert await handler.on_raw_reaction_add(payload) is None
+        await handler.on_raw_reaction_add(payload)
+        ctx.add_soloq_user.assert_not_called()
 
     @pytest.mark.asyncio
     @patch('handlers.reaction_handler.context_manager')
@@ -113,7 +113,7 @@ class TestReactionHandler:
         message = Mock(id=555)
         message.edit = AsyncMock()
         channel = Mock()
-        channel.fetch_message = AsyncMock(return_value=message)
+        channel.get_partial_message = Mock(return_value=message)
         handler.bot.get_channel = Mock(return_value=channel)
         handler.bot.update_status_with_queue_count = AsyncMock()
 
@@ -148,7 +148,7 @@ class TestReactionHandler:
         guild.get_member = Mock(return_value=member)
         channel = Mock()
         channel.guild = guild
-        channel.fetch_message = AsyncMock(return_value=message)
+        channel.get_partial_message = Mock(return_value=message)
         handler.bot.get_channel = Mock(return_value=channel)
         handler.bot.update_status_with_queue_count = AsyncMock()
 
@@ -167,10 +167,6 @@ class TestReactionHandler:
     @patch('handlers.reaction_handler.data_manager')
     async def test_track_session_participation(self, mock_data_manager, handler):
         """Test session participation tracking"""
-        # Setup context with active session
-        mock_context = Mock()
-        mock_context.current_session_id = "session_123"
-        
         # Setup session
         mock_session = Mock()
         mock_session.session_id = "session_123"
@@ -181,7 +177,7 @@ class TestReactionHandler:
         user = Mock(id=123456789, name="TestUser")
         
         # Call the method
-        await track_session_participation(mock_context, user)
+        await track_session_participation("session_123", user)
         
         # Verify tracking occurred
         mock_session.add_participant.assert_called_once_with(123456789)
@@ -190,123 +186,25 @@ class TestReactionHandler:
     @patch('handlers.reaction_handler.data_manager')
     async def test_track_session_no_active_session(self, mock_data_manager, handler):
         """Test session tracking when no active session"""
-        # Setup context without active session
-        mock_context = Mock()
-        mock_context.current_session_id = None
-        
         user = Mock(id=123456789)
         
         # Call the method
-        await track_session_participation(mock_context, user)
+        await track_session_participation(None, user)
         
         # Verify nothing was tracked
         mock_data_manager.get_session.assert_not_called()
     
     @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.context_manager')
-    @patch('handlers.reaction_handler.repost_party_message', new_callable=AsyncMock)
-    async def test_refresh_status(self, repost, mock_cm, handler, mock_discord_message):
-        """Refresh explicitly reposts the queue with reaction controls."""
-        handler.bot.update_status_with_queue_count = AsyncMock()
-        await handler._refresh_status(mock_discord_message)
-        repost.assert_awaited_once_with(
-            mock_discord_message, mock_cm.get_context.return_value)
-        handler.bot.get_context.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.context_manager')
-    async def test_refresh_status_context_failure(self, mock_context_manager, handler):
-        """Exception propagates if context cannot be fetched"""
-        message = Mock()
-        message.channel = Mock(id=123)
-
-        mock_context_manager.get_context.side_effect = Exception("fail")
-        handler.bot.get_context = AsyncMock(return_value=AsyncMock())
-
-        with pytest.raises(Exception):
-            await handler._refresh_status(message)
-
-    @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.context_manager')
-    @patch('handlers.reaction_handler.repost_party_message', new_callable=AsyncMock)
-    async def test_refresh_status_without_session_cog(self, repost, mock_cm, handler):
-        """Refreshing the post does not depend on a command cog."""
-        handler.bot.update_status_with_queue_count = AsyncMock()
-        message = Mock()
-        await handler._refresh_status(message)
-        repost.assert_awaited_once()
-        handler.bot.get_cog.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.context_manager')
-    async def test_mention_party_no_members(self, mock_context_manager, handler, mock_discord_message):
-        """Test mention party with no members"""
-        # Setup
-        mock_context = Mock()
-        mock_context.bot_soloq_user_set = set()
-        mock_context.bot_fullstack_user_set = set()
-        mock_context_manager.get_context.return_value = mock_context
-        
-        message = mock_discord_message
-        message.channel = AsyncMock()
-        
-        # Call the method
-        await handler._mention_party(message)
-        
-        # Verify
-        message.channel.send.assert_called_once_with(MESSAGES["NO_MEMBERS"])
-    
-    @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.context_manager')
-    async def test_mention_party_with_members(self, mock_context_manager, handler, discord_member_factory, mock_discord_message):
-        """Test mention party with members"""
-        # Setup
-        user1 = discord_member_factory(user_id=111, name="User1")
-        user1.bot = False
-        user2 = discord_member_factory(user_id=222, name="User2")
-        user2.bot = False
-        bot_user = discord_member_factory(user_id=999, name="Bot")
-        bot_user.bot = True
-        
-        mock_context = Mock()
-        mock_context.bot_soloq_user_set = {user1, bot_user}
-        mock_context.bot_fullstack_user_set = {user2}
-        mock_context_manager.get_context.return_value = mock_context
-        
-        message = mock_discord_message
-        message.channel = AsyncMock()
-        
-        # Call the method
-        await handler._mention_party(message)
-        
-        # Verify - should mention only non-bot users
-        call_args = message.channel.send.call_args[0][0]
-        assert "<@111>" in call_args
-        assert "<@222>" in call_args
-        assert "<@999>" not in call_args  # Bot user should be excluded
-
-    @pytest.mark.asyncio
-    @patch('handlers.reaction_handler.context_manager')
-    async def test_mention_party_deduplicate_and_ignore_bots(self, mock_context_manager, handler):
-        """Duplicate users should be mentioned once and bots ignored"""
-        user1 = Mock(mention="<@111>", bot=False)
-        user2 = Mock(mention="<@222>", bot=False)
+    async def test_mention_party(self, handler):
+        """Everyone once, without bots, or that there is nobody."""
+        user1, user2 = Mock(mention="<@111>", bot=False), Mock(mention="<@222>", bot=False)
         bot_user = Mock(mention="<@333>", bot=True)
-
-        mock_context = Mock()
-        mock_context.bot_soloq_user_set = {user1, user2, bot_user}
-        mock_context.bot_fullstack_user_set = {user2}
-        mock_context_manager.get_context.return_value = mock_context
-
-        message = Mock()
-        message.channel = AsyncMock()
-
-        await handler._mention_party(message)
-
-        call_args = message.channel.send.call_args[0][0].split()
-        assert call_args.count("<@111>") == 1
-        assert call_args.count("<@222>") == 1
-        assert "<@333>" not in call_args
+        message = Mock(channel=AsyncMock())
+        await handler._mention_party(message, Mock(
+            bot_soloq_user_set={user1, user2, bot_user}, bot_fullstack_user_set={user2}))
+        assert sorted(message.channel.send.call_args.args[0].split()) == ["<@111>", "<@222>"]
+        await handler._mention_party(message, Mock(bot_soloq_user_set=set(), bot_fullstack_user_set=set()))
+        message.channel.send.assert_awaited_with(MESSAGES["NO_MEMBERS"])
 
 
 class TestVoiceStateUpdate:
@@ -361,9 +259,8 @@ class TestVoiceStateUpdate:
 
         message = AsyncMock()
         message.id = 777
-        channel = AsyncMock()
-        channel.guild = guild
-        channel.fetch_message.return_value = message
+        channel = Mock(guild=guild)
+        channel.get_partial_message.return_value = message
         handler.bot.get_channel.return_value = channel
 
         await handler.on_voice_state_update(
@@ -372,7 +269,7 @@ class TestVoiceStateUpdate:
             self._voice_state(Mock()),
         )
 
-        channel.fetch_message.assert_awaited_once_with(777)
+        channel.get_partial_message.assert_called_once_with(777)
         message.edit.assert_awaited_once_with(content="updated", view=ANY, allowed_mentions=ANY)
         assert context.channel == channel
         handler.bot.update_status_with_queue_count.assert_awaited_once()
@@ -441,7 +338,8 @@ class TestRestorePartyState:
 
         message = Mock()
         message.author = bot.user
-        message.flags.components_v2 = False
+        message.edit = AsyncMock()
+        message.add_reaction = AsyncMock()
         message.channel = Mock(guild=None)
         message.reactions = [self._reaction(EMOJI["THUMBS_UP"], [player, bot_user])]
 

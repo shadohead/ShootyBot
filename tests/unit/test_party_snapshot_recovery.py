@@ -24,7 +24,7 @@ def reaction(emoji, users):
     async def iterate():
         for user in users:
             yield user
-    return SimpleNamespace(emoji=emoji, users=iterate)
+    return SimpleNamespace(emoji=emoji, users=iterate, me=False)
 
 
 @pytest.fixture
@@ -37,10 +37,11 @@ def world(tmp_path, monkeypatch):
     bot = Mock()
     bot.user = player(999)
     bot.update_status_with_queue_count = AsyncMock()
-    channel = SimpleNamespace(id=123, guild=None, fetch_message=AsyncMock())
+    channel = SimpleNamespace(id=123, guild=None, fetch_message=AsyncMock(),
+                              get_partial_message=lambda mid: channel.fetch_message.return_value)
     message = SimpleNamespace(id=discord.utils.time_snowflake(discord.utils.utcnow()),
                               author=bot.user, channel=channel, reactions=[], edit=AsyncMock(),
-                              flags=SimpleNamespace(components_v2=False))
+                              add_reaction=AsyncMock(), clear_reactions=AsyncMock())
     channel.fetch_message.return_value = message
     bot.get_channel.return_value = channel
     people = {uid: player(uid) for uid in (1, 2, 3)}
@@ -133,46 +134,42 @@ async def test_failed_message_edit_still_persists_player(world):
 
 
 @pytest.mark.asyncio
-async def test_rapid_add_remove_serializes_message_fetch(world, monkeypatch):
+async def test_reacting_and_changing_your_mind_ends_up_right(world, monkeypatch):
     w = world
-    entered, release = asyncio.Event(), asyncio.Event()
-    calls = []
-    async def fetch(mid):
-        calls.append(mid)
-        if len(calls) == 1:
-            entered.set()
-            await release.wait()
-        return w.message
-    w.channel.fetch_message.side_effect = fetch
+    drawing, release = asyncio.Event(), asyncio.Event()
+
+    async def edit(**_):
+        drawing.set()
+        await release.wait()
+    w.message.edit.side_effect = edit
     handler = reactions.ReactionHandler(w.bot)
     payload = SimpleNamespace(channel_id=123, message_id=w.message.id,
                               user_id=1, member=w.people[1], emoji='👍')
     monkeypatch.setattr(reactions, 'track_session_participation', AsyncMock())
     added = asyncio.create_task(handler.on_raw_reaction_add(payload))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(drawing.wait(), 2)
     removed = asyncio.create_task(handler.on_raw_reaction_remove(payload))
     await asyncio.sleep(0)
-    assert len(calls) == 1
+    assert w.db.get_party_state(123)['soloq'] == []         # saved before it is drawn
     release.set()
     await asyncio.gather(added, removed)
     assert w.context.get_unique_user_count() == 0
-    assert w.db.get_party_state(123)['soloq'] == []
     assert 'Player1' not in w.message.edit.call_args.kwargs['content']
 
 
 @pytest.mark.asyncio
-async def test_new_session_during_fetch_rejects_old_reaction(world):
+async def test_a_failed_redraw_is_made_up_for_by_the_next(world, monkeypatch):
     w = world
-    async def fetch(mid):
-        w.context.current_st_message_id = mid + 1
-        return w.message
-    w.channel.fetch_message.side_effect = fetch
+    monkeypatch.setattr(reactions, 'track_session_participation', AsyncMock())
     handler = reactions.ReactionHandler(w.bot)
-    payload = SimpleNamespace(channel_id=123, message_id=w.message.id,
-                              user_id=1, member=w.people[1], emoji='👍')
-    assert await handler._resolve_reaction(payload) is None
-    assert w.context.get_unique_user_count() == 0
-    w.message.edit.assert_not_awaited()
+    w.message.edit.side_effect = [discord.HTTPException(
+        SimpleNamespace(status=503, reason='Unavailable'), 'retry'), None]
+    for uid in (1, 2):
+        await handler.on_raw_reaction_add(SimpleNamespace(
+            channel_id=123, message_id=w.message.id, user_id=uid, member=w.people[uid], emoji='👍'))
+    assert w.db.get_party_state(123)['soloq'] == [1, 2]
+    content = w.message.edit.call_args.kwargs['content']
+    assert 'Player1' in content and 'Player2' in content
 
 
 @pytest.mark.asyncio
@@ -323,7 +320,8 @@ async def test_new_session_immediately_displays_and_persists_starter(world, monk
     manager.create_session.return_value = SimpleNamespace(session_id='next', party_size=5)
     monkeypatch.setattr(session_module, 'data_manager', manager)
     w.context.current_session_id = None
-    new_message = SimpleNamespace(id=w.message.id + 1, edit=AsyncMock(), add_reaction=AsyncMock())
+    new_message = SimpleNamespace(id=w.message.id + 1, reactions=[], edit=AsyncMock(),
+                                  add_reaction=AsyncMock())
     w.channel.fetch_message.return_value = new_message
     ctx = SimpleNamespace(channel=w.channel, author=w.people[1], interaction=None,
                           send=AsyncMock(return_value=new_message))
@@ -334,7 +332,6 @@ async def test_new_session_immediately_displays_and_persists_starter(world, monk
     assert w.db.get_party_state(123)['soloq'] == [1]
     assert 'Player1' in ctx.send.call_args.args[0]          # finished in the first request
     new_message.edit.assert_not_awaited()
-    new_message.add_reaction.assert_not_awaited()
 
 
 @pytest.mark.asyncio

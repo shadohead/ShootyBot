@@ -9,7 +9,7 @@ import pytest
 from bot import ShootyBot
 from config import DEFAULT_MSG
 from context_manager import ShootyContext
-from handlers.reaction_handler import ReactionHandler, _rebuild_users_from_reactions
+from handlers.reaction_handler import _rebuild_users_from_reactions, update_party_message
 
 
 def player(user_id):
@@ -49,12 +49,11 @@ async def test_slow_old_edit_cannot_overwrite_new_queue():
         displayed.append(content)
 
     message = SimpleNamespace(id=100, edit=edit)
-    handler = ReactionHandler(Mock())
     context.add_soloq_user(player(1))
-    first = asyncio.create_task(handler._update_party_message(message, context))
+    first = asyncio.create_task(update_party_message(message, context))
     await asyncio.wait_for(first_started.wait(), timeout=2)
     context.add_soloq_user(player(2))
-    second = asyncio.create_task(handler._update_party_message(message, context))
+    second = asyncio.create_task(update_party_message(message, context))
     await asyncio.sleep(0)
     finish_first.set()
     await asyncio.gather(first, second)

@@ -22,9 +22,10 @@ import setup_view
 from database import DatabaseManager
 from valorant_client import valorant_client
 from tests.replays import FakeWorker, raw_match, tiny_video
-from tests.e2e.fake_discord import CHANNEL, FITNESS, ROLE, VOICE, FakeDiscord, text_of, walk
+from tests.e2e.fake_discord import BOT, CHANNEL, FITNESS, GUILD, ROLE, VOICE, FakeDiscord, text_of, walk
 
 MING, ALEX, SAM, JO, KIT, LEE = 1, 2, 3, 4, 5, 6
+EMOJIS = ['👍', '5️⃣', '🔄', '📣']
 PEOPLE = {MING: 'Ming', ALEX: 'Alex_', SAM: 'Sam', JO: 'Jo', KIT: 'Kit', LEE: 'Lee'}
 
 
@@ -130,8 +131,14 @@ async def settled(client):
     await asyncio.sleep(0.05)
 
 
-async def open_panel(server, queue, uid=MING):
-    panel = (await server.click(uid, queue, 'queue:settings'))['original']
+async def react(server, uid, queue, emoji, shows):
+    """React, and wait until the queue has a line that says so."""
+    await server.react(uid, queue, emoji)
+    await server.until(lambda: shows in lines(queue), f"{emoji} by {PEOPLE[uid]}")
+
+
+async def open_panel(server, uid=MING):
+    panel = (await server.slash(uid, 'stsettings'))['original']
     assert panel['flags'] & 64
     return panel
 
@@ -140,85 +147,95 @@ async def test_the_queue_is_a_plain_message(server, launch):
     async with launch():
         before = len(server.requests)
         queue = await open_queue(server)
-        # Deferral and one finished post. No edits, no reactions.
-        assert server.count(before) == {'POST': 2}
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
+        # Deferral, one finished post that is never edited, and a reaction each.
+        assert server.count(before) == {'POST': 2, 'PUT': 4}
         assert not queue['flags'] and not queue['embeds'] and server.pings[-1] == {ROLE}
         role, blank, count, name = lines(queue)
         assert (role, blank, count) == (f'<@&{ROLE}>', '', '**1/5**')
-        assert name == 'ming'
-        buttons = [c for c in walk(queue['components']) if c['type'] == 2]
-        assert [b['emoji']['name'] for b in buttons] == ['👍', '5️⃣', '🔄', '📣', '⚙️']
-        assert len(queue['components']) == 1 and not any(b.get('label') for b in buttons)
+        assert name == 'ming' and not queue['components']
 
 
-async def test_buttons_run_the_queue(server, launch):
+async def test_reactions_run_the_queue(server, launch):
     async with launch() as client:
         queue = await open_queue(server)
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
         await settled(client)
         before = len(server.requests)
-        await server.click(ALEX, queue, 'queue:join')
-        assert lines(queue)[-2:] == ['**2/5**', 'alex\\_, ming']
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        assert lines(queue)[-1] == 'alex\\_, ming'
         await settled(client)
-        assert server.count(before) == {'POST': 1}               # the press itself is the edit
-        await server.click(SAM, queue, 'queue:fullstack')
-        assert lines(queue)[-2:] == ['**2**(3)**/5**', 'alex\\_, ming, *sam*']
+        assert server.count(before) == {'PATCH': 1}              # nothing is looked up first
+        await react(server, SAM, queue, '5️⃣', '**2**(3)**/5**')
+        assert lines(queue)[-1] == 'alex\\_, ming, *sam*'
         await server.join_voice(ALEX)
         await server.until(lambda: '**alex\\_**, ming' in text_of(queue), "bold in voice")
-        await server.click(JO, queue, 'queue:mention')
-        assert server.pings[-1] == {MING, ALEX, SAM}
-        await server.click(ALEX, queue, 'queue:join')            # again leaves
-        assert 'alex' not in text_of(queue)
+        await server.react(JO, queue, '📣')
+        await server.until(lambda: server.pings[-1] == {MING, ALEX, SAM}, "📣 mentions the party")
+        await server.react(ALEX, queue, '👍', added=False)
+        await server.until(lambda: 'alex' not in text_of(queue), "taking it off leaves")
         await settled(client)
         assert client.db.get_party_state(CHANNEL)['soloq'] == [MING]
         session = client.contexts.get_context(CHANNEL).current_session_id
         assert set(client.db.get_session(session)['participants']) >= {ALEX, SAM}
 
 
-async def test_reactions_still_work(server, launch):
+async def test_people_reacting_at_once_share_an_edit(server, launch):
     async with launch() as client:
         queue = await open_queue(server)
-        await server.react(ALEX, queue, '👍')
-        await server.until(lambda: '**2/5**' in lines(queue), "a reaction joins")
-        await server.react(SAM, queue, '5️⃣')
-        await server.until(lambda: '**2**(3)**/5**' in lines(queue), "full stack only")
-        await server.react(ALEX, queue, '👍', added=False)
-        await server.until(lambda: 'alex' not in text_of(queue), "removing it leaves")
-        await server.react(JO, queue, '📣')
-        await server.until(lambda: {MING, SAM} in server.pings, "📣 mentions the party")
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
         await settled(client)
-        assert client.db.get_party_state(CHANNEL)['soloq'] == [MING]
-        session = client.contexts.get_context(CHANNEL).current_session_id
-        assert set(client.db.get_session(session)['participants']) >= {ALEX, SAM}
+        before, server.edit_delay = len(server.requests), 0.3
+        for uid in (ALEX, SAM, JO):
+            await server.react(uid, queue, '👍')
+        await server.until(lambda: '**4/5**' in lines(queue), "everyone")
+        await asyncio.sleep(0.5)
+        assert server.count(before) == {'PATCH': 2}
+        assert client.db.get_party_state(CHANNEL)['soloq'] == [MING, ALEX, SAM, JO]
+
+
+async def test_a_queue_works_without_the_right_to_react(server, launch):
+    async with launch():
+        server.fail_next.append(('PUT', 403))
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        assert BOT not in server.reactors[(queue['id'], '👍')]
 
 
 async def test_last_active_follows_each_person(server, launch):
     async with launch() as client:
         queue = await open_queue(server)
-        await server.react(ALEX, queue, '👍')
-        await server.until(lambda: 'alex' in text_of(queue), "joined")
+        await react(server, ALEX, queue, '👍', '**2/5**')
         await settled(client)
         long_ago = int(time.time()) - 7200
         client.contexts.get_context(CHANNEL).last_active = {MING: long_ago, ALEX: long_ago}
-        await server.click(ALEX, queue, 'queue:fullstack')
-        assert lines(queue)[-1] == '*alex\\_*, ming'             # one line, no times
-        panel = await open_panel(server, queue, SAM)             # looking changes nothing
+        await server.react(ALEX, queue, '👍', added=False)
+        await react(server, ALEX, queue, '5️⃣', '*alex\\_*, ming')   # one line, no times
+        panel = await open_panel(server, SAM)             # looking changes nothing
         assert last_active(panel, 'Ming') == long_ago            # untouched, so stale
         assert last_active(panel, 'Alex') > time.time() - 10
-        await server.click(MING, queue, 'queue:mention')
-        assert server.pings[-1] == {MING, ALEX}
+        await server.react(MING, queue, '📣')
+        await server.until(lambda: server.pings[-1] == {MING, ALEX}, "the ping")
         await settled(client)
-        assert last_active(await open_panel(server, queue), 'Ming') > time.time() - 10
+        assert last_active(await open_panel(server), 'Ming') > time.time() - 10
 
 
-async def test_repost_moves_the_queue_and_its_buttons(server, launch):
+@pytest.mark.parametrize('may_manage', [True, False])
+async def test_repost_moves_the_queue_and_its_reactions(server, launch, may_manage):
     async with launch() as client:
+        server.may_manage = may_manage
         queue = await open_queue(server)
-        await server.click(MING, queue, 'queue:repost')
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
+        await server.react(MING, queue, '🔄')
         await server.until(lambda: len(server.visible()) == 2, "posted again")
-        await settled(client)
         again = server.visible()[-1]
-        assert server.pings[-1] == set() and not queue['components']
-        await server.click(ALEX, again, 'queue:join')
+        assert server.pings[-1] == set()
+        await server.until(lambda: server.emojis(again) == EMOJIS, "the reactions move along")
+        # What other people put there takes a right the bot may not have.
+        await server.until(lambda: server.emojis(queue) == ([] if may_manage else ['🔄']), "the old ones go")
+        await react(server, ALEX, again, '👍', '**2/5**')
+        await server.react(SAM, queue, '👍')                     # the old post changes nothing
+        await settled(client)
         assert '**2/5**' in lines(again) and '**1/5**' in lines(queue)
 
 
@@ -234,7 +251,7 @@ async def test_settings_panel_changes_the_queue(server, launch):
         queue = await open_queue(server)
         await server.react(ALEX, queue, '👍')
         await server.until(lambda: 'alex' in text_of(queue), "joined")
-        panel = await open_panel(server, queue)
+        panel = await open_panel(server)
         await server.click(MING, panel, 's:guests', ['2'])
         await server.until(lambda: 'ming+2' in text_of(queue), "guests")
         await server.click(MING, panel, 's:size', ['10'])
@@ -246,7 +263,6 @@ async def test_settings_panel_changes_the_queue(server, launch):
         await server.click(MING, panel, 'b:restore')
         await server.until(lambda: 'ming+2' in text_of(queue), "undo")
         assert last_active(panel, 'Ming') > time.time() - 10
-        assert any(c.get('custom_id') == 'shooty:queue:settings' for c in walk(queue['components']))
         await settled(client)
 
 
@@ -258,7 +274,7 @@ async def test_a_busy_queue_still_answers_in_time(server, launch):
         await server.react(ALEX, queue, '👍')
         await asyncio.sleep(0.2)
         started = time.monotonic()
-        state = await server.click(MING, queue, 'queue:settings')
+        state = await server.slash(MING, 'stsettings')
         assert time.monotonic() - started < 0.8 and state['responses'][0][0] == 5
         server.edit_delay = 0
         await server.until(lambda: state['followups'] or not server.edit_delay, "panel")
@@ -268,7 +284,7 @@ async def test_a_busy_queue_still_answers_in_time(server, launch):
 async def test_a_set_time_shows_and_survives_a_restart(server, launch):
     async with launch() as client:
         queue = await open_queue(server)
-        panel = await open_panel(server, queue)
+        panel = await open_panel(server)
         kind, modal = (await server.click(MING, panel, 'b:schedule'))['responses'][0]
         assert kind == 9
         await server.submit(MING, modal, ['30', ''], message=panel)
@@ -303,7 +319,7 @@ async def test_shootytime_opens_a_timed_queue(server, launch):
 async def test_ending_leaves_nothing_to_press(server, launch, how):
     async with launch() as client:
         queue = await open_queue(server)
-        panel = await open_panel(server, queue)
+        panel = await open_panel(server)
         await settled(client)
         client.contexts.get_context(CHANNEL).scheduled_for = int(time.time()) + 3600
         if how == 'command':
@@ -313,7 +329,7 @@ async def test_ending_leaves_nothing_to_press(server, launch, how):
         await server.until(lambda: 'Session ended' in text_of(server.visible()[-1]), "the recap")
         assert 'No ranked games' in text_of(server.visible()[-1])
         assert 'sadge/5' in text_of(queue) and 'Shooty at' not in text_of(queue)
-        assert not queue['components']
+        await server.until(lambda: not server.emojis(queue), "its reactions are gone")
         assert not any(c.get('custom_id') for c in walk(server.visible()[-1]['components']))
         await server.react(ALEX, queue, '👍')                    # an ended queue stays ended
         await settled(client)
@@ -367,22 +383,26 @@ async def test_restart_catches_up_on_reactions(server, launch):
         assert '**3/5**' in lines(queue)
         now = client.contexts.get_context(CHANNEL).last_active
         assert (now[MING], now[ALEX]) == (times[MING], times[ALEX])
-        await open_panel(server, queue)
+        await settled(client)
+        assert server.reactors[(queue['id'], '👍')].count(BOT) == 1      # they were there already
 
 
-async def test_a_card_from_the_last_version_becomes_a_plain_message(server, launch):
+async def test_a_queue_with_buttons_gets_reactions(server, launch):
+    """Whoever joined with a button of version 3.1 or 3.2 stays in."""
     async with launch() as client:
         queue = await open_queue(server)
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
         await settled(client)
-    # The post as version 3.0.0 left it.
-    queue.update(content='', flags=1 << 15, components=[
-        {'type': 17, 'components': [{'type': 10, 'content': '## 1/5'}]}])
+        context = client.contexts.get_context(CHANNEL)
+        context.add_soloq_user(client.get_guild(GUILD).get_member(ALEX))
+        client.contexts.save_context(CHANNEL)
+    server.reactors.clear()
+    queue['components'] = [{'type': 1, 'components': [
+        {'type': 2, 'style': 2, 'custom_id': 'shooty:queue:join', 'emoji': {'name': '👍'}}]}]
     async with launch() as client:
-        plain = server.visible()[-1]
-        assert plain['id'] != queue['id'] and '**1/5**' in lines(plain) and not plain['flags']
-        assert text_of(queue) == '-# Queue moved down' and server.pings[-1] == set()
-        await server.react(SAM, plain, '👍')
-        await server.until(lambda: '**2/5**' in lines(plain), "the new post is live")
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
+        assert not queue['components'] and '**2/5**' in lines(queue)
+        await react(server, SAM, queue, '👍', '**3/5**')
         await settled(client)
 
 

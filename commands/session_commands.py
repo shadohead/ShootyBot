@@ -14,10 +14,9 @@ from config import MAX_SCHEDULED_HOURS, MESSAGES
 from context_manager import context_manager
 from data_manager import data_manager
 from handlers.message_formatter import get_party_mentions, party_status_message
-from handlers.reaction_handler import (refresh_party_message,
-                                       party_lock, serialized_party_command, retire_party_message)
+from handlers.reaction_handler import (offer_reactions, party_lock, refresh_party_message,
+                                       retire_party_message, serialized_party_command)
 from handlers.schedule import SCHEDULE_TIMEZONE, parse_schedule_time
-from queue_view import queue_view
 from session_view import build_list, post_recap
 from trend_view import post
 
@@ -84,7 +83,7 @@ class SessionCommands(BaseCommandCog):
         text = party_status_message(True, draft)
         if not (shooty_context.role_code or "").strip():
             text += f"\n{MESSAGES['NO_ROLE']}"
-        message = await ctx.send(text, view=queue_view())
+        message = await ctx.send(text)
         shooty_context.backup_state()
 
         # End previous session if one exists
@@ -114,6 +113,7 @@ class SessionCommands(BaseCommandCog):
         shooty_context.current_st_message_id = message.id
         shooty_context.scheduled_for = scheduled_for
         context_manager.save_context(channel_id)
+        offer_reactions(message, shooty_context)
         data_manager.get_user(ctx.author.id).increment_session_count()
 
         await self.bot.update_status_with_queue_count()
@@ -321,7 +321,7 @@ class SessionCommands(BaseCommandCog):
                 await self.send_error_embed(
                     ctx,
                     "Not in Party",
-                    "You must join the party first (press 👍 or 5️⃣ on the queue) before adding plus ones."
+                    "You must join the party first (react with 👍 or 5️⃣ on the queue) before adding plus ones."
                 )
                 return
 
