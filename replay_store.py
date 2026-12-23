@@ -1,4 +1,5 @@
-"""Compact round replays, kept after the raw match payload is evicted.
+"""Compact round replays, kept after the raw match payload is evicted, and
+where each match's rounds were posted.
 
 A replay is about 10 KB compressed, so the newest ``MAX_REPLAYS`` stay small
 next to the 50 MiB raw match cache they are built from.
@@ -7,11 +8,21 @@ next to the 50 MiB raw match cache they are built from.
 import json
 import zlib
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 from round_replay import REPLAY_VERSION, build
 from trends import parse_started_at
 
 MAX_REPLAYS = 2_000
+
+
+class Thread(NamedTuple):
+    """The thread in a server that has a match's rounds."""
+    match_id: str
+    guild_id: int
+    thread_id: int
+    posted: int                 # up to this round, as they go in playing order
+    done: bool
 
 
 def init_schema(conn):
@@ -20,6 +31,10 @@ def init_schema(conn):
         started_at TEXT NOT NULL, data BLOB NOT NULL)""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_match_replays_started "
                  "ON match_replays(started_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS round_threads (
+        match_id TEXT NOT NULL, guild_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+        posted INTEGER NOT NULL, done INTEGER NOT NULL,
+        PRIMARY KEY (match_id, guild_id)) WITHOUT ROWID""")
 
 
 def _started_at(match):
@@ -115,3 +130,40 @@ def load(db, match_id):
     if not row or row["version"] != REPLAY_VERSION:
         return None
     return json.loads(zlib.decompress(row["data"]))
+
+
+# --- threads ----------------------------------------------------------------
+
+_THREADS = "SELECT match_id, guild_id, thread_id, posted, done FROM round_threads "
+
+
+def _query(db, sql, values=()):
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            with conn:
+                return [Thread(*row[:4], bool(row[4])) for row in conn.execute(sql, values)]
+        finally:
+            conn.close()
+
+
+def save_thread(db, thread):
+    _query(db, "INSERT OR REPLACE INTO round_threads VALUES (?,?,?,?,?)", thread)
+
+
+def forget_thread(db, thread):
+    _query(db, "DELETE FROM round_threads WHERE match_id = ? AND guild_id = ?", thread[:2])
+
+
+def thread_of(db, match_id, guild_id):
+    found = _query(db, _THREADS + "WHERE match_id = ? AND guild_id = ?", (match_id, guild_id))
+    return found[0] if found else None
+
+
+def thread_by_id(db, thread_id):
+    found = _query(db, _THREADS + "WHERE thread_id = ?", (thread_id,))
+    return found[0] if found else None
+
+
+def unfinished_threads(db):
+    return _query(db, _THREADS + "WHERE NOT done")

@@ -1,11 +1,10 @@
 import logging
 import time
-from typing import Dict, Set, Optional, List, Any
-from filelock import FileLock
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 import discord
-from config import DEFAULT_SHOOTY_ROLE_CODE, DEFAULT_PARTY_SIZE, CHANNEL_DATA_FILE, DATA_DIR
+from config import DEFAULT_SHOOTY_ROLE_CODE, DEFAULT_PARTY_SIZE
 from database import database_manager
-from utils import ensure_directory_exists, log_error
+from utils import log_error
 
 class ShootyContext:
     """Manages the state for a single channel's party session"""
@@ -26,7 +25,6 @@ class ShootyContext:
 
         # Message tracking
         self.current_st_message_id: Optional[int] = None
-        self.party_started_message_id: Optional[int] = None
         self.current_session_id: Optional[str] = None
         self.reaction_users: Dict[str, Set[int]] = {}
 
@@ -79,6 +77,18 @@ class ShootyContext:
         """Note that a user just did something with the queue"""
         self.last_active[user.id] = int(time.time())
 
+    def last_used(self) -> float:
+        """When anyone last did something with the queue, in epoch seconds."""
+        times = list(self.last_active.values())
+        if self.current_st_message_id:      # queues saved before last_active existed
+            times.append(discord.utils.snowflake_time(self.current_st_message_id).timestamp())
+        return max(times, default=0)
+
+    @property
+    def users(self) -> set:
+        """Everyone in the queue"""
+        return self.bot_soloq_user_set | self.bot_fullstack_user_set
+
     def reset_users(self) -> None:
         """Clear all user sets"""
         self.last_active.clear()
@@ -101,9 +111,6 @@ class ShootyContext:
         # Remove from fullstack if they were there
         self.bot_fullstack_user_set.discard(user)
         self.bot_soloq_user_set.add(user)
-    
-    def is_soloq_user(self, user: str) -> bool:
-        return user in self.bot_soloq_user_set
     
     def remove_soloq_user(self, user: str) -> None:
         self.bot_soloq_user_set.discard(user)
@@ -266,7 +273,6 @@ class ShootyContext:
         """Serializable queue state, distinct from historical participants."""
         return {
             'message_id': self.current_st_message_id,
-            'party_started_message_id': self.party_started_message_id,
             'session_id': self.current_session_id,
             'soloq': sorted(user.id for user in self.bot_soloq_user_set),
             'fullstack': sorted(user.id for user in self.bot_fullstack_user_set),
@@ -276,35 +282,11 @@ class ShootyContext:
             'reaction_users': {emoji: sorted(ids) for emoji, ids in self.reaction_users.items()},
         }
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert persistent data to dictionary for JSON storage"""
-        return {
-            'role_code': self.role_code,
-            'game_name': self.game_name,
-            'party_max_size': self.party_max_size,
-            'voice_channel_id': self.voice_channel_id,
-            'current_st_message_id': self.current_st_message_id
-        }
-    
-    @classmethod
-    def from_dict(cls, channel_id: int, data: Dict[str, Any]) -> 'ShootyContext':
-        """Create context from dictionary data"""
-        context = cls(channel_id)
-        context.role_code = data.get('role_code', DEFAULT_SHOOTY_ROLE_CODE)
-        context.game_name = data.get('game_name')
-        context.party_max_size = data.get('party_max_size', DEFAULT_PARTY_SIZE)
-        context.voice_channel_id = data.get('voice_channel_id')
-        context.current_st_message_id = data.get('current_st_message_id')
-        return context
-
-
 class ContextManager:
     """Manages all ShootyContext instances and handles persistence"""
     
     def __init__(self) -> None:
         self.contexts = {}
-        self.lock = FileLock(f"{CHANNEL_DATA_FILE}.lock")
-        self.load_all_contexts()
     
     def get_context(self, channel_id: int) -> ShootyContext:
         """Get or create context for a channel"""
@@ -314,14 +296,14 @@ class ContextManager:
         
         return self.contexts[channel_id]
     
-    def load_all_contexts(self) -> None:
-        """Load all contexts from database (kept for compatibility)"""
-        ensure_directory_exists(DATA_DIR)
-        
-        # Contexts are now loaded on-demand from database
-        # This method is kept for compatibility
-        logging.info("Using SQLite database for context storage")
-    
+    def open_queues(self, guild: discord.Guild) -> Iterator[Tuple[Any, ShootyContext]]:
+        """A server's channels with anyone in their queue. Only looks at what is
+        loaded, which every queue in use is."""
+        for channel_id, context in list(self.contexts.items()):
+            channel = guild.get_channel(channel_id) if context.users else None
+            if channel is not None:
+                yield channel, context
+
     def load_context_data(self, channel_id: int) -> Optional[Dict[str, Any]]:
         """Load data for a specific context from database"""
         try:
@@ -376,21 +358,5 @@ class ContextManager:
                 log_error(f"saving context {channel_id} during save_all", e)
         logging.info(f"Saved {saved_count}/{len(self.contexts)} contexts")
     
-    def _write_json_atomic(self, data: Dict[str, Any]) -> bool:
-        """Write JSON data atomically (legacy method, kept for compatibility)"""
-        # This method is no longer used but kept for compatibility
-        pass
-
-
 # Global context manager instance
 context_manager = ContextManager()
-
-
-def get_shooty_context_from_channel_id(channel_id: int) -> ShootyContext:
-    """Helper function for backward compatibility"""
-    return context_manager.get_context(channel_id)
-
-
-def to_names_list(user_set: Set[str]) -> List[str]:
-    """Helper function to convert user set to list of names"""
-    return [user.name for user in user_set]

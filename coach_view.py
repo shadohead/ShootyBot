@@ -207,8 +207,10 @@ def _form(player: Player, game: dict, before: List[dict], score: Optional[int]
 
 
 def _track(c: coach.Comparison, tag: str, tone: str) -> coach_chart.Track:
+    better = coach.better(c.stat)
     return coach_chart.Track(
-        tag, tone, coach.stat(c.stat).label, c.value, c.usual, c.low, c.high,
+        tag, tone, coach.stat(c.stat).label, better * c.value, better * c.usual,
+        *sorted((better * c.low, better * c.high)),
         coach.text(c.stat, c.value),
         f"Usually {coach.brief(c.stat, c.low)} to {coach.brief(c.stat, c.high)}"
         + _where(c.stat, c.role))
@@ -277,7 +279,7 @@ def _watch(match_id: str, moment: coach_moments.Moment) -> discord.ui.Section:
         discord.ui.TextDisplay(
             f"{'🏅' if moment.good else '🔍'} **Round {moment.round}, {clock(moment.t)}**{result}\n"
             f"{moment.what}.\n-# {moment.ask}"),
-        accessory=WatchButton(match_id, moment.round, moment.step))
+        accessory=WatchButton(match_id, moment.round))
 
 
 class Judged(NamedTuple):
@@ -592,11 +594,13 @@ async def _build_pick(player: Player, standing, place: str) -> Built:
             f"there's a usual to beat. That's {coach.MIN_GOAL_GAMES - have} more.", *back)
     rows = []
     for s in found:
-        sway = s.usual.error(coach.BLOCK_GAMES * s.usual.bottom / s.usual.games)
+        better = coach.better(s.stat)
+        sway = coach.NOTABLE * s.usual.error(coach.BLOCK_GAMES * s.usual.bottom / s.usual.games)
         rows.append(coach_chart.StandingRow(
             coach.stat(s.stat).label, coach.text(s.stat, s.recent),
-            'plain' if abs(s.spreads) < 1 else 'good' if s.spreads > 0 else 'bad',
-            s.recent, s.usual.value, s.usual.value - sway, s.usual.value + sway,
+            'plain' if abs(s.spreads) < coach.NOTABLE else 'good' if s.spreads > 0 else 'bad',
+            *(better * v for v in (s.recent, s.usual.value)),
+            better * s.usual.value - sway, better * s.usual.value + sway,
             f"usual {coach.text(s.stat, s.usual.value)}"))
     ready = {s.stat for s in found}
     for key in (k for k in coach.GOALS if k not in ready):
@@ -714,18 +718,18 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
 
 class WatchButton(discord.ui.DynamicItem[discord.ui.Button],
                   template=r'shooty:coach:watch:(?P<match_id>[\w-]{1,48}):'
-                           r'(?P<round>\d{1,3}):(?P<step>\d{1,3})'):
-    """Opens one round's replay beside the review, for the same eyes only."""
+                           r'(?P<round>\d{1,3})(?::\d{1,3})?'):     # the moment, once
+    """Opens one round's video beside the review, for the same eyes only."""
 
-    def __init__(self, match_id: str, number: int, step: int) -> None:
-        self.state = ReplayState(match_id, number, step)
+    def __init__(self, match_id: str, number: int) -> None:
+        self.state = ReplayState(match_id, number)
         super().__init__(discord.ui.Button(
             label="Watch", emoji="🎬", style=discord.ButtonStyle.secondary,
-            custom_id=f"shooty:coach:watch:{match_id}:{number}:{step}"))
+            custom_id=f"shooty:coach:watch:{match_id}:{number}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(match['match_id'], int(match['round']), int(match['step']))
+        return cls(match['match_id'], int(match['round']))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)

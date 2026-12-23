@@ -61,6 +61,7 @@ async def test_start_session_creates_session(mock_context_manager, mock_data_man
         channel_id=mock_discord_context.channel.id,
         started_by=mock_discord_context.author.id,
         game_name=shooty_context.game_name,
+        party_size=shooty_context.party_max_size,
     )
     mock_context_manager.save_context.assert_any_call(mock_discord_context.channel.id)
     assert shooty_context.current_session_id == session.session_id

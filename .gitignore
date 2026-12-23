@@ -45,6 +45,7 @@ channel_data.json
 data/
 logs/
 *.log
+*.log.*
 
 # Test and coverage files
 .coverage

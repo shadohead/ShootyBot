@@ -1,61 +1,126 @@
-"""What follows a match recap: the rounds worth watching, and a thread with all
-of them to scroll through.
+"""The rounds of a match, under its recap: the two worth watching, and a thread
+with all of them to scroll through.
 
-The two rounds come first, as a silent reply under the recap. Then every round
-is posted in playing order in a public thread on the recap, several to a
-message. The videos are made once, however many channels the recap went to, and
-all of them end up in the library, so whatever anyone opens later is there.
+A match has one such thread in a server, and everything that offers its rounds
+leads there: the recap's button, the card with the two rounds and
+``/shootymatch``. After a match all of it is posted by itself. On a recap that
+has none yet, the button opens it.
 
-After a restart in the middle the thread stays as far as it got: nothing here
-is taken up again, only the videos are (``replay_filler``).
+Rounds go into the thread in playing order, several to a message, and how far it
+got is saved with every message, so after a restart it goes on where it stopped
+(``finish``). The videos all end up in the library, so whatever anyone opens
+later is there.
 """
 
 import asyncio
 import logging
+from datetime import timedelta
+from functools import partial
 from io import BytesIO
-from typing import AsyncIterator, Dict, List, NamedTuple, Optional, Set
+from typing import AsyncIterator, Dict, List, NamedTuple, Optional, Set, Tuple, Union
 
 import discord
+from discord.utils import snowflake_time, utcnow
 
+import replay_store
 import replay_video
+from coach_view import ReviewButton
+from database import database_manager
+from match_view import AdvancedStatsButton
 from replay_studio import MATCH, RECAP, studio
-from replay_view import (STARRED, AnyRoundSelect, _card, _options, _plain, _result, _tell, _title,
-                         still)
-from round_replay import HALF, Cast, Story, key_rounds, recap_rounds
-from utils import SEND_ERRORS, log_error
+from replay_view import (MISSING, ReplayState, _card, _plain, _result, _tell, _title, open_replay,
+                         picked, stars, video_item)
+from replay_view import DYNAMIC_ITEMS as CARD_ITEMS
+from round_replay import HALF, Cast, Story, recap_rounds
+from utils import SEND_ERRORS, log_error, once
+from valorant_client import valorant_client
 
 PAGE_BYTES = replay_video.MAX_BYTES     # Discord takes 10 MB, and counts more than the videos
 PAGE_ROUNDS = 10                # files in one message; also far below 40 components
 LONGEST = 150                   # letters of a headline
+AGAIN_SECONDS = 30              # before a second try with the rounds to watch
+GIVE_UP = timedelta(days=1)     # how old a thread may get before a failed try is the last
+_HAS_THREAD = 160004            # Discord's code for a message that has a thread already
 _no_threads: Set[int] = set()   # channels it has been said about
+
+# (match, server) -> its thread, while one is being opened and filled
+_posting: Dict[Tuple[str, int], 'asyncio.Future[Optional[discord.Thread]]'] = {}
 
 
 class Shown(NamedTuple):
     story: Story
     data: bytes
-    kind: str = 'mp4'
 
     @property
     def filename(self) -> str:
-        return f"round-{self.story.number}.{self.kind}"
+        return f"round-{self.story.number}.mp4"
 
 
 def _files(rounds: List[Shown]) -> List[discord.File]:
     return [discord.File(BytesIO(r.data), filename=r.filename) for r in rounds]
 
 
-def _picture(shown: Shown, map_name: str) -> discord.ui.MediaGallery:
-    return discord.ui.MediaGallery(discord.MediaGalleryItem(
-        f"attachment://{shown.filename}",
-        description=f"{_title(shown.story)} on the {map_name} map"[:1024]))
+def _url(guild_id: int, thread_id: int) -> str:
+    return f"https://discord.com/channels/{guild_id}/{thread_id}"
+
+
+def rounds_link(match_id: str, guild: discord.Guild) -> Optional[str]:
+    """Where this server can watch a match's rounds, if it can. Blocking."""
+    thread = replay_store.thread_of(database_manager, match_id, guild.id)
+    return thread and _url(guild.id, thread.thread_id)
+
+
+# ---------------------------------------------------------------------------
+# Buttons
+# ---------------------------------------------------------------------------
+
+class ReplayButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r'shooty:replay:(?P<match_id>[\w-]{1,48})'):
+    """Leads to the match's rounds, and opens their thread if there is none."""
+
+    def __init__(self, match_id: str) -> None:
+        self.match_id = match_id
+        super().__init__(discord.ui.Button(
+            label="All rounds", emoji="🎬", style=discord.ButtonStyle.secondary,
+            custom_id=f"shooty:replay:{match_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match['match_id'])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await _answer(interaction, self.match_id)
+
+
+def rounds_button(match_id: str, link: Optional[str], label: str = "All rounds"
+                  ) -> discord.ui.Item:
+    """Leads to a match's rounds. ``link`` is what ``rounds_link`` says; without
+    one, pressing it opens them."""
+    if link:
+        return discord.ui.Button(label=label, emoji="🎬", url=link)
+    button = ReplayButton(match_id)
+    button.item.label = label
+    return button
+
+
+def recap_view(match_id: Optional[str], link: Optional[str] = None) -> Optional[discord.ui.View]:
+    """The buttons under a recap, or None without a match id. ``link`` is where
+    its rounds are."""
+    if not match_id:
+        return None
+    view = discord.ui.View(timeout=None)
+    for item in (AdvancedStatsButton(match_id), ReviewButton(match_id),
+                 rounds_button(match_id, link)):
+        view.add_item(item)
+    return view
 
 
 # ---------------------------------------------------------------------------
 # The rounds to watch
 # ---------------------------------------------------------------------------
 
-def _watch_card(match_id: str, replay: dict, cast: Cast, told: List[Story], rounds: List[Shown],
-                thread: Optional[discord.Thread]) -> discord.ui.LayoutView:
+def _watch_card(match_id: str, replay: dict, cast: Cast, rounds: List[Shown],
+                link: Optional[str]) -> discord.ui.LayoutView:
     items = [discord.ui.TextDisplay(
         f"### Rounds to watch: {_plain(str(replay['map']))}, {_result(replay, cast)}")]
     for shown in rounds:
@@ -64,12 +129,9 @@ def _watch_card(match_id: str, replay: dict, cast: Cast, told: List[Story], roun
         more = ' · '.join(_plain(h) for h in story.headlines[1:3])
         items += [discord.ui.TextDisplay(
             f"{label}\n**{_title(story)}: {_plain(story.headlines[0])}**"
-            + (f"\n-# {more}" if more else '')), _picture(shown, replay['map'])]
-    stars = {s.number for s in key_rounds(told, STARRED)}
-    items.append(discord.ui.ActionRow(AnyRoundSelect(match_id, _options(told, None, stars))))
-    if thread:
-        items.append(discord.ui.ActionRow(discord.ui.Button(
-            label="All rounds", emoji="🎞️", url=thread.jump_url)))
+            + (f"\n-# {more}" if more else '')),
+            video_item(shown.filename, story, replay['map'])]
+    items.append(discord.ui.ActionRow(rounds_button(match_id, link)))
     return _card(*items)
 
 
@@ -125,22 +187,21 @@ async def _pages(replay: dict, told: List[Story], videos: Dict[int, asyncio.Task
 
 def _page_card(replay: dict, told: List[Story], page: List[Shown], opens: bool
                ) -> discord.ui.LayoutView:
-    stars = {s.number for s in key_rounds(told, STARRED)}
-    items = []
+    starred, items = stars(told), []
     heading = _heading(replay, told, page[0].story.number) if opens else None
     if heading:
         items.append(discord.ui.TextDisplay(heading))
     for shown in page:
         story = shown.story
         mark = {True: "🟩", False: "🟥", None: "⬜"}[story.won]
-        star = " ⭐" if story.number in stars else ""
+        star = " ⭐" if story.number in starred else ""
         items += [discord.ui.TextDisplay(
             f"{mark} **Round {story.number}: {_plain(story.headlines[0][:LONGEST])}**{star}"),
-            _picture(shown, replay['map'])]
+            video_item(shown.filename, story, replay['map'])]
     return _card(*items)
 
 
-def _may_open(recap: discord.Message) -> bool:
+def _may_open(recap: discord.abc.Snowflake) -> bool:
     channel = recap.channel
     if not isinstance(channel, discord.TextChannel):
         return False
@@ -149,11 +210,14 @@ def _may_open(recap: discord.Message) -> bool:
 
 
 async def _open_thread(recap: discord.Message, name: str) -> Optional[discord.Thread]:
+    """A thread on the recap, or the one it has already."""
     try:
         if _may_open(recap):
             return await recap.create_thread(name=name[:100], auto_archive_duration=1440)
         reason = "not allowed here"
     except SEND_ERRORS as e:
+        if getattr(e, 'code', None) == _HAS_THREAD:
+            return await recap.guild.fetch_channel(recap.id)
         reason = str(e)
     if recap.channel.id not in _no_threads:
         _no_threads.add(recap.channel.id)
@@ -161,8 +225,49 @@ async def _open_thread(recap: discord.Message, name: str) -> Optional[discord.Th
     return None
 
 
+async def _fill(thread: Optional[discord.Thread], replay: dict, told: List[Story],
+                videos: Dict[int, asyncio.Task], saved: Optional[replay_store.Thread]
+                ) -> Optional[replay_store.Thread]:
+    """Put the rounds in the thread, and wait for all videos also without one.
+    Returns how far it got when the rest has to be tried again (``finish``)."""
+    owed = None
+    last = _part(replay, saved.posted) if saved and saved.posted else None
+    async for page in _pages(replay, told, videos):
+        part = _part(replay, page[0].story.number)
+        opens, last = part != last, part
+        if thread:
+            try:
+                await thread.send(view=_page_card(replay, told, page, opens), files=_files(page),
+                                  silent=True, allowed_mentions=discord.AllowedMentions.none())
+                saved = saved._replace(posted=page[-1].story.number)
+                await asyncio.to_thread(replay_store.save_thread, database_manager, saved)
+            except discord.NotFound:        # somebody deleted it
+                await asyncio.to_thread(replay_store.forget_thread, database_manager, saved)
+                thread = None
+            except SEND_ERRORS as e:
+                log_error("posting rounds in a match's thread", e)
+                if isinstance(e, discord.Forbidden):
+                    await _close(saved)
+                else:
+                    owed = saved
+                thread = None
+    if thread:
+        await _close(saved)
+    return owed
+
+
+async def _close(saved: replay_store.Thread) -> None:
+    """Nothing more goes in this thread. One that got nothing is forgotten, or
+    the match's buttons would lead to an empty thread for good."""
+    if saved.posted:
+        await asyncio.to_thread(replay_store.save_thread, database_manager,
+                                saved._replace(done=True))
+    else:
+        await asyncio.to_thread(replay_store.forget_thread, database_manager, saved)
+
+
 # ---------------------------------------------------------------------------
-# Both
+# Posting
 # ---------------------------------------------------------------------------
 
 async def _made(match_id: str, replay: dict, story: Story, cast: Cast, priority: int
@@ -175,6 +280,15 @@ async def _made(match_id: str, replay: dict, story: Story, cast: Cast, priority:
         return None
 
 
+def _ask(match_id: str, replay: dict, cast: Cast, told: List[Story], first: Set[int]
+         ) -> Dict[int, asyncio.Task]:
+    """All the videos at once; the studio decides the order. Each leaves the
+    result as it is posted, so they are never all in memory for long."""
+    order = sorted((s for s in told if s.beats), key=lambda s: s.number not in first)
+    return {s.number: asyncio.create_task(_made(
+        match_id, replay, s, cast, RECAP if s.number in first else MATCH)) for s in order}
+
+
 async def _any(videos: List[asyncio.Task]) -> bool:
     for video in videos:
         if await video:
@@ -182,59 +296,211 @@ async def _any(videos: List[asyncio.Task]) -> bool:
     return False
 
 
+async def _show_best(recap: discord.Message, match_id: str, replay: dict, cast: Cast,
+                     rounds: List[Shown], link: Optional[str]) -> None:
+    """The rounds to watch, under a recap. Nothing comes back to them later, so
+    a broken connection gets a second chance here."""
+    nonce = once('best', match_id, recap.id)
+    for wait in (AGAIN_SECONDS, None):
+        try:
+            await recap.reply(view=_watch_card(match_id, replay, cast, rounds, link),
+                              files=_files(rounds), nonce=nonce, silent=True, mention_author=False)
+            return
+        except SEND_ERRORS as e:
+            log_error("posting a recap's rounds", e)
+            if wait is None or isinstance(e, (discord.Forbidden, discord.NotFound)):
+                return
+            await asyncio.sleep(wait)
+
+
 async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Guild,
-                 client: discord.Client) -> None:
-    """Post a match's rounds under its recaps and in their threads."""
-    found = await _tell(match_id, guild, client)
-    if found is None:
-        logging.info(f"No round of match {match_id} can be shown")
+                 client: discord.Client, highlights: bool = True) -> None:
+    """Post a match's rounds: all of them in a thread on the first recap that can
+    have one, and with ``highlights`` the ones to watch under every recap."""
+    key = (match_id, guild.id)
+    if key in _posting:
         return
-    replay, cast, told = found
-    picked = recap_rounds(told)
-    first = {story.number for story in picked}
-
-    # Asked for all at once; the studio decides the order. A video leaves this as
-    # soon as it is posted, so they are never all in memory for long.
-    videos = {s.number: asyncio.create_task(_made(
-        match_id, replay, s, cast, RECAP if s.number in first else MATCH)) for s in (
-            *picked, *(s for s in told if s.beats and s.number not in first))}
+    opened = _posting[key] = asyncio.get_running_loop().create_future()
+    videos: Dict[int, asyncio.Task] = {}
     try:
-        rounds = []
-        for story in picked:
-            data, kind = await videos[story.number], 'mp4'
-            if not data:                # without ffmpeg it is a still of the big moment
-                data, kind = await still(match_id, replay, story, cast, story.best), 'png'
-            if data:
-                rounds.append(Shown(story, data, kind))
-
-        # A thread for a recap only once there is a video to put in it.
-        threads: List[Optional[discord.Thread]] = [None] * len(recaps)
+        found = await _tell(match_id, guild, client)
+        if found is None:
+            logging.info(f"No round of match {match_id} can be shown")
+            return
+        replay, cast, told = found
+        best = recap_rounds(told) if highlights else []
+        videos = _ask(match_id, replay, cast, told, {s.number for s in best})
+        # Only once there is a video to put in it.
+        thread = saved = None
         if await _any(list(videos.values())):
             name = f"All rounds: {replay['map']}, {_result(replay, cast)}"
-            threads = [await _open_thread(recap, name) for recap in recaps]
-        for recap, thread in zip(recaps, threads) if rounds else ():
-            try:
-                await recap.reply(view=_watch_card(match_id, replay, cast, told, rounds, thread),
-                                  files=_files(rounds), silent=True, mention_author=False)
-            except SEND_ERRORS as e:
-                log_error("posting a recap's rounds", e)
-        del rounds
+            for recap in recaps:
+                thread = thread or await _open_thread(recap, name)
+        if thread:
+            # One of ours that isn't saved is from before they were, and is full.
+            # Anybody else's is for talking about the match, so the rounds fit in.
+            full = thread.owner_id == client.user.id and thread.message_count > 0
+            saved = replay_store.Thread(match_id, guild.id, thread.id, 0, full)
+            await asyncio.to_thread(replay_store.save_thread, database_manager, saved)
+        opened.set_result(thread)
 
-        last = None
-        async for page in _pages(replay, told, videos):
-            part = _part(replay, page[0].story.number)
-            opens, last = part != last, part
-            for i, thread in enumerate(threads):
-                try:
-                    if thread:
-                        await thread.send(view=_page_card(replay, told, page, opens),
-                                          files=_files(page), silent=True,
-                                          allowed_mentions=discord.AllowedMentions.none())
-                except (discord.NotFound, discord.Forbidden) as e:      # deleted, or locked
-                    log_error("posting all rounds of a match, so the rest is left out", e)
-                    threads[i] = None
-                except SEND_ERRORS as e:
-                    log_error("posting some rounds of a match", e)
+        link = _url(guild.id, thread.id) if thread else None
+        rounds = [Shown(s, data) for s, data in [(s, await videos[s.number]) for s in best] if data]
+        for recap in recaps if highlights else ():
+            if link:
+                await _lead_there(recap, match_id, link)
+            if rounds:
+                await _show_best(recap, match_id, replay, cast, rounds, link)
+        del rounds
+        if not (saved and saved.done):
+            await _fill(thread, replay, told, videos, saved)
+    except Exception as e:
+        log_error("posting the rounds of a match", e)
     finally:
-        for video in videos.values():
-            video.cancel()
+        _end(key, opened, videos)
+
+
+def _end(key: Tuple[str, int], opened: asyncio.Future, videos: Dict[int, asyncio.Task]) -> None:
+    del _posting[key]
+    if not opened.done():
+        opened.set_result(None)
+    for video in videos.values():
+        video.cancel()
+
+
+async def _lead_there(recap: Union[discord.Message, discord.PartialMessage], match_id: str,
+                      link: Optional[str]) -> None:
+    """Make the recap's button a plain link, one tap instead of two, or without
+    a link the button that opens a thread."""
+    try:
+        await recap.edit(view=recap_view(match_id, link))
+    except SEND_ERRORS as e:
+        log_error("linking a recap to its rounds", e)
+
+
+async def thread_deleted(thread_id: int, channel: Optional[discord.TextChannel]) -> None:
+    """Forget a thread somebody deleted, so its recap can open another."""
+    saved = await asyncio.to_thread(replay_store.thread_by_id, database_manager, thread_id)
+    if saved is None:
+        return
+    await asyncio.to_thread(replay_store.forget_thread, database_manager, saved)
+    if channel is not None:             # a thread has the id of the message it is on
+        await _lead_there(channel.get_partial_message(thread_id), saved.match_id, None)
+
+
+async def finish(client: discord.Client) -> None:
+    """Go on with the threads that a restart or an error cut short. After a day
+    the first try that fails is the last, as each makes and uploads the rounds."""
+    for saved in await asyncio.to_thread(replay_store.unfinished_threads, database_manager):
+        guild, key = client.get_guild(saved.guild_id), (saved.match_id, saved.guild_id)
+        if guild is None or key in _posting:
+            continue
+        opened = _posting[key] = asyncio.get_running_loop().create_future()
+        videos: Dict[int, asyncio.Task] = {}
+        try:
+            thread = await _existing(saved, guild)
+            opened.set_result(thread)
+            found = thread and await _tell(saved.match_id, guild, client)
+            if thread and not found:
+                await _close(saved)
+            if found:
+                replay, cast, told = found
+                left = [s for s in told if s.number > saved.posted]
+                videos = _ask(saved.match_id, replay, cast, left, set())
+                owed = await _fill(thread, replay, told, videos, saved)
+                if owed and utcnow() - snowflake_time(owed.thread_id) > GIVE_UP:
+                    await _close(owed)
+        except Exception as e:
+            log_error("finishing the thread of a match", e)
+        finally:
+            _end(key, opened, videos)
+
+
+async def _existing(saved: replay_store.Thread, guild: discord.Guild) -> Optional[discord.Thread]:
+    """The thread itself, or None when it is gone."""
+    try:
+        return guild.get_thread(saved.thread_id) or await guild.fetch_channel(saved.thread_id)
+    except (discord.NotFound, discord.Forbidden):
+        await asyncio.to_thread(replay_store.forget_thread, database_manager, saved)
+        return None
+
+
+async def find_rounds(match_id: str, guild: Optional[discord.Guild]) -> Optional[str]:
+    """Where a match's rounds are, or will be in a moment."""
+    if guild is None:
+        return None
+    if (match_id, guild.id) in _posting:
+        thread = await asyncio.shield(_posting[match_id, guild.id])
+    else:
+        saved = await asyncio.to_thread(replay_store.thread_of, database_manager, match_id, guild.id)
+        thread = saved and await _existing(saved, guild)
+    return _url(guild.id, thread.id) if thread else None
+
+
+# ---------------------------------------------------------------------------
+# Answering
+# ---------------------------------------------------------------------------
+
+async def _answer(interaction: discord.Interaction, match_id: str, number: int = 0) -> None:
+    """Take whoever asked to the match's rounds. Where there can't be a thread,
+    show one round with the way to the others, to everyone who sees the button."""
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    message, guild, client = interaction.message, interaction.guild, interaction.client
+    say, work = partial(interaction.followup.send, ephemeral=True), None
+    # A card can be about many matches, and a message can have only one thread.
+    is_recap = not message.flags.components_v2
+    try:
+        link = None if number else await find_rounds(match_id, guild)
+        if link is None:
+            if await valorant_client.get_replay(match_id) is None:
+                await say(MISSING)
+                return
+            if not replay_video.available():
+                await say("Videos can't be made right now.")
+                return
+            if is_recap and not number and _may_open(message):
+                work = asyncio.create_task(
+                    follow([message], match_id, guild, client, highlights=False))
+                await asyncio.sleep(0)          # it has begun after this
+                link = await find_rounds(match_id, guild)
+        if link:
+            view = discord.ui.View()
+            view.add_item(rounds_button(match_id, link))
+            await say("Every round of this match is in its thread.", view=view)
+            if is_recap:
+                await _lead_there(message, match_id, link)
+        elif message.flags.ephemeral:
+            await open_replay(say, ReplayState(match_id, number), guild, client)
+        else:
+            async def send(**card):
+                sent = await message.reply(silent=True, mention_author=False, **card)
+                await interaction.delete_original_response()    # the private "thinking"
+                return sent
+            await open_replay(send, ReplayState(match_id, number), guild, client)
+    except Exception as e:
+        log_error("opening a match's rounds", e)
+        await say("Couldn't open the rounds. Try again in a moment.")
+    finally:
+        if work:
+            await work
+
+
+class AnyRoundSelect(discord.ui.DynamicItem[discord.ui.Select],
+                     template=r'shooty:replay-any:(?P<match_id>[\w-]{1,48})'):
+    """The menu on rounds to watch posted before there were threads."""
+
+    def __init__(self, match_id: str) -> None:
+        self.match_id = match_id
+        super().__init__(discord.ui.Select(
+            custom_id=f"shooty:replay-any:{match_id}",
+            options=[discord.SelectOption(label="Round", value="0")]))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match['match_id'])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await _answer(interaction, self.match_id, picked(interaction))
+
+
+DYNAMIC_ITEMS = (*CARD_ITEMS, ReplayButton, AnyRoundSelect)

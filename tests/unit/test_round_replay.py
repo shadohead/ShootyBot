@@ -82,8 +82,6 @@ def test_the_last_death_cannot_be_untraded():
 
 def test_self_deaths_and_team_kills_are_deaths_but_nobodys_kill():
     told = story((5, 'red0', 'red0'), (6, 'blue1', 'blue0'), (7, 'red1', 'blue1'))
-    assert [b.text for b in told.beats[:2]] == [
-        'ming (Jett) died', 'Enemy Jett was killed by enemy Omen, on their own team']
     assert (told.beats[1].us, told.beats[1].them) == (4, 4)
     assert tags(told.beats[0]) == [] and tags(told.beats[2]) == ['First blood']
 
@@ -168,8 +166,6 @@ def test_players_who_never_linked_go_by_their_in_game_name():
     cast = Cast(replay, NAMES, others={p[0]: p[3] for p in replay['players'] if p[0] != 'blue0'})
     told = tell(replay, 1, cast)
     # Neither a name's own spelling nor whose player it is gets lost.
-    assert told.beats[0].text == 'riot-red2 (Sova) killed enemy Jett with Vandal, headshot'
-    assert told.beats[1].text == 'Enemy riot-blue4 (Raze) killed ming (Jett) with Vandal, headshot'
     assert '1v4: riot-red4' in tags(told.beats[4])
     assert 'riot-red4 lost the 1v4' in told.headlines
     assert 'Ace by enemy riot-blue4' in told.headlines
@@ -180,9 +176,6 @@ def test_a_player_without_a_name_goes_by_their_agent():
     raw = raw_match(('red', (5, 'red0', 'blue0')))
     del raw['players']['all_players'][1]['name']
     assert build(raw)['players'][1] == ['red1', 'Omen', 'red', None]
-    told = story((5, 'red2', 'blue0'), (6, 'red0', 'blue1'))
-    assert told.beats[0].text == 'Teammate Sova killed enemy Jett with Vandal, headshot'
-    assert told.beats[1].text == 'ming (Jett) killed enemy Omen with Vandal, headshot'
     # Both teams can have a Raze, so a phrase always says whose.
     told = story(*((i + 1, 'blue4', f'red{i}') for i in range(5)), winner='blue')
     assert '1v5: our Raze' in tags(told.beats[3])
@@ -241,7 +234,7 @@ def test_the_story_carries_the_score_the_buys_and_running_totals():
     assert second.tally[1] == (0, 0, 1)                     # red1 assisted red0
     assert buy_type(first, range(5)) == (19500, 'Pistol')
     assert buy_type(second, range(5)) == (19500, 'Semi-buy')
-    assert second.beats[0].headshot and second.beats[0].text.endswith('with Vandal, headshot')
+    assert second.beats[0].headshot and second.beats[0].weapon == 'Vandal'
 
 
 def test_totals_are_unknown_after_a_round_with_an_untimed_kill():
@@ -259,7 +252,7 @@ def test_dying_in_the_explosion_is_not_a_death_but_falling_is():
     fall, blast = (e for e in replay['rounds'][0]['e'] if e['k'] == 'kill')
     assert 'w' not in fall and blast['w'] == SPIKE
     boom, after = stories(replay, Cast(replay, NAMES))
-    assert boom.beats[2].text == 'Enemy Jett died to the spike'
+    assert (boom.beats[2].victim, boom.beats[2].weapon) == (5, SPIKE)
     assert after.tally[5] == (0, 0, 0) and after.tally[6] == (0, 1, 0)
 
 

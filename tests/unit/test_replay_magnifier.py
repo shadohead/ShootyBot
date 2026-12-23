@@ -32,9 +32,9 @@ def magnifiers(*kills, others=()):
     """A round of (ms, killer's spot, victim's spot) kills, a new pair each time."""
     beats, where = [], {}
     for n, (t, killer, victim) in enumerate(kills):
-        beats.append(Beat(t, 'kill', 2 * n, 2 * n + 1, '', None, 5, 5, (), None, None, frozenset()))
+        beats.append(Beat(t, 'kill', 2 * n, 2 * n + 1, None, 5, 5, (), None, None, frozenset()))
         where[t] = {2 * n: killer, 2 * n + 1: victim}
-    story = Story(1, True, None, tuple(beats), (), 0, 0, kills[-1][0], '', (0, 0), None, None, False)
+    story = Story(1, True, None, tuple(beats), (), 0, kills[-1][0], '', (0, 0), None, None, False)
     pace = Pace(story)
     return Magnifiers(story, pace, Tracks(where, {20 + i: at for i, at in enumerate(others)})), pace
 

@@ -1,7 +1,6 @@
 """Common utilities for ShootyBot."""
 
-import os
-import json
+import hashlib
 import logging
 from datetime import datetime, timezone
 from typing import Optional, Any, Callable, Awaitable, TypeVar
@@ -15,39 +14,11 @@ from functools import wraps
 SEND_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 
 
-# Time Utilities
-def get_utc_timestamp() -> str:
-    """Get current UTC timestamp in ISO format."""
-    return datetime.now(timezone.utc).isoformat()
-
-
-def get_timestamp_string() -> str:
-    """Get timestamp string for file names (YYYYMMDD_HHMMSS)."""
-    return datetime.now().strftime('%Y%m%d_%H%M%S')
-
-
-def format_time_for_display(dt: datetime, format_str: str = '%I:%M %p') -> str:
-    """Format datetime for user display."""
-    return dt.strftime(format_str)
-
-
-def format_time_ago(dt: datetime) -> str:
-    """Format datetime as 'X minutes/hours/days ago'."""
-    now = datetime.now(timezone.utc)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    diff = now - dt
-    
-    if diff.days > 0:
-        return f"{diff.days} day{'s' if diff.days > 1 else ''} ago"
-    elif diff.seconds >= 3600:
-        hours = diff.seconds // 3600
-        return f"{hours} hour{'s' if hours > 1 else ''} ago"
-    elif diff.seconds >= 60:
-        minutes = diff.seconds // 60
-        return f"{minutes} minute{'s' if minutes > 1 else ''} ago"
-    else:
-        return "just now"
+def once(*what: Any) -> str:
+    """A ``nonce`` for a message that must not be posted twice. When only the
+    answer to it was lost, Discord returns that message to the next try, for the
+    first few minutes."""
+    return hashlib.sha256(repr(what).encode()).hexdigest()[:24]
 
 
 def parse_henrik_timestamp(value: Any) -> Optional[datetime]:
@@ -69,58 +40,6 @@ def parse_henrik_timestamp(value: Any) -> Optional[datetime]:
         logging.debug(f"Failed to parse timestamp {value}: {e}")
 
     return None
-
-
-# File/Directory Utilities
-def ensure_directory_exists(path: str) -> None:
-    """Ensure directory exists, create if it doesn't."""
-    if not os.path.exists(path):
-        os.makedirs(path)
-        logging.info(f"Created directory: {path}")
-
-
-def safe_json_load(filepath: str, default: Any = None) -> Any:
-    """Load JSON file with error handling."""
-    try:
-        with open(filepath, 'r') as f:
-            return json.load(f)
-    except FileNotFoundError:
-        logging.debug(f"File not found: {filepath}, returning default")
-        return default
-    except json.JSONDecodeError as e:
-        logging.error(f"JSON decode error in {filepath}: {e}")
-        return default
-    except Exception as e:
-        logging.error(f"Error loading {filepath}: {e}")
-        return default
-
-
-def safe_json_save(filepath: str, data: Any, indent: int = 2) -> bool:
-    """Save JSON file with atomic write and error handling."""
-    try:
-        # Write to temp file first
-        temp_file = f"{filepath}.tmp"
-        with open(temp_file, 'w') as f:
-            json.dump(data, f, indent=indent)
-        
-        # Atomic rename
-        os.replace(temp_file, filepath)
-        return True
-    except Exception as e:
-        logging.error(f"Error saving {filepath}: {e}")
-        # Clean up temp file if it exists
-        if os.path.exists(temp_file):
-            try:
-                os.remove(temp_file)
-            except:
-                pass
-        return False
-
-
-# Discord Utilities
-def format_role_mention(role_id: int) -> str:
-    """Format role ID as Discord mention."""
-    return f"<@&{role_id}>"
 
 
 def resolve_role(guild: discord.Guild, role_input: str) -> Optional[discord.Role]:
@@ -222,5 +141,3 @@ def async_retry(max_retries: int = 3, delay: float = 1.0, backoff: float = 2.0) 
             raise last_error
         return wrapper  # type: ignore
     return decorator
-
-

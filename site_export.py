@@ -65,7 +65,8 @@ FACT_COLUMNS = (
 # Tables that hold raw Henrik payloads or bot-only state. They are dropped from
 # the saved state: payloads are large and refetchable, the rest is never used,
 # and what someone is working on is private.
-_STATE_DROP = ('henrik_matches', 'henrik_player_stats', 'match_replays', 'player_goals')
+_STATE_DROP = ('henrik_matches', 'henrik_player_stats', 'match_replays', 'player_goals',
+               'round_threads', 'posted_recaps')
 
 
 class Member(NamedTuple):
@@ -183,7 +184,9 @@ def save_state(path: Path) -> int:
         conn.close()
     conn = sqlite3.connect(work)
     try:
-        for table in _STATE_DROP:
+        present = {name for name, in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table in present.intersection(_STATE_DROP):
             conn.execute(f'DELETE FROM {table}')
         conn.commit()
         conn.execute('VACUUM')
@@ -476,7 +479,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # Imported after the state is in place: the database opens on import.
     from config import HENRIK_API_KEY
-    from valorant_client import close_valorant_client
+    from valorant_client import valorant_client
 
     async def run() -> SyncReport:
         try:
@@ -486,7 +489,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 raise SystemExit('HENRIK_API_KEY is not set.')
             return await sync_roster(members, args.minutes)
         finally:
-            await close_valorant_client()
+            await valorant_client.close()
 
     report = asyncio.run(run())
     meta = export_site(args.out, members, report)

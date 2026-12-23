@@ -12,13 +12,14 @@ import help_view
 from base_commands import BaseCommandCog
 from config import MAX_SCHEDULED_HOURS, MESSAGES
 from context_manager import context_manager
-from data_manager import SessionData, data_manager
+from data_manager import data_manager
 from handlers.message_formatter import get_party_mentions, party_status_message
 from handlers.reaction_handler import (refresh_party_message,
                                        party_lock, serialized_party_command, retire_party_message)
 from handlers.schedule import SCHEDULE_TIMEZONE, parse_schedule_time
-from match_tracker import get_match_tracker
 from queue_view import queue_view
+from session_view import build_list, post_recap
+from trend_view import post
 
 
 async def schedule_autocomplete(interaction: discord.Interaction, current: str
@@ -94,9 +95,9 @@ class SessionCommands(BaseCommandCog):
         session = data_manager.create_session(
             channel_id=channel_id,
             started_by=ctx.author.id,
-            game_name=shooty_context.game_name
+            game_name=shooty_context.game_name,
+            party_size=shooty_context.party_max_size
         )
-        session.party_size = shooty_context.party_max_size
         shooty_context.current_session_id = session.session_id
 
         # A new session starts with a clean slate in the match tracker -
@@ -111,16 +112,9 @@ class SessionCommands(BaseCommandCog):
         shooty_context.add_soloq_user(ctx.author)
         shooty_context.last_active = draft.last_active
         shooty_context.current_st_message_id = message.id
-        shooty_context.party_started_message_id = message.id
         shooty_context.scheduled_for = scheduled_for
         context_manager.save_context(channel_id)
-        data_manager.save_session(session.session_id)
-
-        # Update user stats for session starter
-        user_data = data_manager.get_user(ctx.author.id)
-        user_data.increment_session_count()
-        user_data.add_session_to_history(session.session_id)
-        data_manager.save_user(ctx.author.id)
+        data_manager.get_user(ctx.author.id).increment_session_count()
 
         await self.bot.update_status_with_queue_count()
 
@@ -259,28 +253,27 @@ class SessionCommands(BaseCommandCog):
         The caller holds the channel's party lock.
         """
         session_id = shooty_context.current_session_id
-        # Capture participants before _end_current_session resets the stack
-        participants = [user for user in
-                        shooty_context.bot_soloq_user_set | shooty_context.bot_fullstack_user_set
-                        if not getattr(user, 'bot', False)]
-
         await self._end_current_session(shooty_context)
         # Update bot status after ending session
         await self.bot.update_status_with_queue_count()
-
-        # The recap is best-effort; fall back to a plain confirmation
-        embed = await self._build_session_recap(guild, session_id, participants)
-        await send(embed=embed or discord.Embed(
-            title="✅ Session Ended", description="Session ended and stats recorded!", color=0x00ff00))
-
-    async def _build_session_recap(self, guild, session_id: str, participants: list
-                                   ) -> Optional[discord.Embed]:
         try:
-            session = data_manager.sessions.get(session_id) or SessionData(session_id)
-            return await get_match_tracker(self.bot).build_session_recap(guild, participants, session)
+            await post_recap(send, session_id, guild, self.bot)
         except Exception as e:
-            self.logger.error(f"Error building session recap: {e}")
-            return None
+            self.logger.error(f"Error posting a session recap: {e}")
+            await send(content="✅ Session ended and saved.")
+
+    @commands.hybrid_command(
+        name="shootyhistory",
+        description="This channel's sessions: how each went and what everyone did"
+    )
+    async def session_history(self, ctx: commands.Context) -> None:
+        """This channel's sessions, any of which can be opened"""
+        try:
+            await self.defer_if_slash(ctx)
+            await post(ctx.send, lambda: build_list(ctx.channel.id, 0, ctx.guild, self.bot))
+        except Exception as e:
+            self.logger.error(f"Error in shootyhistory command: {e}")
+            await self.send_error_embed(ctx, "Sessions", "Couldn't open them. Try again in a moment.")
 
     async def _end_current_session(self, shooty_context) -> None:
         async with party_lock(shooty_context):
@@ -292,26 +285,14 @@ class SessionCommands(BaseCommandCog):
             return
 
         session_id = shooty_context.current_session_id
-        session = data_manager.sessions.get(session_id)
+        session = data_manager.get_session(session_id)
 
         if session:
             # Add all current participants to the session
             all_users = shooty_context.bot_soloq_user_set.union(shooty_context.bot_fullstack_user_set)
             for user in all_users:
                 session.add_participant(user.id)
-                # Update user stats
-                user_data = data_manager.get_user(user.id)
-                user_data.add_session_to_history(session_id)
-                data_manager.save_user(user.id)
-
-            # Check if party was full
-            if len(all_users) >= shooty_context.party_max_size:
-                session.was_full = True
-
-            # End the session
-            session.end_session()
-            data_manager.save_session(session_id)
-
+            session.end_session(shooty_context.party_max_size)
             self.logger.info(f"Ended session {session_id} with {len(all_users)} participants")
 
         # Clear session reference and reset users

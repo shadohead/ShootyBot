@@ -211,8 +211,8 @@ def test_newest_orders_by_when_a_match_started(world):
     play(world, 'a', 1)
     play(world, 'c', 3, cached=True)
     play(world, 'b', 2)
-    world.db.store_player_match_stats('red0', 'c', {
+    world.db.store_player_match_stats_bulk([('red0', 'c', {
         'mode': 'competitive', 'started_at': datetime.fromtimestamp(
-            START + 3 * 86_400, timezone.utc).isoformat()})
+            START + 3 * 86_400, timezone.utc).isoformat()})])
     assert [m for m, _ in replay_store.newest(world.db)] == ['c', 'b', 'a']
     assert replay_store.newest(world.db)[0][1] == START + 3 * 86_400

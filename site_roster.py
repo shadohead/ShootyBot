@@ -134,14 +134,14 @@ async def look_up(name: str, tag: str) -> Optional[Dict[str, Any]]:
     Raises RuntimeError when Henrik could not answer, so a request is never
     turned down because of an outage.
     """
-    from valorant_client import close_valorant_client, valorant_client as client
+    from valorant_client import valorant_client as client
     try:
         response = await client.get(f"v1/account/{quote(name, safe='')}/{quote(tag, safe='')}",
                                     use_cache=False)
     except Exception as e:
         raise RuntimeError(f"Henrik request failed: {e}") from e
     finally:
-        await close_valorant_client()
+        await client.close()
     if response.status_code == 404:
         return None
     if not response.success:

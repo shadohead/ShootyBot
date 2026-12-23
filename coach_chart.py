@@ -3,7 +3,8 @@
 They carry most of what the cards say, on phones, so each is drawn on a canvas
 as wide as a card on a phone: a unit is a point is about a pixel there, and no
 text is smaller than 12. The callers pass finished words and plain numbers;
-nothing is decided here.
+nothing is decided here. On a range the right is always better, so the numbers
+of a stat where less is better come in negative.
 
 Blue is the player's own number, green and orange mark good and bad and always
 come with an arrow, a tag or a side of a line, gray is the usual they are
@@ -352,6 +353,7 @@ def render_standings(title: str, rows: Tuple[StandingRow, ...]) -> Optional[io.B
 
     def paint(c):
         c.text(MARGIN, 28, title, 16, bold=True, fit=RIGHT - MARGIN)
+        c.text(RIGHT, 28, "right is better", 12, _TEXT_SECONDARY, align='right')
         for i, row in enumerate(rows):
             y = 42 + pitch * i
             c.rule(y)
