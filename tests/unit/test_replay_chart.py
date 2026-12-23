@@ -15,7 +15,7 @@ import replay_video
 from database import DatabaseManager
 from replay_assets import Assets, parse_index
 from replay_chart import (HEIGHT, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
-                          painter_for, render_moment)
+                          painter_for)
 from replay_ground import SIZE, Ground, Tracks
 from replay_magnifier import GLASS, WIDE, Magnifier
 from replay_pace import Pace
@@ -39,14 +39,17 @@ def told(*rounds, names=None):
     return replay, tell(replay, 1, cast), cast
 
 
-def test_every_moment_draws_and_keeps_its_meaning_colours():
-    replay, story, cast = told()
-    for step in range(len(story.beats)):
-        image = Image.open(render_moment(replay, story, cast, step, FakeAssets()))
+def on_kill(painter, step):
+    """The picture while the clock stands still on an event."""
+    return painter.frame(painter.pace.beats[step] + 600)
+
+
+def test_every_moment_draws_with_the_colours_that_mean_something():
+    painter = painter_for(*told(), FakeAssets())
+    for step in range(len(painter.story.beats)):
+        image = on_kill(painter, step)
         assert image.size == (WIDTH, HEIGHT)
-        colours = {c for _, c in image.convert('RGB').getcolors(1 << 20)}
-        for meaning in (US, THEM, SPIKE_INK):   # saving rounds a little, never to another hue
-            assert min(math.dist(meaning, c) for c in colours) < 6
+        assert {US, THEM, SPIKE_INK} <= {c for _, c in image.getcolors(1 << 20)}
 
 
 def test_a_player_card_goes_dark_when_they_die_and_the_score_moves_at_the_end():
@@ -70,14 +73,13 @@ def on_map(painter, spot, close=None):
 def test_a_kill_points_from_the_killer_to_the_victim_in_the_killers_colour():
     painter = painter_for(*told(), FakeAssets())
     for step, killer, victim, colour in ((0, 0, 5, US), (1, 6, 1, THEM)):
-        spots, at = painter.tracks.at(painter.story.beats[step].t), painter.pace.beats[step]
+        spots = painter.tracks.at(painter.story.beats[step].t)
         close = painter.magnifiers.of[step]
 
         def middle(picture):
             a, b = (on_map(painter, spots[i], close) for i in (killer, victim))
             return picture.getpixel(tuple(round((p + q) / 2) for p, q in zip(a, b)))
-        for picture in (painter.frame(at + 600), painter.still(step)):
-            assert math.dist(middle(picture), colour) < 12
+        assert math.dist(middle(on_kill(painter, step)), colour) < 12
         # The arrow and the greyed out victim are gone once the clock runs again.
         assert math.dist(middle(painter.frame(painter.pace.ends[step] + 20)), colour) > 60
 
@@ -89,7 +91,7 @@ def test_a_kill_at_no_distance_and_a_death_without_a_killer_still_draw():
     touching[5] = spots[5]._replace(at=spots[0].at)
     image = Image.new('RGB', (WIDTH, HEIGHT))
     painter._kill(image, ImageDraw.Draw(image), painter.story.beats[0], touching, 1)
-    assert painter.still(1).size == (WIDTH, HEIGHT)
+    assert on_kill(painter, 1).size == (WIDTH, HEIGHT)
 
 
 def test_the_map_stays_whole_and_everyone_on_it_while_a_fight_is_magnified():
@@ -155,14 +157,14 @@ def test_both_names_in_the_feed_can_be_told(monkeypatch, killer, victim, starts)
 
 def test_a_feed_row_is_split_into_the_two_teams_colours():
     painter = painter_for(*told(), FakeAssets())
-    row = painter.still(0).crop((replay_chart.SIDE + SIZE + 58, replay_chart.LIST_TOP + 16,
-                                 WIDTH - 16, replay_chart.LIST_TOP + 36))
+    row = on_kill(painter, 0).crop((replay_chart.SIDE + SIZE + 58, replay_chart.LIST_TOP + 16,
+                                    WIDTH - 16, replay_chart.LIST_TOP + 36))
     assert row.getpixel((0, 1)) == US and row.getpixel((row.width - 1, 1)) == THEM
     colours = [c for _, c in row.getcolors(1 << 16)]
     assert replay_chart._tint(US, .6) in colours and replay_chart._tint(THEM, .6) in colours
 
 
-def test_only_the_video_says_when_it_is_sped_up():
+def test_it_says_when_it_is_sped_up():
     painter = painter_for(*told(), FakeAssets())
     fast = next(v for v in range(int(painter.pace.beats[2]), int(painter.pace.beats[3]), 100)
                 if painter.pace.speed(v) > 1)
@@ -170,7 +172,6 @@ def test_only_the_video_says_when_it_is_sped_up():
     def shown(picture):
         return len(picture.crop((690, 20, 712, 54)).getcolors()) > 1
     assert shown(painter.frame(fast)) and not shown(painter.frame(painter.pace.beats[1]))
-    assert not shown(painter.still(1))
 
 
 def test_frames_need_no_economy_no_totals_and_no_icons():
@@ -203,7 +204,6 @@ def test_key_moments_stand_alone_and_keep_the_ending_for_last():
 
 def test_no_art_or_no_events_means_no_picture():
     replay, story, cast = told()
-    assert render_moment(replay, story, cast, 0, FakeAssets(maps=False)) is None
     assert replay_video.render_round(replay, story, cast, FakeAssets(maps=False)) is None
     assert replay_video.render_round(*told(('red',)), FakeAssets()) is None
 

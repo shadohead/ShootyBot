@@ -421,37 +421,6 @@ class ValorantCommands(BaseCommandCog):
         await self._post(ctx, board_builders(key, ctx.guild, self.bot))
 
     @commands.hybrid_command(
-        name="shootylastmatch",
-        description="Show stats from the most recent match involving Discord members"
-    )
-    async def last_match(self, ctx: commands.Context, member: Optional[discord.Member] = None, fresh: bool = False) -> None:
-        """Show the most recent match stats
-        
-        Args:
-            member: Optional Discord member to check specifically 
-            fresh: If True, force fresh data from API (bypass cache)
-        """
-        try:
-            await self.defer_if_slash(ctx)
-            
-            # Use manual check to find recent match
-            recap = await self.match_tracker.manual_check_recent_match(ctx.guild, member, force_fresh=fresh)
-            
-            if recap:
-                await ctx.send(**recap.message())
-            else:
-                await self.send_embed(
-                    ctx,
-                    "🔍 No Recent Matches",
-                    "No recent matches found with Discord members from this server.",
-                    color=0x808080
-                )
-                    
-        except Exception as e:
-            self.logger.error(f"Error in shootylastmatch command: {e}")
-            await self.send_error_embed(ctx, "Error Fetching Last Match", str(e))
-    
-    @commands.hybrid_command(
         name="shootymatchtracker",
         description="Control the automatic match tracking system"
     )
@@ -482,7 +451,7 @@ class ValorantCommands(BaseCommandCog):
                 await self.send_embed(
                     ctx,
                     "⏹️ Match Tracker Stopped",
-                    "Auto-detection has been disabled.\nYou can still use `/shootylastmatch` for manual checks.",
+                    "Auto-detection has been disabled.\nYou can still use `/shootymatch` to bring up a match.",
                     color=0xff4655
                 )
                 

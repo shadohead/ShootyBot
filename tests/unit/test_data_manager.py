@@ -38,10 +38,3 @@ def test_a_session_is_kept_from_start_to_end(temp_manager):
     session.end_session(party_size=2)
     assert manager.get_session(session.session_id) == session and session.was_full
     assert manager.get_session('never started') is None
-
-
-def test_a_channels_sessions_come_newest_first(temp_manager):
-    manager, _ = temp_manager
-    ids = [manager.create_session(10, user).session_id for user in (1, 2, 3)]
-    manager.create_session(11, 1)
-    assert [s.session_id for s in manager.get_channel_sessions(10, limit=2)] == [ids[2], ids[1]]

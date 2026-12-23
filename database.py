@@ -675,26 +675,6 @@ class DatabaseManager:
             finally:
                 conn.close()
     
-    def get_channel_sessions(self, channel_id: int, limit: int = 10) -> List[Dict[str, Any]]:
-        """Get recent sessions for a channel"""
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                rows = conn.execute("""
-                    SELECT * FROM sessions 
-                    WHERE channel_id = ?
-                    ORDER BY start_time DESC
-                    LIMIT ?
-                """, (channel_id, limit)).fetchall()
-                
-                return [dict(row) for row in rows]
-            
-            except Exception as e:
-                logging.error(f"Error getting channel sessions for {channel_id}: {e}")
-                return []
-            finally:
-                conn.close()
-    
     def get_open_session_for_channel(self, channel_id: int) -> Optional[Dict[str, Any]]:
         """Return the most recent still-open (not yet ended) session for a channel.
 

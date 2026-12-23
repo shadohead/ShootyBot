@@ -272,6 +272,9 @@ class FakeDiscord:
             return 200, [dict(c, id=str(next(self._ids)), application_id=str(BOT), version='1',
                               description=c.get('description', ''), default_member_permissions=None)
                          for c in body]
+        if key == ('GET', 'channels') and len(parts) == 2:
+            thread = self.threads.get(int(parts[1]))
+            return (200, thread) if thread else (404, {'code': 10003, 'message': 'Unknown Channel'})
         if parts[0] == 'channels' and parts[2] == 'messages':
             return await self._channel_messages(method, parts, body, files)
         if parts[0] == 'interactions':
@@ -282,7 +285,10 @@ class FakeDiscord:
 
     async def _channel_messages(self, method, parts, body, files):
         if parts[-1] == 'threads':
-            return 201, self._open_thread(int(parts[1]), int(parts[3]), body)
+            if int(parts[3]) in self.threads:
+                return 400, {'code': 160004,
+                             'message': 'A thread has already been created for this message'}
+            return 201, self.open_thread(int(parts[1]), int(parts[3]), body)
         if method == 'POST':
             return 200, self._create(body, files=files, channel=int(parts[1]))
         message = self.messages.get(int(parts[3]))
@@ -305,16 +311,16 @@ class FakeDiscord:
              'count_details': {'normal': len(uids), 'burst': 0}, 'me_burst': False, 'burst_colors': []}
             for (mid, emoji), uids in self.reactors.items() if mid == message['id'] and uids]}
 
-    def _open_thread(self, channel, message, body):
+    def open_thread(self, channel, message, body, owner=BOT):
         try:
             assert 1 <= len(body['name']) <= 100, "thread name length"
             assert body.get('auto_archive_duration', 60) in (60, 1440, 4320, 10080)
-            assert message in self.messages and message not in self.threads, "one thread a message"
+            assert message in self.messages
         except AssertionError as e:
             raise Rejected(f"AssertionError: {e}")
         self.threads[message] = {
             'id': str(message), 'type': 11, 'guild_id': str(GUILD), 'parent_id': str(channel),
-            'owner_id': str(BOT), 'name': body['name'], 'message_count': 0, 'member_count': 1,
+            'owner_id': str(owner), 'name': body['name'], 'message_count': 0, 'member_count': 1,
             'last_message_id': None, 'rate_limit_per_user': 0, 'flags': 0,
             'thread_metadata': {'archived': False, 'locked': False,
                                 'auto_archive_duration': body.get('auto_archive_duration', 1440),
@@ -338,6 +344,8 @@ class FakeDiscord:
         if body.get('message_reference'):
             message['message_reference'] = body['message_reference']
         self.messages[mid] = message
+        if channel in self.threads:
+            self.threads[channel]['message_count'] += 1
         self.pings.append(self._pinged(body))
         return message
 

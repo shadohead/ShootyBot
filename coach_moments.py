@@ -19,7 +19,6 @@ STANDOUT = 60                   # weight at which a round is shown to anyone
 
 class Moment(NamedTuple):
     round: int
-    step: int                   # which of the round's kills, plants and defuses
     t: int                      # round time, in ms
     kind: str
     what: str
@@ -68,7 +67,7 @@ def _round(story: Story, events: List[Dict[str, Any]], me: int) -> List[Moment]:
     beats = [(i, b) for i, b in enumerate(story.beats) if b.t <= story.end]
 
     def add(kind, step, what, ask, weight, good=False):
-        found.append(Moment(story.number, step, story.beats[step].t, kind, what, ask, good,
+        found.append(Moment(story.number, story.beats[step].t, kind, what, ask, good,
                             story.won, weight + (0 if good or story.won else 5)))
 
     kills = [(i, b) for i, b in beats if b.kind == 'kill' and b.actor == me and b.good]
