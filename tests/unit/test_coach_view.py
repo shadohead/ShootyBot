@@ -18,11 +18,14 @@ import coach
 import coach_chart
 import coach_store
 import coach_view
+import replay_posts
 import replay_view
 import trend_view
 from coach_view import CoachButton, GoalSelect, ReviewButton, WatchButton
-from commands.coach_commands import CoachCommands
+from commands.menu_commands import MenuCommands
 from database import DatabaseManager
+from games_view import GAMES, GameSelect, build_game
+from menu import Place
 from round_replay import build
 from tests import seasons
 from tests.layouts import controls, shown
@@ -31,6 +34,8 @@ from tests.replays import raw_match
 ME, FRIEND = 700000000000000011, 700000000000000022
 NOW = datetime.now(timezone.utc)
 CLIENT = SimpleNamespace(user=SimpleNamespace(id=99), get_user=lambda i: None)
+MENU = MenuCommands(CLIENT)
+CLIENT.get_cog = {'MenuCommands': MENU}.get
 GUILD = SimpleNamespace(id=1, members=[], get_member=lambda i: SimpleNamespace(
     id=i, display_name={ME: 'Nova', FRIEND: 'Kai'}.get(i, 'Someone'), bot=False))
 
@@ -50,6 +55,7 @@ def db(tmp_path, monkeypatch):
     for module in (coach_view, trend_view, replay_view):
         monkeypatch.setattr(module, 'database_manager', database)
         monkeypatch.setattr(module, 'valorant_client', client)
+    monkeypatch.setattr(replay_posts, 'database_manager', database)
     monkeypatch.setattr(coach_view.assets, 'agent_role', seasons.role_of)
     database.client, database.drawn = client, []
 
@@ -183,7 +189,8 @@ def test_forty_games_come_first(db):
 
 @pytest.mark.parametrize('failed', [False, True])
 def test_no_account_and_no_history(db, failed):
-    assert "/shootylink" in shown(goal_card()) and "/shootylink" in shown(review('m1'))
+    for view in (goal_card(), review('m1')):
+        assert "hasn't linked" in shown(view) and list(controls(view)) == ['shooty:link']
     db.link_valorant_account(ME, 'Mine', 'NA1', 'mine')
     db.client.sync_light_matches.return_value = None if failed else 0
     assert ("Couldn't reach" if failed else "No match history") in shown(goal_card())
@@ -197,7 +204,7 @@ def test_a_goal_reached(db):
     saved = coach_store.latest(db, ME)
     assert (saved.id, saved.status) == (goal.id, 'improved')
     assert re.search(r"about \d+ fewer first deaths in 20 games", shown(view))
-    assert {'Post', 'New goal'} <= set(labels(view)) and '20 more games' not in labels(view)
+    assert 'New goal' in labels(view) and '20 more games' not in labels(view)
     chart, = db.drawn[-1]
     assert (chart.tag, chart.tone, len(chart.games)) == ("Improved", 'good', 20)
     assert not chart.higher_is_better and chart.improved < chart.usual < chart.slipped
@@ -477,13 +484,12 @@ async def test_everyone_gets_their_own_review(db):
     press = pressed(FRIEND)
     await ReviewButton('m59').callback(press)
     text = shown(press.followup.send.await_args.kwargs['view'])
-    assert "/shootylink" in text and "Kai" in text
+    assert "hasn't linked" in text and "Kai" in text
 
 
 async def test_a_failure_is_answered(db, monkeypatch):
     monkeypatch.setattr(coach_view, 'load_player_data', AsyncMock(side_effect=RuntimeError('x')))
-    for button in (ReviewButton('m1'), CoachButton('open', ME), CoachButton('last', ME),
-                   CoachButton('share', ME, 'm1')):
+    for button in (ReviewButton('m1'), CoachButton('open', ME), CoachButton('last', ME)):
         press = pressed()
         await button.callback(press)
         assert "Try again" in press.followup.send.await_args.args[0]
@@ -493,32 +499,35 @@ async def test_a_failure_is_answered(db, monkeypatch):
 async def test_a_goal_can_be_posted_whatever_it_says(db):
     set_goal(db, 'fdr', play(db, 120))
     play(db, 5, first=120, first_deaths=0.4)
+    view, _ = await coach_view.build_goal(ME, GUILD, CLIENT)
     press = pressed()
-    await CoachButton('share', ME, 'goal').callback(press)
+    await MENU.publish(press, view.place)
     sent = press.followup.send.await_args.kwargs
     assert 'ephemeral' not in sent and "Nova's goal" in shown(sent['view'])
     assert labels(sent['view']) == ['My goal']              # nothing of Nova's to press
-    own = press.edit_original_response.await_args.kwargs['view']
-    button = controls(own)[f'shooty:coach:go:share:{ME}:goal']
-    assert button['disabled'] and button['label'] == 'Posted'
+    press.edit_original_response.assert_not_called()
 
 
 async def test_a_review_can_be_posted(db):
     play(db, 60)
     rewatchable(db)
+    view, _ = await build_game('m59', ME, GUILD, CLIENT)
     press = pressed()
-    await CoachButton('share', ME, 'm59').callback(press)
+    await MENU.publish(press, view.place)
     sent = press.followup.send.await_args.kwargs
     assert 'ephemeral' not in sent and "### Nova: " in shown(sent['view'])
     assert [x for x in labels(sent['view']) if x != 'Watch'] == ['My review', 'My goal']
-    own = press.edit_original_response.await_args.kwargs['view']
-    assert controls(own)[f'shooty:coach:go:share:{ME}:m59']['disabled']
-    before, _ = await coach_view.build_review('m59', ME, GUILD, CLIENT)
-    assert 'Post' in labels(before)
 
 
-@pytest.mark.parametrize('what', ['goal', 'm119'])
-async def test_pressing_post_twice_posts_once(db, what):
+async def test_what_has_nothing_to_show_cannot_be_posted(db):
+    for view, _ in (await coach_view.build_goal(ME, GUILD, CLIENT),
+                    await build_game('', ME, GUILD, CLIENT)):
+        assert view.place.state is None
+    play(db, 60)                                            # nobody else picks a goal
+    assert (await coach_view.build_goal(ME, GUILD, CLIENT))[0].place == Place('goal')
+
+
+async def test_pressing_post_twice_posts_once(db):
     set_goal(db, 'hs', play(db, 120))
     first, second, later = pressed(), pressed(), pressed()
     release = asyncio.Event()
@@ -526,19 +535,17 @@ async def test_pressing_post_twice_posts_once(db, what):
     async def slow(**_):
         await release.wait()
     first.followup.send.side_effect = slow
-    posting = asyncio.create_task(CoachButton('share', ME, what).callback(first))
+    posting = asyncio.create_task(MENU.publish(first, Place('goal', ME, '')))
     while not first.followup.send.await_count:
         await asyncio.sleep(0)
-    await CoachButton('share', ME, what).callback(second)
+    await MENU.publish(second, Place('goal', ME, ''))
     second.response.defer.assert_awaited_once_with()        # answered, so Discord shows no error
     second.followup.send.assert_not_called()
-    second.edit_original_response.assert_not_called()
     release.set()
     await posting
     first.followup.send.assert_awaited_once()
-    first.edit_original_response.assert_awaited_once()
     # A card that changed since can be posted again.
-    await CoachButton('share', ME, what).callback(later)
+    await MENU.publish(later, Place('goal', ME, ''))
     later.followup.send.assert_awaited_once()
 
 
@@ -546,13 +553,41 @@ async def test_a_post_that_fails_can_be_tried_again(db):
     set_goal(db, 'hs', play(db, 120))
     press = pressed()
     press.followup.send.side_effect = [RuntimeError('no luck'), None]
-    await CoachButton('share', ME, 'goal').callback(press)
+    await MENU.publish(press, Place('goal', ME, ''))
     assert "Couldn't post it" in press.followup.send.await_args.args[0]
-    press.edit_original_response.assert_not_called()        # so the button still works
     press = pressed()
-    press.edit_original_response.side_effect = RuntimeError('gone')
-    await CoachButton('share', ME, 'goal').callback(press)
-    press.followup.send.assert_awaited_once()               # it was posted, whatever came after
+    await MENU.publish(press, Place('goal', ME, ''))
+    press.followup.send.assert_awaited_once()
+
+
+async def test_all_games_are_a_choice_away(db):
+    rows = play(db, 60)
+    view, _ = await build_game('', ME, GUILD, CLIENT)       # the last one
+    ids = controls(view)
+    assert {'shooty:advstats:m59', 'shooty:replay:m59'} <= set(ids)
+    options = ids['shooty:games:pick']['options']
+    assert [o['value'] for o in options] == [f'm{k}' for k in range(59, 59 - GAMES, -1)]
+    assert [o['value'] for o in options if o.get('default')] == ['m59']
+    last = rows[-1]
+    assert options[0]['label'].startswith(f"{last['map']}, ")
+    assert f"{last['agent']} · {last['kills']}/{last['deaths']}/{last['assists']}" in options[0]['description']
+    press = pressed(values=['m40'])
+    await GameSelect().callback(press)
+    view = press.edit_original_response.await_args.kwargs['view']
+    assert 'shooty:replay:m40' in controls(view) and view.place == Place('games', state='m40')
+    # An older one, from its recap, is there without being on the list.
+    view, _ = await build_game('m3', ME, GUILD, CLIENT)
+    assert 'shooty:replay:m3' in controls(view)
+    # Nothing leads to the rounds of a match without them.
+    view, _ = await build_game('elsewhere', ME, GUILD, CLIENT)
+    assert not any('elsewhere' in i for i in controls(view)) and 'shooty:games:pick' in controls(view)
+
+
+async def test_no_ranked_games_yet(db):
+    rows = play(db, 1)
+    seasons.store(db, ME, [dict(rows[0], mode='unrated')], 'mine')
+    view, files = await build_game('', ME, GUILD, CLIENT)
+    assert "No ranked games yet" in shown(view) and not files and not controls(view)
 
 
 async def test_nobody_changes_someone_elses_goal(db):
@@ -576,15 +611,17 @@ async def test_nobody_changes_someone_elses_goal(db):
 
 
 @pytest.mark.parametrize('ephemeral', [True, False])
-async def test_your_own_card_changes_where_it_is(db, ephemeral):
+async def test_your_own_goal_changes_only_where_nobody_else_looks(db, ephemeral):
     play(db, 120)
     press = pressed(values=['adr'])
     press.message.flags.ephemeral = ephemeral
-    press.message.interaction_metadata = SimpleNamespace(user=SimpleNamespace(id=FRIEND))
-    await GoalSelect(ME).callback(press)                    # even when a friend asked for it
+    await GoalSelect(ME).callback(press)
     assert coach_store.latest(db, ME).goal.stat == 'adr'
-    after = labels(press.edit_original_response.await_args.kwargs['view'])
-    assert ('Post' in after) is ephemeral and 'Change goal' in after
+    answer = press.edit_original_response if ephemeral else press.followup.send
+    assert 'Change goal' in labels(answer.await_args.kwargs['view'])
+    if not ephemeral:
+        press.edit_original_response.assert_not_called()
+        assert answer.await_args.kwargs['ephemeral']
 
 
 async def test_the_goal_buttons(db):
@@ -620,7 +657,7 @@ MATCH_ID = '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f'
 @pytest.mark.parametrize('item', [
     ReviewButton(MATCH_ID), WatchButton(MATCH_ID, 24), CoachButton('open', ME),
     CoachButton('start', ME, 'mk2'), CoachButton('extend', ME, '12345'),
-    CoachButton('share', ME, MATCH_ID), GoalSelect(ME)],
+    GoalSelect(ME)],
     ids=lambda item: item.custom_id)
 async def test_controls_come_back_after_a_restart(item):
     match = type(item).__discord_ui_compiled_template__.fullmatch(item.custom_id)
@@ -634,30 +671,6 @@ async def test_a_button_from_before_leads_to_the_same_round():
     """It had the moment in the round as well."""
     match = WatchButton.__discord_ui_compiled_template__.fullmatch(f'shooty:coach:watch:{MATCH_ID}:24:113')
     assert (await WatchButton.from_custom_id(None, None, match)).state == (MATCH_ID, 24)
-
-
-async def test_the_command_answers_in_the_channel(db):
-    set_goal(db, 'hs', play(db, 120))
-    play(db, 60, user=FRIEND, puuid='friend')
-    cog = CoachCommands(SimpleNamespace(get_user=lambda i: None, user=CLIENT.user))
-
-    async def card(asking, member=None, slash=True):
-        interaction = MagicMock(response=AsyncMock(is_done=lambda: False)) if slash else None
-        ctx = SimpleNamespace(interaction=interaction, guild=GUILD, send=AsyncMock(),
-                              author=SimpleNamespace(id=asking), defer=AsyncMock())
-        await cog.coach.callback(cog, ctx, member and SimpleNamespace(id=member))
-        assert 'ephemeral' not in ctx.send.await_args.kwargs
-        return ctx.send.await_args.kwargs['view']
-    for slash in (True, False):
-        mine = await card(ME, slash=slash)
-        assert "Nova's goal" in shown(mine) and 'Change goal' in labels(mine)
-        assert 'Post' not in labels(mine)      # it is there already
-    theirs = await card(FRIEND, ME)
-    assert "Nova's goal" in shown(theirs) and labels(theirs) == ['My goal']
-    nobody = await card(ME, FRIEND)
-    assert "Kai has no goal yet" in shown(nobody) and list(controls(nobody)) == [
-        f'shooty:coach:go:open:{FRIEND}']
-    assert "Kai, pick a goal" in shown(await card(FRIEND))
 
 
 # --- The pictures ------------------------------------------------------------

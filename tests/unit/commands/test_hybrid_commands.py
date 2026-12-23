@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, Mock, patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..')))
 
 from commands.session_commands import SessionCommands
-from commands.valorant_commands import ValorantCommands
 
 @pytest.fixture
 def session_cog():
@@ -17,18 +16,6 @@ def session_cog():
         cog = SessionCommands(mock_bot)
         cog.bot = mock_bot
         cog.logger = Mock()
-        return cog
-
-@pytest.fixture
-def valorant_cog():
-    mock_bot = Mock()
-    with patch('commands.valorant_commands.BaseCommandCog.__init__', return_value=None):
-        cog = ValorantCommands(mock_bot)
-        cog.bot = mock_bot
-        cog.logger = Mock()
-        cog.send_embed = AsyncMock()
-        cog.send_error_embed = AsyncMock()
-        cog.defer_if_slash = AsyncMock()
         return cog
 
 @pytest.mark.asyncio
@@ -96,30 +83,3 @@ async def test_start_session_existing_session(mock_context_manager, mock_data_ma
 
     session_cog._end_current_session.assert_awaited_once_with(shooty_context)
     assert shooty_context.current_session_id == session.session_id
-
-@pytest.mark.asyncio
-@patch('commands.valorant_commands.valorant_client')
-async def test_link_valorant_success(mock_valorant_client, valorant_cog, mock_discord_context):
-    mock_valorant_client.link_account = AsyncMock(return_value={
-        'success': True,
-        'username': 'Player',
-        'tag': 'NA1',
-        'card': {'large': 'img'}
-    })
-
-    await ValorantCommands.link_valorant.callback(valorant_cog, mock_discord_context, 'Player', 'NA1')
-
-    mock_valorant_client.link_account.assert_awaited_once_with(mock_discord_context.author.id, 'Player', 'NA1')
-    valorant_cog.send_embed.assert_awaited_once()
-
-@pytest.mark.asyncio
-@patch('commands.valorant_commands.valorant_client')
-async def test_link_valorant_failure(mock_valorant_client, valorant_cog, mock_discord_context):
-    mock_valorant_client.link_account = AsyncMock(return_value={
-        'success': False,
-        'error': 'failed'
-    })
-
-    await ValorantCommands.link_valorant.callback(valorant_cog, mock_discord_context, 'Player', 'NA1')
-
-    valorant_cog.send_error_embed.assert_awaited_once()

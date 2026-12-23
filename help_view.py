@@ -1,149 +1,31 @@
-"""``/shootyhelp``: one card with a dropdown to move between topics."""
-
-from typing import NamedTuple, Optional
+"""What the bot does by itself, and what is left to know: a page of the menu."""
 
 import discord
 
-_ACCENT = 0xFF4655
+from menu import Built, Place
+from replay_view import _card
+
+_TEXT = ("### ❓ How it works", """\
+**By itself**
+📋 After every ranked match two or more of you played: a card, the rounds worth \
+watching, and a video of every round
+📊 When you're done for the night: how the whole session went
+🎯 In both, who beat their usual and who reached a goal""", """\
+**The queue**
+`/st` starts one and pings the role, `/st 8:30 PM` for later
+👍 I'm in · 5️⃣ only if we full stack · 🔄 post it again · 📣 mention everyone
+`/stsettings` has guests, party size, start time, removing people and ending it
+-# **3**(5)**/5** is 3 in, 5 with those who only full stack. **Bold** is in voice.""", """\
+**Everything else**
+`/shooty`, or a button under any recap. Only you see it, until you press 📣 Post.
+-# Right-click somebody, then Apps, for their stats. `/shootysetup` is for this channel's \
+role and voice channel.""")
 
 
-class Topic(NamedTuple):
-    label: str
-    emoji: str
-    summary: str
-    body: str
-
-
-TOPICS = {
-    'all': Topic("Everything", "🤖", "The commands you'll use most", """\
-**🎯 Sessions**
-`/st` - Start a Fresh Shooty Session (FSS™)
-`/sts` - Show the queue
-`/stm` - Mention everyone in the party
-`/stplus <number>` - Bring guests
-`/stsettings` - Guests, size, start time and more in one place
-`/shootytime <time>` - Start a session with a time on it
-`/stend` - End the session and post the recap
-`/shootyrestore` - Bring back the previous party
-
-**👥 Party**
-`/shootysize <number>` - Set the party size
-`/shootykick <name>` - Remove someone from the queue
-`/shootyclear` - Empty the queue
-
-**🎮 Valorant**
-`/shootylink <username> <tag>` - Link your account
-`/shootystats` · `/shootycompare` · `/shootyleaderboard`
-`/shootytrends` · `/shootyinsights` · `/shootystack` · `/shootywho`
-`/shootycoach` - Pick a stat to improve
-`/shootymatch` - Your last match, with a video of every round
-
-**⚙️ Channel**
-`/shootysetup` - Role, voice channel, game and size in one place
-`/shootylfg` · `/shootybeacon <message>` - Other servers' queues"""),
-    'party': Topic("The queue", "🎉", "What each reaction on the queue does", """\
-👍 I'm in
-5️⃣ Only if we full stack
-Take it off again to leave.
-
-🔄 Post the queue again at the bottom
-📣 Mention everyone in the queue
-
-`/stsettings` - See who's gone quiet, and set guests, party size, start time, removing people, clearing and ending
-
-**Reading it**
-**3**(5)**/5** means 3 are in, 5 counting full stack only
-**Bold** is in voice, *italics* is full stack only"""),
-    'valorant': Topic("Valorant", "🎯", "Accounts, stats, charts and matches", """\
-**🔗 Accounts**
-`/shootylink <username> <tag>` - Link and verify an account
-`/shootymanuallink <username> <tag>` - Link without verification
-`/shootyaddalt <username> <tag>` - Add an alternate account
-`/shootylist [member]` - List linked accounts
-`/shootyprimary` · `/shootyremove` - Pick from your accounts
-`/shootyunlink` - Unlink your account
-
-**📊 Stats**
-`/shootystats [member]` - Rank, last games, agents, maps, guns and records
-`/shootycompare <player1> [player2]` - Two players next to each other
-`/shootyleaderboard [stat or gun]` - Server rankings
-
-**📈 Charts**
-`/shootytrends [member] [stat] [mode]` - How a stat is moving
-`/shootyinsights [member] [view]` - What goes with winning
-`/shootystack [players] [view]` - How your stack does together
-`/shootycoach [member]` - Work on one stat and see if it really improves
-
-**🎮 Matches**
-`/shootywho` - Who's playing now
-`/shootymatch [member] [games_ago]` - A match again, with a video of every round
-`/shootyhistory` - This channel's sessions, any of them to open
-`/shootyinfo` - API status
-
--# Right-click someone, then Apps, to see their stats, trends or a comparison privately."""),
-    'admin': Topic("Admin", "⚙️", "Channel setup and bot management", """\
-**🏠 This channel** (needs Manage Channels)
-`/shootysetup` - Set everything below from one panel
-`/shootysetrole <role>` - Role to ping for sessions
-`/shootysetgame <name>` - Game name for cross-server LFG
-`/shootysetvoice [channel]` - Voice channel the bot's status counts
-
-**🌐 Across servers**
-`/shootylfg` - Everyone queued for the same game
-`/shootybeacon <message>` - Message the other channels playing it
-
-**🎯 Match tracking** (administrators)
-`/shootymatchtracker <start, stop or status>`
-
-**🔧 Bot management** (typed commands only)
-`$shootysync` - Sync slash commands to this server
-`$shootysyncglobal` - Sync slash commands everywhere
-`$shootycheck` - Bot status and loaded commands"""),
-}
-
-_ALIASES = {
-    'main': 'all',
-    'val': 'valorant', 'valorant-commands': 'valorant',
-    'administration': 'admin', 'config': 'admin',
-    'reactions': 'party', 'emojis': 'party', 'controls': 'party', 'buttons': 'party',
-}
-
-
-def resolve_topic(text: Optional[str]) -> Optional[str]:
-    """The topic key for a typed category, or None when there is no such one."""
-    wanted = (text or 'all').strip().lower()
-    wanted = _ALIASES.get(wanted, wanted)
-    return wanted if wanted in TOPICS else None
-
-
-class HelpSelect(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:help'):
-    def __init__(self, topic: str = 'all', item: Optional[discord.ui.Select] = None) -> None:
-        super().__init__(item or discord.ui.Select(
-            custom_id="shooty:help",
-            options=[discord.SelectOption(label=t.label, value=key, emoji=t.emoji,
-                                          description=t.summary, default=(key == topic))
-                     for key, t in TOPICS.items()]))
-
-    @classmethod
-    async def from_custom_id(cls, interaction, item, match) -> 'HelpSelect':
-        return cls(item=item)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        topic = resolve_topic(self.item.values[0] if self.item.values else None) or 'all'
-        await interaction.response.edit_message(view=help_layout(topic))
-
-
-DYNAMIC_ITEMS = (HelpSelect,)
-
-
-def help_layout(topic: str) -> discord.ui.LayoutView:
-    chosen = TOPICS[topic]
-    view = discord.ui.LayoutView(timeout=None)
-    view.add_item(discord.ui.Container(
-        discord.ui.TextDisplay(f"## {chosen.emoji} {chosen.label}"),
-        discord.ui.TextDisplay(chosen.body),
-        discord.ui.Separator(),
-        discord.ui.ActionRow(HelpSelect(topic)),
-        discord.ui.TextDisplay("-# Commands work with a slash, and most with `$` too."),
-        accent_colour=_ACCENT))
-    return view
+async def build_help() -> Built:
+    items = [discord.ui.TextDisplay(_TEXT[0])]
+    for text in _TEXT[1:]:
+        items += [discord.ui.TextDisplay(text), discord.ui.Separator()]
+    view = _card(*items[:-1])
+    view.place = Place('help')
+    return view, []

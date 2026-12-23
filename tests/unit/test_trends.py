@@ -635,7 +635,7 @@ class TestBuildTrendMessage:
             view, files = await trend_view.build_trend_message(
                 trend_view.TrendState(1), self._guild(), MagicMock())
         assert files == []
-        assert "hasn't linked a Valorant account" in _texts(view)
+        assert "hasn't linked a Riot account" in _texts(view)
         assert any(i.startswith('shooty:trend:u:') for i in _custom_ids(view))
 
     @pytest.mark.asyncio

@@ -1,9 +1,11 @@
-"""What was played in a session: its matches, and what everyone did in them.
+"""A night: the matches people of a server played together, one after the other,
+and what everyone did in them.
 
-A session is what ``/st`` opens. Nobody has to end it, so one can be open for a
-day or two, and a player who is queued may play on their own meanwhile. What
-counts is what the queue played **together**: the matches with two of its linked
-players on the same team. Only when there is none do all of theirs count.
+Nobody has to say when a night begins or ends. ``/st`` opens a queue, but queues
+stay open for days and are opened again in the middle of an evening, so they
+say little about it. The matches do: a night is matches with two linked players
+of the server on the same team, less than ``GAP`` apart. Two squads that play at
+the same time have a night each.
 
 Everything comes from rows and replays that are already saved, competitive
 games only. A number that can't be known is None and never 0.
@@ -11,17 +13,16 @@ games only. A number that can't be known is None and never 0.
 No Discord, network or drawing here.
 """
 
-from bisect import bisect_left, bisect_right
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 import coach
 import trends
 from match_facts import Facts, Line
 
-BEFORE = timedelta(minutes=10)      # a match can be on already when /st is typed
-AFTER = timedelta(minutes=5)
+GAP = timedelta(hours=5)            # between the starts of two matches of a night
+ROUND = timedelta(seconds=100)      # what a round takes, buying included
 FULL_PARTY = 3                      # linked teammates whose party was always five in the data
 MOST = 10                           # players on a card
 
@@ -29,42 +30,66 @@ Row = Dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# Sessions
+# Nights
 # ---------------------------------------------------------------------------
 
-class Session(NamedTuple):
-    id: str
-    channel_id: int
-    started_by: int
-    start: datetime
-    end: Optional[datetime]         # None while it is running
-    players: Tuple[int, ...]        # Discord ids
+class Played(NamedTuple):
+    """The matches of a night in order, each with the rows of the linked players
+    on the squad's team by Discord id."""
+    matches: Dict[str, Dict[int, Row]]
+
+    @property
+    def players(self) -> Tuple[int, ...]:
+        return tuple(sorted({user for rows in self.matches.values() for user in rows}))
+
+    @property
+    def start(self) -> datetime:
+        return _started(next(iter(self.matches.values())))
+
+    @property
+    def last(self) -> str:
+        """The id of the last match."""
+        return next(reversed(self.matches))
+
+    @property
+    def last_start(self) -> datetime:
+        return _started(self.matches[self.last])
+
+    @property
+    def end(self) -> datetime:
+        """About when the last match was over, which isn't saved."""
+        rounds = max(r["rounds_played"] for r in self.matches[self.last].values())
+        return self.last_start + rounds * ROUND
 
 
-def of_channel(db, channel_id: int) -> List[Session]:
-    """A channel's sessions, the newest first. One that was never ended is over
-    when the next one starts. Blocking."""
-    with db._lock:
-        conn = db._get_connection()
-        try:
-            rows = conn.execute("""
-                SELECT session_id, started_by, start_time,
-                       COALESCE(end_time, LEAD(start_time) OVER (ORDER BY start_time)) AS until,
-                       (SELECT GROUP_CONCAT(discord_id) FROM session_participants p
-                        WHERE p.session_id = s.session_id) AS players
-                FROM sessions s WHERE channel_id = ? ORDER BY start_time DESC""",
-                                (channel_id,)).fetchall()
-        finally:
-            conn.close()
-    return [Session(r["session_id"], channel_id, r["started_by"], start, trends.parse_started_at(r["until"]),
-                    tuple(sorted(int(p) for p in (r["players"] or str(r["started_by"])).split(","))))
-            for r in rows for start in (trends.parse_started_at(r["start_time"]),) if start]
+def _started(rows: Dict[int, Row]) -> datetime:
+    return coach.started(next(iter(rows.values())))
 
 
-def find(db, session_id: str) -> Optional[Session]:
-    """Blocking."""
-    channel_id = (db.get_session(session_id) or {}).get("channel_id")
-    return next((s for s in of_channel(db, channel_id) if s.id == session_id), None)
+def nights(rows: Dict[int, Iterable[Row]]) -> List[Played]:
+    """The nights in these players' saved games, the newest first."""
+    teams: Dict[Tuple[str, Any], Dict[int, Row]] = {}
+    for user, own in rows.items():
+        for row in own:
+            if (trends.normalize_mode(row.get("mode")) == coach.MODE and coach.started(row)
+                    and row.get("rounds_played")):
+                teams.setdefault((row["match_id"], row.get("team")), {})[user] = row
+    # Linked players can meet on opposite teams. The bigger squad's side counts.
+    together: Dict[str, Dict[int, Row]] = {}
+    for (match_id, _), squad in teams.items():
+        if len(squad) > max(1, len(together.get(match_id, ()))):
+            together[match_id] = squad
+
+    found: List[Played] = []
+    for match_id, squad in sorted(together.items(), key=lambda kv: (_started(kv[1]), kv[0])):
+        # The last few are enough: more squads never play at once.
+        going = [night for night in found[-6:] if _started(squad) - night.last_start < GAP
+                 and set(night.players) & set(squad)]
+        if going:
+            max(going, key=lambda n: len(set(n.players) & set(squad))).matches[match_id] = squad
+        else:
+            found.append(Played({match_id: squad}))
+    return sorted(found, key=lambda night: night.last_start, reverse=True)
 
 
 # ---------------------------------------------------------------------------
@@ -77,34 +102,6 @@ class Game(NamedTuple):
     map: str
     won: Optional[bool]                     # None for a draw
     score: Optional[Tuple[int, int]]        # known only with a replay
-
-
-class Diary:
-    """Competitive matches by player and time, to look sessions up in."""
-
-    def __init__(self, rows: Dict[int, Iterable[Row]]) -> None:
-        self._games: Dict[int, List[Row]] = {}
-        self._times: Dict[int, List[datetime]] = {}
-        for user, own in rows.items():
-            dated = sorted(((coach.started(r), k, r) for k, r in enumerate(own)
-                            if trends.normalize_mode(r.get("mode")) == coach.MODE
-                            and coach.started(r) and r.get("rounds_played")), key=lambda d: d[:2])
-            self._times[user] = [at for at, _, _ in dated]
-            self._games[user] = [r for _, _, r in dated]
-
-    def played(self, session: Session) -> Dict[str, Dict[int, Row]]:
-        """The session's matches in order, each with the rows of its players."""
-        end = (session.end or datetime.now(timezone.utc)) + AFTER
-        found: Dict[str, Dict[int, Row]] = {}
-        for user in session.players:
-            times = self._times.get(user, [])
-            for row in self._games.get(user, [])[bisect_left(times, session.start - BEFORE):
-                                                 bisect_right(times, end)]:
-                found.setdefault(row["match_id"], {})[user] = row
-        together = {m: rows for m, rows in found.items() if len(rows) > 1
-                    and len({r.get("team") for r in rows.values()}) == 1}
-        return dict(sorted((together or found).items(), key=lambda kv: coach.started(
-            next(iter(kv[1].values())))))
 
 
 def game(match_id: str, rows: Dict[int, Row], replay: Optional[dict] = None) -> Game:
@@ -152,7 +149,7 @@ def story(games: Sequence[Game]) -> str:
 # ---------------------------------------------------------------------------
 
 class Climb(NamedTuple):
-    """What a session did to a rank."""
+    """What a night did to a rank."""
     tier: str                       # after it
     before: Optional[str]
     rr: Optional[int]
@@ -170,7 +167,8 @@ class Member(NamedTuple):
 
 
 class Night(NamedTuple):
-    session: Session
+    start: datetime
+    end: datetime
     games: Tuple[Game, ...]
     members: Tuple[Member, ...]     # the best first
 
@@ -267,7 +265,7 @@ def member(user: Optional[int], puuid: str, name: Optional[str], rows: Sequence[
 
 
 def ranked(members: Iterable[Member], games: int) -> Tuple[Member, ...]:
-    """The best first. One good game out of five doesn't beat a whole session, so
+    """The best first. One good game out of five doesn't beat a whole night, so
     whoever played less than half of its ``games`` comes last."""
     return tuple(sorted(members, key=lambda m: (2 * m.games < games, -m.line.acs,
                                                 -m.line.kills))[:MOST])

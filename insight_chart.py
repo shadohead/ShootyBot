@@ -1,4 +1,4 @@
-"""Charts for the ``/shootyinsights`` views.
+"""Charts for the insights views.
 
 One renderer per view, all sharing the trend chart's dark style. Each returns a
 PNG ``BytesIO`` or ``None`` (nothing to plot, or matplotlib unavailable), and

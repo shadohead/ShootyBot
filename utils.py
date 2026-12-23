@@ -68,36 +68,6 @@ def resolve_role(guild: discord.Guild, role_input: str) -> Optional[discord.Role
     return role
 
 
-def resolve_voice_channel(
-    guild: discord.Guild, channel_input: str
-) -> Optional[discord.VoiceChannel]:
-    """Resolve a voice channel from a mention, ID, or name."""
-    if not channel_input:
-        return None
-
-    cleaned = channel_input.strip()
-    channel_id = None
-
-    if cleaned.startswith("<#") and cleaned.endswith(">"):
-        try:
-            channel_id = int(cleaned[2:-1])
-        except ValueError:
-            pass
-    elif cleaned.isdigit():
-        channel_id = int(cleaned)
-
-    channel = None
-    if channel_id is not None:
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.VoiceChannel):
-            channel = None
-
-    if channel is None:
-        channel = discord.utils.get(guild.voice_channels, name=cleaned)
-
-    return channel
-
-
 def safe_embed_field(embed: discord.Embed, name: str, value: str, inline: bool = True) -> None:
     """Add field to embed with length validation."""
     # Discord limits: name=256, value=1024

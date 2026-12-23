@@ -8,7 +8,6 @@ import pytz
 from discord import app_commands
 from discord.ext import commands
 
-import help_view
 from base_commands import BaseCommandCog
 from config import MAX_SCHEDULED_HOURS, MESSAGES
 from context_manager import context_manager
@@ -17,8 +16,7 @@ from handlers.message_formatter import get_party_mentions, party_status_message
 from handlers.reaction_handler import (offer_reactions, party_lock, refresh_party_message,
                                        retire_party_message, serialized_party_command)
 from handlers.schedule import SCHEDULE_TIMEZONE, parse_schedule_time
-from session_view import build_list, post_recap
-from trend_view import post
+from recap_posts import channels_for
 
 
 async def schedule_autocomplete(interaction: discord.Interaction, current: str
@@ -49,17 +47,30 @@ def _time_choice(when: datetime, now: datetime) -> app_commands.Choice:
 
 
 class SessionCommands(BaseCommandCog):
-    """Commands for managing party sessions"""
-    
+    """Starting and ending a queue. Only ``/st`` is in the slash menu. The others
+    only work when typed, for whoever is used to them: the queue's reactions and
+    ``/stsettings`` do the same."""
+
     @commands.hybrid_command(
         name="st",
         description="Starts a Fresh Shooty Session (FSS™)"
     )
+    @app_commands.rename(game_time="time")
+    @app_commands.describe(game_time="For later: Pacific time, like 8:30 PM. Everyone in is pinged then")
+    @app_commands.autocomplete(game_time=schedule_autocomplete)
     @serialized_party_command
-    async def start_session(self, ctx: commands.Context) -> None:
+    async def start_session(self, ctx: commands.Context, *, game_time: Optional[str] = None) -> None:
+        when = None
+        # "$st anyone?" is no time, and never kept a queue from opening.
+        if game_time and (ctx.interaction or any(c.isdigit() for c in game_time)):
+            try:
+                when = parse_schedule_time(game_time)
+            except ValueError as e:
+                await self.send_error_embed(ctx, "Check the Time", str(e))
+                return
         try:
             await self.defer_if_slash(ctx)
-            await self._open_session(ctx)
+            await self._open_session(ctx, scheduled_for=when)
         except Exception as e:
             self.logger.error(f"Error starting session: {e}")
             await self.send_error_embed(ctx, "Session Start Failed", "Failed to start session. Please try again.")
@@ -118,10 +129,7 @@ class SessionCommands(BaseCommandCog):
 
         await self.bot.update_status_with_queue_count()
 
-    @commands.hybrid_command(
-        name="sts",
-        description="Prints party status"
-    )
+    @commands.command(name="sts")
     async def session_status(self, ctx: commands.Context) -> None:
         try:
             self.logger.info("Printing Status")
@@ -137,10 +145,7 @@ class SessionCommands(BaseCommandCog):
             self.logger.error(f"Error getting session status: {e}")
             await self.send_error_embed(ctx, "Status Error", "Failed to get party status.")
     
-    @commands.hybrid_command(
-        name="stm", 
-        description="Mentions everyone in the party"
-    )
+    @commands.command(name="stm")
     async def mention_session(self, ctx: commands.Context) -> None:
         self.logger.info("Mentioning everyone in the party.")
         
@@ -154,10 +159,7 @@ class SessionCommands(BaseCommandCog):
 
         await ctx.send(mentions)
     
-    @commands.hybrid_command(
-        name="shootyrestore",
-        description="Restores party to the previous state before it got reset"
-    )
+    @commands.command(name="shootyrestore")
     @serialized_party_command
     async def restore_session(self, ctx: commands.Context) -> None:
         try:
@@ -187,49 +189,12 @@ class SessionCommands(BaseCommandCog):
             self.logger.error(f"Error restoring session: {e}")
             await self.send_error_embed(ctx, "Restore Failed", "Failed to restore session state.")
     
-    @commands.hybrid_command(
-        name="shootytime",
-        description="Schedule a time to ping the group. You must specify AM/PM or input the time as military time."
-    )
-    @app_commands.describe(game_time="Pacific time, for example 8:30 PM or 20:30")
-    @app_commands.autocomplete(game_time=schedule_autocomplete)
-    @serialized_party_command
+    @commands.command(name="shootytime")
     async def scheduled_session(self, ctx: commands.Context, *, game_time: str) -> None:
-        """Open a session with a time on it; everyone queued is pinged then."""
-        try:
-            when = parse_schedule_time(game_time)
-        except ValueError as e:
-            await self.send_error_embed(ctx, "Check the Time", str(e))
-            return
-        try:
-            await self.defer_if_slash(ctx)
-            await self._open_session(ctx, scheduled_for=when)
-        except Exception as e:
-            self.logger.error(f"Error scheduling session: {e}")
-            await self.send_error_embed(ctx, "Session Start Failed", "Failed to start session. Please try again.")
-    
-    @commands.hybrid_command(
-        name="shootyhelp", 
-        description="Show comprehensive help for all ShootyBot commands"
-    )
-    @app_commands.choices(category=[app_commands.Choice(name=topic.label, value=key)
-                                    for key, topic in help_view.TOPICS.items()])
-    async def show_help(self, ctx: commands.Context, category: str = "all") -> None:
-        """Show the help card, opened at a topic"""
-        topic = help_view.resolve_topic(category)
-        if topic is None:
-            await self.send_error_embed(
-                ctx, "Invalid Help Category",
-                f"Category '{category}' not found. Try one of: "
-                + ", ".join(f"`{key}`" for key in help_view.TOPICS))
-            return
-        await ctx.reply(view=help_view.help_layout(topic),
-                        **({'ephemeral': True} if ctx.interaction else {}))
-    
-    @commands.hybrid_command(
-        name="stend",
-        description="End the current session"
-    )
+        """What ``/st`` with a time does."""
+        await self.start_session(ctx, game_time=game_time)
+
+    @commands.command(name="stend")
     @serialized_party_command
     async def end_session(self, ctx: commands.Context) -> None:
         """End the current session"""
@@ -237,43 +202,33 @@ class SessionCommands(BaseCommandCog):
             channel_id = ctx.channel.id
             shooty_context = context_manager.get_context(channel_id)
 
-            if shooty_context.current_session_id:
-                # Recap building hits the Valorant API, so defer the slash response
-                await self.defer_if_slash(ctx)
-                await self.close_session(shooty_context, ctx.guild, ctx.send)
-            else:
+            if not shooty_context.current_session_id:
                 await self.send_error_embed(ctx, "No Active Session", "No active session to end.")
+            elif not await self.close_session(shooty_context, ctx.channel, ctx.send):
+                await ctx.send("✅ Session ended.")
         except Exception as e:
             self.logger.error(f"Error ending session: {e}")
             await self.send_error_embed(ctx, "End Session Failed", "Failed to end session.")
 
-    async def close_session(self, shooty_context, guild, send) -> None:
-        """End the running session and post its recap through ``send``.
+    async def close_session(self, shooty_context, channel, send) -> bool:
+        """End the running session. The recap of what was played goes out through
+        ``send`` when it hasn't been posted yet. Returns whether it did.
 
         The caller holds the channel's party lock.
         """
-        session_id = shooty_context.current_session_id
+        users = [user for user in shooty_context.users if not user.bot]
+        welcome = channel in channels_for(channel.guild, [{'member': user} for user in users])
         await self._end_current_session(shooty_context)
         # Update bot status after ending session
         await self.bot.update_status_with_queue_count()
+        if not welcome:
+            return False
         try:
-            await post_recap(send, session_id, guild, self.bot)
+            return await self.bot.nights.finish(
+                channel.guild, channel, [user.id for user in users], send)
         except Exception as e:
             self.logger.error(f"Error posting a session recap: {e}")
-            await send(content="✅ Session ended and saved.")
-
-    @commands.hybrid_command(
-        name="shootyhistory",
-        description="This channel's sessions: how each went and what everyone did"
-    )
-    async def session_history(self, ctx: commands.Context) -> None:
-        """This channel's sessions, any of which can be opened"""
-        try:
-            await self.defer_if_slash(ctx)
-            await post(ctx.send, lambda: build_list(ctx.channel.id, 0, ctx.guild, self.bot))
-        except Exception as e:
-            self.logger.error(f"Error in shootyhistory command: {e}")
-            await self.send_error_embed(ctx, "Sessions", "Couldn't open them. Try again in a moment.")
+            return False
 
     async def _end_current_session(self, shooty_context) -> None:
         async with party_lock(shooty_context):
@@ -300,10 +255,7 @@ class SessionCommands(BaseCommandCog):
         shooty_context.reset_users()
         await retire_party_message(shooty_context.channel, shooty_context)
 
-    @commands.hybrid_command(
-        name="stplus",
-        description="Add plus ones to indicate you're bringing extra people"
-    )
+    @commands.command(name="stplus")
     @serialized_party_command
     async def set_plus_ones(self, ctx: commands.Context, count: int) -> None:
         """Set the number of plus ones (guests) you're bringing"""

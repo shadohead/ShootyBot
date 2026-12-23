@@ -5,10 +5,12 @@ import contextlib
 import re
 import sys
 import time
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
+import pytz
 from discord.ext import tasks
 
 import bot as bot_module
@@ -17,9 +19,8 @@ import data_manager as dm_module
 import handlers.reaction_handler as reaction_handler
 import match_recap
 import recap_posts
-import session_view
-import setup_view
 from database import DatabaseManager
+from handlers.schedule import SCHEDULE_TIMEZONE
 from valorant_client import valorant_client
 from tests.replays import FakeWorker, raw_match, tiny_video
 from tests.e2e.fake_discord import BOT, CHANNEL, FITNESS, GUILD, ROLE, VOICE, FakeDiscord, text_of, walk
@@ -56,20 +57,24 @@ def launch(server, tmp_path, monkeypatch):
                         discord.gateway.yarl.URL(f'ws://127.0.0.1:{server.port}/gateway/'))
     monkeypatch.setattr(bot_module.ShootyBot, 'start_match_tracker', AsyncMock())
     monkeypatch.setattr(bot_module.chart_runtime, 'render', AsyncMock())
-    monkeypatch.setattr('commands.trend_commands.TRENDS_SYNC_INTERVAL_HOURS', 0)
+    monkeypatch.setattr('config.TRENDS_SYNC_INTERVAL_HOURS', 0)
+
+    def everywhere(name, value):
+        """Every module of the bot shares one of these. The bot goes on using the
+        first ``reaction_handler`` when it loads that afresh as an extension."""
+        for module in {*sys.modules.values(), reaction_handler}:
+            if isinstance(vars(module).get(name), type(value)):
+                monkeypatch.setattr(module, name, value)
 
     @contextlib.asynccontextmanager
     async def run():
         db = DatabaseManager(str(tmp_path / 'e2e.db'))
-        for module in (cm_module, dm_module, reaction_handler, session_view):
-            monkeypatch.setattr(module, 'database_manager', db)
+        everywhere('database_manager', db)
         contexts, data = cm_module.ContextManager(), dm_module.DataManager()
-        for module in (cm_module, bot_module, reaction_handler, setup_view, session_view):
-            monkeypatch.setattr(module, 'context_manager', contexts)
         # Extensions are executed afresh when the bot loads them, so they pick
         # these up from the modules that own them.
-        for module in (dm_module, reaction_handler):
-            monkeypatch.setattr(module, 'data_manager', data)
+        everywhere('context_manager', contexts)
+        everywhere('data_manager', data)
         settings = db.get_channel_settings(CHANNEL)
         if not settings:
             db.save_channel_settings(CHANNEL, role_code=f'<@&{ROLE}>')
@@ -204,7 +209,8 @@ async def test_someone_who_left_again_still_counts_when_it_ends(server, launch):
         session, server.edit_delay = context.current_session_id, 0.4
         await server.react(ALEX, queue, '👍')
         await server.react(ALEX, queue, '👍', added=False)
-        await server.slash(MING, 'stend')
+        await server.typed(MING, '$stend')
+        await server.until(lambda: context.current_session_id is None, "the end")
         await settled(client)
         ended = client.db.get_session(session)
         assert set(ended['participants']) == {MING, ALEX} and ended['was_full']
@@ -257,8 +263,10 @@ async def test_repost_moves_the_queue_and_its_reactions(server, launch, may_mana
 
 async def test_status_is_plain_text(server, launch):
     async with launch():
-        await open_queue(server)
-        status = (await server.slash(SAM, 'sts'))['original']
+        queue = await open_queue(server)
+        await server.typed(SAM, '$sts')
+        await server.until(lambda: server.visible()[-1] is not queue, "the answer")
+        status = server.visible()[-1]
         assert '**1/5**' in lines(status) and not status['components'] and server.pings[-1] == set()
 
 
@@ -319,16 +327,27 @@ async def test_a_set_time_shows_and_survives_a_restart(server, launch):
         assert client.db.get_party_state(CHANNEL)['scheduled_for'] is None
 
 
-async def test_shootytime_opens_a_timed_queue(server, launch):
+async def test_a_queue_can_open_for_later(server, launch):
     async with launch() as client:
-        choices = await server.autocomplete(MING, 'shootytime', 'game_time', '')
+        choices = await server.autocomplete(MING, 'st', 'time', '')
         assert len(choices) > 5
-        state = await server.slash(MING, 'shootytime', game_time=choices[2]['value'])
+        state = await server.slash(MING, 'st', time=choices[2]['value'])
         await server.until(lambda: state['followups'], "the timed queue")
         assert 'Shooty at <t:' in text_of(state['followups'][0]) and server.pings[-1] == {ROLE}
         await settled(client)
-        bad = await server.slash(MING, 'shootytime', game_time='whenever')
-        assert bad['responses'][0][1]['flags'] & 64
+        bad = await server.slash(MING, 'st', time='whenever')
+        assert bad['responses'][0][1]['flags'] & 64 and len(server.visible()) == 1
+
+
+@pytest.mark.parametrize('typed, timed', [
+    ('$st', False), ('$st anyone up for it?', False), ('$st {soon}', True), ('$shootytime {soon}', True)])
+async def test_a_typed_queue(server, launch, typed, timed):
+    async with launch() as client:
+        soon = datetime.now(pytz.timezone(SCHEDULE_TIMEZONE)) + timedelta(hours=1)
+        await server.typed(MING, typed.format(soon=f'{soon:%I:%M %p}'))
+        await server.until(server.visible, "the queue")
+        assert ('Shooty at <t:' in text_of(server.visible()[0])) == timed
+        await settled(client)
 
 
 @pytest.mark.parametrize('how', ['command', 'panel'])
@@ -338,18 +357,21 @@ async def test_ending_leaves_nothing_to_press(server, launch, how):
         panel = await open_panel(server)
         await settled(client)
         client.contexts.get_context(CHANNEL).scheduled_for = int(time.time()) + 3600
+        before = len(server.visible())
         if how == 'command':
-            await server.slash(MING, 'stend')
+            await server.typed(MING, '$stend')
+            await server.until(lambda: 'Session ended' in text_of(server.visible()[-1]), "the end")
         else:
             await server.click(MING, panel, 'b:end')
-        await server.until(lambda: 'Session ended' in text_of(server.visible()[-1]), "the recap")
-        assert 'No ranked games' in text_of(server.visible()[-1])
+            await server.until(lambda: 'Session ended' in text_of(panel), "the end")
+        await server.until(lambda: 'sadge/5' in text_of(queue), "nobody is left in it")
         assert 'sadge/5' in text_of(queue) and 'Shooty at' not in text_of(queue)
         await server.until(lambda: not server.emojis(queue), "its reactions are gone")
-        assert not any(c.get('custom_id') for c in walk(server.visible()[-1]['components']))
         await server.react(ALEX, queue, '👍')                    # an ended queue stays ended
         await settled(client)
         assert client.contexts.get_context(CHANNEL).get_unique_user_count() == 0
+        # Nothing was played, so there is nothing to tell the channel.
+        assert len(server.visible()) == before + (how == 'command')
         if how == 'command':
             await server.click(MING, panel, 's:size', ['3'])
             await server.until(lambda: 'over' in text_of(panel), "the open panel says so")
@@ -368,7 +390,7 @@ async def test_a_session_from_before_a_restart_still_counts_and_ends(server, lau
         await server.react(SAM, queue, '👍')
         await server.until(lambda: 'sam' in text_of(queue), "joined after the restart")
         await settled(client)
-        await server.slash(MING, 'stend')
+        await server.typed(MING, '$stend')
         await server.until(lambda: client.db.get_session(session)['end_time'], "the end")
         assert set(client.db.get_session(session)['participants']) == {MING, ALEX, SAM}
 
@@ -443,12 +465,8 @@ async def test_setup_panel_uses_native_pickers(server, launch):
         assert (settings.party_max_size, settings.game_name, settings.voice_channel_id) == (3, 'VALORANT', None)
 
 
-async def test_help_dropdown_and_typed_commands(server, launch):
+async def test_typed_shortcuts(server, launch):
     async with launch() as client:
-        help_card = (await server.slash(MING, 'shootyhelp'))['original']
-        for topic in ('party', 'valorant', 'admin', 'all'):
-            await server.click(MING, help_card, 'shooty:help', [topic])
-        assert '/shootylink' in text_of(help_card)
         await server.typed(MING, '$st')
         await server.until(lambda: server.visible() and '1/5' in text_of(server.visible()[-1]), "$st works")
         await settled(client)
@@ -457,26 +475,6 @@ async def test_help_dropdown_and_typed_commands(server, launch):
         await server.until(lambda: 'ming+2' in text_of(queue), "$stplus works")
         await server.typed(MING, '$shootykick Min')
         await server.until(lambda: 'sadge/5' in text_of(queue), "$shootykick matches the shown name")
-
-
-async def test_member_menus_answer_privately(server, launch):
-    async with launch():
-        for name in ('Shooty stats', 'Compare with me', 'Stat trends'):
-            state = await server.user_menu(MING, name, ALEX)
-            await server.until(lambda: state['followups'], name)
-            assert state['followups'][0]['flags'] & 64, name
-
-
-async def test_link_form(server, launch):
-    async with launch():
-        listing = (await server.slash(MING, 'shootylist'))['original']
-        _, modal = (await server.click(MING, listing, 'shooty:link'))['responses'][0]
-        linked = AsyncMock(return_value={'success': True, 'username': 'Player', 'tag': 'NA1', 'puuid': 'p'})
-        with patch.object(valorant_client, 'link_account', linked):
-            state = await server.submit(MING, modal, ['Player#NA1', False], message=listing)
-            await server.until(lambda: state['followups'], "the link result")
-        linked.assert_awaited_once_with(MING, 'Player', 'NA1')
-        assert state['followups'][0]['flags'] & 64
 
 
 @pytest.fixture
@@ -517,10 +515,6 @@ def played(launch, videos, monkeypatch):
     @contextlib.asynccontextmanager
     async def run():
         async with launch() as client:
-            for module in ('database', 'valorant_client', 'replay_view', 'replay_posts',
-                           'replay_filler', 'trend_view', 'commands.replay_commands'):
-                monkeypatch.setattr(sys.modules[module], 'database_manager', client.db)
-            monkeypatch.setattr(sys.modules['valorant_client'], 'data_manager', dm_module.data_manager)
             for uid, puuid in ((MING, 'red0'), (ALEX, 'red1')):
                 dm_module.data_manager.get_user(uid).link_valorant_account(f'riot{uid}', 'NA1', puuid)
             match = raw_match(
@@ -654,8 +648,6 @@ def finish(monkeypatch):
 
 def recap_goes_to(monkeypatch, client, match_id):
     """Post from this bot's queues and settings, with a recap that is made already."""
-    monkeypatch.setattr(recap_posts, 'context_manager', client.contexts)
-    monkeypatch.setattr(recap_posts, 'database_manager', client.db)
     monkeypatch.setattr(match_recap, 'build', AsyncMock(return_value=match_recap.Recap(
         discord.Embed(title='Victory'), match_id, 'We won', [], {}, [], {})))
 
@@ -704,12 +696,18 @@ async def test_an_old_fitness_queue_gets_no_match_recaps(server, launch, monkeyp
         assert [f'/channels/{where}/messages' in path for path in posts] == [True] * (where is not None)
 
 
-async def test_an_unlinked_account_is_gone_at_once(server, played):
+async def test_an_unlinked_account_is_gone_at_once(server, played, monkeypatch):
     """It used to stay until the next restart."""
+    monkeypatch.setattr(valorant_client, 'get_mmr', AsyncMock(return_value=None))
     async with played() as client:
         assert valorant_client.get_linked_account(ALEX)
-        state = await server.slash(ALEX, 'shootyunlink')
-        await server.until(lambda: state['followups'] or state['responses'], "the answer")
+        state = await server.slash(ALEX, 'shooty')
+        await server.until(lambda: state['followups'], "the menu")
+        card = state['followups'][0]
+        await server.click(ALEX, card, 'menu:to', ['accounts'])
+        await server.until(lambda: 'account:remove' in str(card), "the accounts")
+        await server.click(ALEX, card, 'account:remove')
+        await server.until(lambda: 'Removed **' in text_of(card), "the answer")
         assert not client.db.get_user(ALEX)['valorant_accounts']
         assert valorant_client.get_linked_account(ALEX) is None
         assert valorant_client.get_all_linked_accounts(ALEX) == []

@@ -331,14 +331,14 @@ async def test_without_a_key_nothing_starts(world):
     assert world.henrik.asked == []
 
 
-async def test_the_job_starts_and_stops_with_the_trends_commands():
-    from commands.trend_commands import TrendCommands
+async def test_the_job_starts_and_stops_with_the_sync():
+    from handlers.history_sync import HistorySync
     bot = MagicMock()
     bot.is_ready.return_value, bot.count_active_sessions.return_value = True, 0
     with ExitStack() as stack:
-        client = stack.enter_context(patch('commands.trend_commands.valorant_client'))
-        stack.enter_context(patch.object(TrendCommands.sync_tracked_players, 'start'))
-        cog = TrendCommands(bot)
+        client = stack.enter_context(patch('handlers.history_sync.valorant_client'))
+        stack.enter_context(patch.object(HistorySync.sync_tracked_players, 'start'))
+        cog = HistorySync(bot)
         await cog.cog_load()
         busy = client.backfill.start.call_args.kwargs['busy']
         assert busy() is False

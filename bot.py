@@ -13,9 +13,12 @@ from config import BOT_TOKEN, COMMAND_PREFIX, LOG_LEVEL, MESSAGES, APP_VERSION
 from context_manager import context_manager
 from database import database_manager
 from handlers.reaction_handler import restore_party_state_from_reactions
-from match_tracker import get_match_tracker
+from match_tracker import MatchTracker
+from night_recaps import NightRecaps
 from coach_view import DYNAMIC_ITEMS as COACH_DYNAMIC_ITEMS
-from help_view import DYNAMIC_ITEMS as HELP_DYNAMIC_ITEMS
+from accounts_view import DYNAMIC_ITEMS as ACCOUNT_DYNAMIC_ITEMS
+from games_view import DYNAMIC_ITEMS as GAMES_DYNAMIC_ITEMS
+from menu import DYNAMIC_ITEMS as MENU_DYNAMIC_ITEMS, menu_opener
 from match_view import DYNAMIC_ITEMS as MATCH_DYNAMIC_ITEMS
 from chart_runtime import warm_up as warm_up_charts
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
@@ -45,7 +48,8 @@ class ShootyBot(commands.Bot):
             help_command=None,  # We use custom help
         )
 
-        self.match_tracker: Optional[object] = None
+        self.nights = NightRecaps(self)
+        self.match_tracker: Optional[MatchTracker] = None
         self._cogs_loaded: bool = False
         self._party_state_restored: bool = False
         # Create asyncio primitives on the running loop (Pi uses Python 3.9).
@@ -143,26 +147,14 @@ class ShootyBot(commands.Bot):
         self._ready_lock = asyncio.Lock()
         self._party_state_ready = asyncio.Event()
         await self.load_cogs()
-        # The queue's settings, plus the help, setup and Valorant controls.
-        self.add_dynamic_items(*QUEUE_DYNAMIC_ITEMS, *HELP_DYNAMIC_ITEMS,
-                               *SETUP_DYNAMIC_ITEMS, *VALORANT_DYNAMIC_ITEMS)
-        # The views of /shootystats and the choices of /shootyleaderboard.
-        self.add_dynamic_items(*PLAYER_DYNAMIC_ITEMS)
-        # The recap's stats button and the match page it opens.
-        self.add_dynamic_items(*MATCH_DYNAMIC_ITEMS)
-        # Trend chart controls carry their whole state in their custom ids, so
-        # every /shootytrends message stays interactive across restarts.
-        self.add_dynamic_items(*TREND_DYNAMIC_ITEMS)
-        # Same for the /shootyinsights card.
-        self.add_dynamic_items(*INSIGHT_DYNAMIC_ITEMS)
-        # Same for the /shootystack card.
-        self.add_dynamic_items(*STACK_DYNAMIC_ITEMS)
-        # Same for the buttons that lead to a match's rounds.
-        self.add_dynamic_items(*REPLAY_DYNAMIC_ITEMS)
-        # The coaching cards and the recap's My review button.
-        self.add_dynamic_items(*COACH_DYNAMIC_ITEMS)
-        # The list of /shootyhistory and the way back to it.
-        self.add_dynamic_items(*SESSION_DYNAMIC_ITEMS)
+        # Every control carries all of its state in its custom id, so what was
+        # posted before a restart still works after it.
+        self.add_dynamic_items(
+            *MENU_DYNAMIC_ITEMS, *QUEUE_DYNAMIC_ITEMS, *SETUP_DYNAMIC_ITEMS,
+            *VALORANT_DYNAMIC_ITEMS, *ACCOUNT_DYNAMIC_ITEMS, *PLAYER_DYNAMIC_ITEMS,
+            *GAMES_DYNAMIC_ITEMS, *MATCH_DYNAMIC_ITEMS, *TREND_DYNAMIC_ITEMS,
+            *INSIGHT_DYNAMIC_ITEMS, *STACK_DYNAMIC_ITEMS, *REPLAY_DYNAMIC_ITEMS,
+            *COACH_DYNAMIC_ITEMS, *SESSION_DYNAMIC_ITEMS)
         # Finish warming the shared Agg renderer before accepting interactions.
         try:
             await chart_runtime.render(warm_up_charts)
@@ -188,7 +180,7 @@ class ShootyBot(commands.Bot):
         # Set bot presence. A new gateway session starts without one.
         self._presence_name = None
         await self.change_presence(
-            activity=discord.Game(name=f"{COMMAND_PREFIX}shooty | v{APP_VERSION}")
+            activity=discord.Game(name=f"/shooty | v{APP_VERSION}")
         )
 
         # Sync commands
@@ -250,7 +242,7 @@ class ShootyBot(commands.Bot):
     async def start_match_tracker(self) -> None:
         """Start the Valorant match tracker."""
         try:
-            self.match_tracker = get_match_tracker(self)
+            self.match_tracker = MatchTracker(self, self.nights)
             self.loop.create_task(self.match_tracker.start_tracking())
             logging.info("🎯 Match tracker started successfully")
         except Exception as e:
@@ -281,18 +273,18 @@ class ShootyBot(commands.Bot):
             if total_queued > 0:
                 if total_voice > 0:
                     activity = discord.Game(
-                        name=f"{total_queued} queued, {total_voice} in voice | {COMMAND_PREFIX}shooty"
+                        name=f"{total_queued} queued, {total_voice} in voice | /shooty"
                     )
                 else:
                     activity = discord.Game(
-                        name=f"{total_queued} queued | {COMMAND_PREFIX}shooty"
+                        name=f"{total_queued} queued | /shooty"
                     )
             elif total_voice > 0:
                 activity = discord.Game(
-                    name=f"{total_voice} in voice | {COMMAND_PREFIX}shooty"
+                    name=f"{total_voice} in voice | /shooty"
                 )
             else:
-                activity = discord.Game(name=f"{COMMAND_PREFIX}shooty | v{APP_VERSION}")
+                activity = discord.Game(name=f"/shooty | v{APP_VERSION}")
 
             if activity.name == self._presence_name:
                 return
@@ -318,12 +310,12 @@ class ShootyBot(commands.Bot):
         self, ctx: commands.Context, error: commands.CommandError
     ) -> None:
         """Global command error handler."""
-        # Handle command not found for shooty commands
+        # Most commands became pages of the menu
         if isinstance(error, commands.CommandNotFound):
             if any(
                 ctx.message.content.startswith(prefix) for prefix in ["$shooty", "$st"]
             ):
-                await ctx.send(MESSAGES["COMMAND_NOT_FOUND"])
+                await ctx.reply(view=menu_opener(MESSAGES["COMMAND_MOVED"]), mention_author=False)
             return
 
         # Helper function to safely send messages
@@ -373,13 +365,12 @@ class ShootyBot(commands.Bot):
             "commands.session_commands",
             "commands.party_commands",
             "commands.admin_commands",
-            "commands.valorant_commands",
-            "commands.trend_commands",
-            "commands.replay_commands",
-            "commands.coach_commands",
+            "commands.menu_commands",
             "handlers.reaction_handler",
             "handlers.schedule",
             "handlers.queue_controls",
+            "handlers.history_sync",
+            "handlers.replay_jobs",
         ]
 
         loaded = 0

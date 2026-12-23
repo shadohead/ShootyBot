@@ -199,6 +199,18 @@ class DatabaseManager:
                     ) WITHOUT ROWID
                 """)
 
+                # The recaps of whole nights, to replace one when they play on
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS night_recaps (
+                        server_id INTEGER NOT NULL,
+                        channel_id INTEGER NOT NULL,
+                        message_id INTEGER NOT NULL,
+                        last_match_id TEXT NOT NULL,
+                        posted_at TEXT NOT NULL,
+                        PRIMARY KEY (channel_id, last_match_id)
+                    ) WITHOUT ROWID
+                """)
+
                 # Henrik API persistent storage tables
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS henrik_matches (
@@ -259,7 +271,7 @@ class DatabaseManager:
                 # game mode (deathmatch and team deathmatch included). Filled
                 # from Henrik's small stored-matches payloads, so it holds deep
                 # history without ever fetching full match details. This is the
-                # time series behind /shootytrends; round-analysis stats are
+                # time series behind the trends page; round-analysis stats are
                 # joined in from player_match_stats where they exist.
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS player_match_light (
@@ -286,7 +298,7 @@ class DatabaseManager:
                     )
                 """)
 
-                # Stacks analysed by /shootystack. The members of a stack do
+                # Stacks analysed on the stack page. The members of a stack do
                 # not fit in a component custom id (five snowflakes bust the
                 # 100 character limit), so the card carries this short id and
                 # the sorted member list lives here.
@@ -1319,7 +1331,7 @@ class DatabaseManager:
         """All real (non-placeholder) PUUIDs linked to any Discord user.
 
         Used to orient match visualisations from the squad's perspective.
-        ``manual_`` PUUIDs come from /shootymanuallink and aren't real Riot ids,
+        ``manual_`` PUUIDs come from a command there once was and aren't real Riot ids,
         so they can't appear in match data and are excluded.
         """
         with self._lock:
@@ -1616,6 +1628,30 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    def save_night_recap(self, server_id: int, channel_id: int, message_id: int,
+                         last_match_id: str) -> None:
+        """Remember the recap of the night that ends with this match."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO night_recaps VALUES (?, ?, ?, ?, ?)",
+                                 (server_id, channel_id, message_id, last_match_id,
+                                  datetime.now(timezone.utc).isoformat()))
+            finally:
+                conn.close()
+
+    def get_night_recaps(self, server_id: int) -> List[Dict[str, Any]]:
+        """The recaps of nights posted in a server lately, the newest first."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM night_recaps WHERE server_id = ? ORDER BY posted_at DESC",
+                    (server_id,))]
+            finally:
+                conn.close()
+
     def cleanup_old_tracker_state(self, days: int = 30) -> int:
         """Clean up old match tracker state data"""
         with self._lock:
@@ -1633,7 +1669,8 @@ class DatabaseManager:
                     DELETE FROM stack_state WHERE last_updated < ?
                 """, (cutoff_date,)).rowcount
                 
-                conn.execute("DELETE FROM posted_recaps WHERE posted_at < ?", (cutoff_date,))
+                for table in ("posted_recaps", "night_recaps"):
+                    conn.execute(f"DELETE FROM {table} WHERE posted_at < ?", (cutoff_date,))
 
                 conn.commit()
                 

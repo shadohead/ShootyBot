@@ -1,4 +1,4 @@
-"""Interactive ``/shootytrends`` message: a chart plus the controls to explore it.
+"""The trends page: a chart plus the controls to explore it.
 
 The message is a Components V2 layout (``discord.ui.LayoutView``): one card
 holding the chart image, a per-mode summary and five rows of controls - stat,
@@ -18,12 +18,14 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Awaitable, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import discord
 import pytz
 
 import chart_runtime
+import menu
 import trends
 from config import TRENDS_TIMEZONE
 from database import database_manager
@@ -127,11 +129,11 @@ async def load_player_data(target_id: int, guild: Optional[discord.Guild],
 def missing_history_text(data: PlayerData) -> Optional[str]:
     """What to tell the reader when the player has no history at all."""
     if not data.accounts:
-        return (f"**{data.name}** hasn't linked a Valorant account yet.\n"
-                f"-# Link one with `/shootylink` to start tracking stats.")
+        return (f"**{data.name}** hasn't linked a Riot account yet.\n"
+                "-# That's under **My accounts** in `/shooty`. Past games show up right after.")
     if not data.puuids:
         return (f"**{data.name}**'s account was linked manually, so it has no match history.\n"
-                f"-# Re-link it with `/shootylink` to track stats.")
+                "-# Add it again under **My accounts** to track stats.")
     if not data.rows:
         if data.sync_failed:
             return ("Couldn't reach the Valorant API, and there's no saved history yet.\n"
@@ -243,6 +245,7 @@ async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
     if footer:
         card.add_item(discord.ui.TextDisplay(footer))
     view.add_item(card)
+    view.place = menu.Place('trends', state.target_id, state.encode() if files else None)
     return view, files
 
 
@@ -320,6 +323,26 @@ class Turn:
 Builder = Callable[[], Awaitable[Tuple[discord.ui.LayoutView, List[discord.File]]]]
 
 
+def with_menu(build: Optional[Builder], interaction: discord.Interaction) -> Optional[Builder]:
+    """What builds the same card with the menu under it, for this person only."""
+    async def built():
+        return menu.attach(await build(), interaction.user.id)
+    return build and built
+
+
+async def privately(interaction: discord.Interaction, build: Builder,
+                    meanwhile: Optional[Builder] = None) -> None:
+    """Answer with a new message only whoever asked can see, with the menu under it."""
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await post(partial(interaction.followup.send, ephemeral=True),
+                   with_menu(build, interaction), with_menu(meanwhile, interaction))
+    except Exception as e:
+        log_error("opening a private card", e)
+        await interaction.followup.send(
+            "Couldn't open that just now. Try again in a moment.", ephemeral=True)
+
+
 async def show(interaction: discord.Interaction, build: Builder,
                meanwhile: Optional[Builder] = None, shared: bool = False) -> None:
     """Answer a control with the message ``build`` produces.
@@ -329,6 +352,8 @@ async def show(interaction: discord.Interaction, build: Builder,
     one person exploring doesn't change what the channel sees. A ``shared``
     message is the channel's, so there everyone updates it in place.
 
+    A card only one person sees gets the menu under it (``menu.attach``).
+
     A slow ``build`` can come with ``meanwhile``, a message to show in place
     while it takes longer than ``PATIENCE``. Using another control in that
     time wins over the slow one, which is given up.
@@ -337,6 +362,8 @@ async def show(interaction: discord.Interaction, build: Builder,
     message = interaction.message
     in_place = (shared or owner is None or owner == interaction.user.id
                 or bool(message and message.flags.ephemeral))
+    if not in_place or (message and message.flags.ephemeral):
+        build, meanwhile = with_menu(build, interaction), with_menu(meanwhile, interaction)
     turn = Turn()
     if in_place and message:
         turn.take(message.id)
@@ -373,7 +400,7 @@ async def show(interaction: discord.Interaction, build: Builder,
             turn.end(message.id)
 
 
-async def post(send, build: Builder, meanwhile: Optional[Builder] = None) -> None:
+async def post(send, build: Builder, meanwhile: Optional[Builder] = None) -> discord.Message:
     """Post the message ``build`` produces with ``send``. As in ``show``, a slow
     one comes with ``meanwhile``: that is posted first and turns into the other,
     unless somebody uses one of its controls before then."""
@@ -385,7 +412,7 @@ async def post(send, build: Builder, meanwhile: Optional[Builder] = None) -> Non
         view, files = await first
         message = await send(view=view, **({'files': files} if files else {}))
         if first is result:
-            return
+            return message
     except BaseException:
         result.cancel()
         raise
@@ -403,6 +430,7 @@ async def post(send, build: Builder, meanwhile: Optional[Builder] = None) -> Non
         log_error("finishing a card", e)
     finally:
         turn.end(message.id)
+    return message
 
 
 async def apply_state(interaction: discord.Interaction, state: TrendState,

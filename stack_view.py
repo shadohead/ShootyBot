@@ -1,6 +1,6 @@
-"""Interactive ``/shootystack`` message: how a stack does together.
+"""The stack page: how a stack does together.
 
-Where ``/shootyinsights`` analyses one player, this card analyses a stack:
+Where the insights page analyses one player, this card analyses a stack:
 2 to 5 Discord members who queue together. One select switches between six
 views:
 
@@ -34,6 +34,7 @@ import stack_insights
 import trends
 from database import database_manager
 from insight_view import _Finding, _pending, _plural
+from menu import Place
 from trend_view import (_ACCENT, _MODE_ORDER, _timezone, chart_cache_key, load_player_data,
                         show)
 from utils import log_error
@@ -782,7 +783,7 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
                 "-# Pick 2 to 5 members below to start again.")
     elif len(usable) < 2:
         body = ("Stack insights need at least 2 members with saved match history.\n"
-                "-# Pick 2 to 5 members below, or link an account with `/shootylink`.")
+                "-# Pick 2 to 5 members below. Each needs a linked Riot account, which is in `/shooty`.")
     else:
         now = datetime.now(timezone.utc)
         tz = _timezone()
@@ -853,6 +854,7 @@ async def build_stack_message(state: StackState, guild: Optional[discord.Guild],
     if footer:
         card.add_item(discord.ui.TextDisplay(footer))
     view.add_item(card)
+    view.place = Place('stack', state=state.encode() if files else None)
     return view, files
 
 

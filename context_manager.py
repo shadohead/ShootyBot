@@ -252,22 +252,6 @@ class ShootyContext:
             self.format_user(user) if user in self.bot_soloq_user_set
             else f"*{self.format_user(user)}*" for user in users)
     
-    def get_user_list_string_with_hashtag(self) -> str:
-        """Get formatted string of all users with hashtags"""
-        result_string = ""
-        all_users_set = self.bot_soloq_user_set.union(self.bot_fullstack_user_set)
-        
-        for index, user in enumerate(all_users_set):
-            if user in self.bot_fullstack_user_set and user not in self.bot_soloq_user_set:
-                result_string += f"*{self.format_user(user, True)}*"
-            else:
-                result_string += self.format_user(user, True)
-            
-            if index < len(all_users_set) - 1:
-                result_string += ", "
-        
-        return result_string
-    
     # Persistence methods
     def party_snapshot(self) -> Dict[str, Any]:
         """Serializable queue state, distinct from historical participants."""

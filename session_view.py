@@ -1,9 +1,11 @@
-"""The recap ``/stend`` posts, and ``/shootyhistory``: a channel's sessions, of
-which any can be opened as the same recap.
+"""The recap of a night, and the list of a server's nights, of which any can be
+opened as the same recap. Everybody knows them as sessions, so that is what the
+cards call them.
 
-What is saved is shown at once. After a session that just ended, Henrik is
-asked for the last matches and what they did to everybody's rank, and the card
-is drawn again with that when it took longer than a moment (``trend_view.post``).
+What is saved is shown at once. For a night that just ended, Henrik is asked
+for the last matches and what they did to everybody's rank, and the card is
+drawn again with that when it took longer than a moment (``trend_view.post``).
+When a recap is posted, and where, is up to ``night_recaps``.
 
 All state is in the controls' custom ids, so they outlive restarts.
 """
@@ -12,7 +14,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 import discord
 
@@ -21,48 +23,69 @@ import coach_recap
 import replay_store
 import sessions
 from coach_recap import Note
-from context_manager import context_manager
 from database import database_manager
 from match_card import printable
+from match_squad import someone_to_link
+from menu import MenuButton, Place
 from player_card import Gallery
-from player_view import Built, _picture
+from player_view import Built, _picture, linked_members
 from replay_posts import rounds_button, rounds_link
 from replay_view import _card, _plain
 from session_card import Entry, day, render_session, render_sessions
-from sessions import Climb, Diary, Game, Member, Night, Session
-from trend_view import _real_puuids, _timezone, post, show
+from sessions import Climb, Game, Member, Night, Played
+from trend_view import _timezone, post, show
+from trends import parse_started_at
 from utils import SEND_ERRORS, log_error
 from valorant_client import RANK_TIERS, valorant_client
+from valorant_view import LinkButton
 
-ASK_SECONDS = 8                 # for the matches and ranks of a session that just ended
+ASK_SECONDS = 8                 # for the matches and ranks of a night that just ended
 FRESH = timedelta(hours=12)     # after it, there is nothing new to ask for
 ROUNDS = 10                     # the most buttons for a match's rounds
-PAGE = 8                        # sessions in one list
+PAGE = 8                        # nights in one list
 
 
 # ---------------------------------------------------------------------------
-# Looking a session up
+# Looking a night up
 # ---------------------------------------------------------------------------
+
+def nights(guild: Optional[discord.Guild]) -> List[Played]:
+    """A server's nights, the newest first. Blocking."""
+    return sessions.nights({user: database_manager.get_trend_rows(puuids)
+                            for user, puuids in linked_members(guild).items()})
+
+
+def find(key: str, guild: Optional[discord.Guild]) -> Optional[Played]:
+    """The night with this match in it. Blocking."""
+    every = nights(guild)
+    found = next((night for night in every if key in night.matches), None)
+    if found is None:
+        # A list from before there were nights has the ids of /st sessions.
+        saved = database_manager.get_session(key) or {}
+        start = parse_started_at(saved.get("start_time"))
+        end = parse_started_at(saved.get("end_time")) or datetime.now(timezone.utc)
+        found = next((night for night in reversed(every)
+                      if start and start <= night.last_start and night.start <= end), None)
+    return found
+
 
 Updates = Dict[str, List[dict]]         # by PUUID, the newest first
 
 
-async def _ask(session: Session) -> Updates:
-    """Bring the session's matches up to date. Returns what they did to ranks."""
+async def ask(users: Iterable[int], since: datetime) -> Updates:
+    """Bring these players' matches up to date. Returns what they did to ranks."""
     def linked() -> Dict[str, dict]:
-        return {a["puuid"]: a for user in session.players
+        return {a["puuid"]: a for user in users
                 for a in valorant_client.get_all_linked_accounts(user)
                 if valorant_client._usable_puuid(a.get("puuid"))}
     accounts = await asyncio.to_thread(linked)
     found = await asyncio.gather(*(valorant_client.get_recent_competitive_updates(
         a["username"], a["tag"], puuid=puuid) for puuid, a in accounts.items()))
     updates = {puuid: rows for puuid, rows in zip(accounts, found) if rows}
-    end = (session.end or datetime.now(timezone.utc)) + sessions.AFTER
     played: Dict[str, List[str]] = {}
     for puuid, rows in updates.items():
         for update in rows:
-            at = update["started_at"]
-            if at and session.start - sessions.BEFORE <= at <= end:
+            if update["started_at"] and update["started_at"] >= since:
                 played.setdefault(update["match_id"], []).append(puuid)
 
     def missing() -> Dict[str, List[str]]:
@@ -74,15 +97,14 @@ async def _ask(session: Session) -> Updates:
             *(valorant_client.analyse_match(m, who) for m, who in waiting.items()),
             return_exceptions=True):
         if isinstance(problem, Exception):
-            log_error("looking a session's match up", problem)
+            log_error("looking a night's match up", problem)
     return updates
 
 
-async def _updates(session: Session, live: bool) -> Updates:
-    if not live or (session.end and datetime.now(timezone.utc) - session.end > FRESH):
-        return {}
+async def ask_briefly(users: Iterable[int], since: datetime) -> Updates:
+    """``ask``, for only so long."""
     try:
-        return await asyncio.wait_for(_ask(session), ASK_SECONDS)
+        return await asyncio.wait_for(ask(users, since), ASK_SECONDS)
     except asyncio.TimeoutError:
         logging.info("A session's recap goes out with what is saved")
     except Exception as e:
@@ -95,7 +117,7 @@ def _saved_replay(match_id: str) -> Optional[dict]:
         return replay_store.saved(database_manager, match_id,
                                   valorant_client._attacking_team_by_round)
     except Exception as e:
-        log_error("reading the replay of a session's match", e)
+        log_error("reading the replay of a night's match", e)
         return None
 
 
@@ -114,7 +136,7 @@ class _Found(NamedTuple):
 
 def _climb(rows: Sequence[dict], history: Sequence[dict], replays: Dict[str, dict],
            updates: Updates) -> Optional[Climb]:
-    """For the account that played most of the session. Blocking."""
+    """For the account that played most of the night. Blocking."""
     puuids = [r["puuid"] for r in rows]
     puuid = max(puuids, key=puuids.count)
     played = [r for r in rows if r["puuid"] == puuid]
@@ -128,10 +150,9 @@ def _climb(rows: Sequence[dict], history: Sequence[dict], replays: Dict[str, dic
                           _rank_in(replays.get(played[0]["match_id"]), puuid), after)
 
 
-def _look_up(session: Session, updates: Updates) -> _Found:
+def _look_up(night: Played, updates: Updates) -> _Found:
     """Blocking."""
-    players = {user: coach_recap.saved_player(user) for user in session.players}
-    matches = Diary({user: p.data.rows for user, p in players.items()}).played(session)
+    matches = night.matches
     replays = {m: r for m, r in ((m, _saved_replay(m)) for m in matches) if r}
     games = tuple(sessions.game(m, rows, replays.get(m)) for m, rows in matches.items())
 
@@ -139,42 +160,31 @@ def _look_up(session: Session, updates: Updates) -> _Found:
     for rows in matches.values():
         for user, row in rows.items():
             own.setdefault(user, []).append(row)
-    others = sessions.teammates(matches, replays)
-    # Somebody who linked but never queued is a player like any other.
-    whose = {a["puuid"]: a["discord_id"]
-             for a in reversed(database_manager.get_linked_accounts(list(others)))}
-    for puuid, user in whose.items():
-        players[user] = coach_recap.saved_player(user, puuid)
-        saved = [r for r in players[user].games
-                 if r["puuid"] == puuid and r["match_id"] in matches]
-        if saved and user not in own:
-            own[user] = saved
-            del others[puuid]
-
     members, playing = [], {}
     for user, rows in own.items():
-        player = players[user]
-        puuid, account = rows[0]["puuid"], player.data.accounts
-        name = next((a["username"] for a in account if a.get("puuid") == puuid), None)
+        puuid = rows[0]["puuid"]
+        player = coach_recap.saved_player(user, puuid)
+        name = next((a["username"] for a in player.data.accounts if a.get("puuid") == puuid), None)
         members.append(sessions.member(user, puuid, name, rows, player.games)._replace(
             climb=_climb(rows, player.games, replays, updates)))
         playing[puuid] = player, {(r["puuid"], r["match_id"]) for r in rows}
+
+    others = sessions.teammates(matches, replays)
+    # Somebody who linked, but whose games aren't saved yet.
+    whose = {a["puuid"]: a["discord_id"]
+             for a in reversed(database_manager.get_linked_accounts(list(others)))}
     members += [sessions.member(whose.get(puuid), puuid, seen[-1][1], [row for _, _, row in seen])
                 for puuid, seen in others.items()]
-    return _Found(Night(session, games, sessions.ranked(members, len(games))), playing)
+    return _Found(Night(night.start, night.end, games, sessions.ranked(members, len(games))),
+                  playing)
 
 
 # ---------------------------------------------------------------------------
-# One session
+# One night
 # ---------------------------------------------------------------------------
 
 def _clock(at: datetime) -> str:
     return f"{at.astimezone(_timezone()):%I:%M %p}".lstrip("0")
-
-
-def _players(session: Session) -> str:
-    n = len(session.players)
-    return f"{n} player{'s' * (n != 1)}"
 
 
 def _results(games: Sequence[Game]) -> str:
@@ -183,17 +193,9 @@ def _results(games: Sequence[Game]) -> str:
 
 
 def _heading(night: Night) -> str:
-    session, games = night.session, night.games
-    title = ("Session so far" if session.end is None else
-             "Session recap" if games else "Session ended")
-    start = int(session.start.timestamp())
-    when = f"<t:{start}:D>, <t:{start}:t>"
-    # Most sessions are left open for long, and then their end says nothing.
-    last = games[-1].started if games else session.start
-    if session.end and session.end - last < timedelta(hours=2):
-        when += f" to <t:{int(session.end.timestamp())}:t>"
-    return (f"### 📊 {title}" + (f": {_results(games)}" if games else "")
-            + f"\n-# {_players(session)} · {when}")
+    start, end = int(night.start.timestamp()), int(night.end.timestamp())
+    return (f"### 📊 Session recap: {_results(night.games)}\n"
+            f"-# <t:{start}:D>, <t:{start}:t> to <t:{end}:t>")
 
 
 def _in_words(night: Night, names: Dict[str, str], notes: Dict[str, Sequence]) -> List[str]:
@@ -235,49 +237,48 @@ def _called(m: Member, guild: Optional[discord.Guild], client: discord.Client) -
     return printable(user.display_name if user else None) or printable(m.name) or m.agent
 
 
-def _nothing(night: Night) -> str:
-    unlinked = sum(not valorant_client.get_all_linked_accounts(user)
-                   for user in night.session.players)
-    return "No ranked games this time." + (
-        "\n-# `/shootylink` makes your games show up here." if unlinked else "")
-
-
-async def build_session(session_id: str, guild: Optional[discord.Guild], client: discord.Client,
-                        live: bool = True, drawn: bool = True,
-                        page: Optional[int] = None) -> Built:
-    """A session's recap. Only a ``live`` one asks Henrik, and one that isn't
-    ``drawn`` is all words. ``page`` is of the list it was opened from."""
-    session = await asyncio.to_thread(sessions.find, database_manager, session_id)
-    if session is None:
-        return _card(discord.ui.TextDisplay("This session isn't saved any more.")), []
-    session = _with_queue(session)
-    updates = await _updates(session, live)
-    night, playing = await asyncio.to_thread(_look_up, session, updates)
+async def build_night(key: str, guild: Optional[discord.Guild], client: discord.Client,
+                      live: bool = True, drawn: bool = True,
+                      page: Optional[int] = None) -> Built:
+    """The recap of the night with the match ``key`` in it. Only a ``live`` one asks
+    Henrik, and one that isn't ``drawn`` is all words. ``page`` is of the list it
+    was opened from."""
+    played = await asyncio.to_thread(find, key, guild)
+    if played is None:
+        return _card(discord.ui.TextDisplay("These matches aren't saved any more.")), []
+    updates: Updates = {}
+    if live and datetime.now(timezone.utc) - played.last_start < FRESH:
+        updates = await ask_briefly(played.players, played.start)
+        played = await asyncio.to_thread(find, key, guild) or played
+    night, playing = await asyncio.to_thread(_look_up, played, updates)
+    told = await coach_recap.about(playing, client if live else None)
+    notes = {m.puuid: tuple(_moved(m.climb)) + told.get(m.puuid, ()) for m in night.members}
+    names = {m.puuid: _called(m, guild, client) for m in night.members}
+    words = "\n".join(_in_words(night, names, notes))
     items: list = [discord.ui.TextDisplay(_heading(night))]
     files: List[discord.File] = []
-    if night.games:
-        told = await coach_recap.about(playing, client if live else None)
-        notes = {m.puuid: tuple(_moved(m.climb)) + told.get(m.puuid, ()) for m in night.members}
-        names = {m.puuid: _called(m, guild, client) for m in night.members}
-        words = "\n".join(_in_words(night, names, notes))
-        if drawn:
-            files = await _picture(
-                items, _plain(words), ("session", night, *names.items(), *notes.items()),
-                Gallery(night.games[-1].map, [night.members[0].agent],
-                        [m.agent for m in night.members], maps=[g.map for g in night.games]),
-                render_session, night, names, notes, session.start.astimezone(_timezone()))
-        else:
-            items.append(discord.ui.TextDisplay(_plain(words)[:3500]))
-        buttons = await asyncio.to_thread(_rounds, night, guild)
-        items += [discord.ui.ActionRow(*buttons[k:k + 5]) for k in range(0, len(buttons), 5)]
-        if any(m.user is None for m in night.members):
-            items.append(discord.ui.TextDisplay("-# Missing your usual and your rank? `/shootylink`"))
+    if drawn:
+        files = await _picture(
+            items, _plain(words), ("session", night, *names.items(), *notes.items()),
+            Gallery(night.games[-1].map, [night.members[0].agent],
+                    [m.agent for m in night.members], maps=[g.map for g in night.games]),
+            render_session, night, names, notes, night.start.astimezone(_timezone()))
     else:
-        items.append(discord.ui.TextDisplay(await asyncio.to_thread(_nothing, night)))
-    if page is not None:
+        items.append(discord.ui.TextDisplay(_plain(words)[:3500]))
+    buttons = await asyncio.to_thread(_rounds, night, guild)
+    items += [discord.ui.ActionRow(*buttons[k:k + 5]) for k in range(0, len(buttons), 5)]
+    if page is None:
+        more = [MenuButton()]
+        if any(m.user is None for m in night.members) and await asyncio.to_thread(
+                someone_to_link, guild, played.players):
+            more.append(LinkButton(discord.ButtonStyle.secondary))
+        items.append(discord.ui.ActionRow(*more))
+    else:
         items.append(discord.ui.ActionRow(
-            SessionsButton(session.channel_id, page, label="All sessions", emoji="↩️")))
-    return _card(*items), files
+            SessionsButton(page, label="All sessions", emoji="↩️")))
+    view = _card(*items)
+    view.place = Place('sessions', state=played.last)
+    return view, files
 
 
 def _rounds(night: Night, guild: Optional[discord.Guild]) -> List[discord.ui.Item]:
@@ -290,21 +291,11 @@ def _rounds(night: Night, guild: Optional[discord.Guild]) -> List[discord.ui.Ite
     return found
 
 
-def _with_queue(session: Session) -> Session:
-    """Who plays in a running session is only written down when it ends."""
-    context = context_manager.contexts.get(session.channel_id)
-    if session.end or not context or context.current_session_id != session.id:
-        return session
-    queued = {user.id for user in context.bot_soloq_user_set | context.bot_fullstack_user_set
-              if not getattr(user, "bot", False)}
-    return session._replace(players=tuple(sorted(queued.union(session.players))))
-
-
-async def post_recap(send, session_id: str, guild: Optional[discord.Guild],
-                     client: discord.Client) -> None:
-    """Post the recap of a session that just ended with ``send``. A channel that
-    doesn't take the picture gets it in words."""
-    build = partial(build_session, session_id, guild, client)
+async def post_night(send, key: str, guild: discord.Guild, client: discord.Client
+                     ) -> discord.Message:
+    """Post a night's recap with ``send``. A channel that doesn't take the picture
+    gets it in words."""
+    build = partial(build_night, key, guild, client)
 
     async def sent(**message):
         try:
@@ -315,122 +306,100 @@ async def post_recap(send, session_id: str, guild: Optional[discord.Guild],
             log_error("sending a session's picture, so its recap goes out in words", e)
             view, _ = await build(drawn=False)
             return await send(view=view)
-    await post(sent, build, partial(build, live=False))
+    return await post(sent, build, partial(build, live=False))
 
 
 # ---------------------------------------------------------------------------
-# A channel's sessions
+# All of them
 # ---------------------------------------------------------------------------
 
-class _Listed(NamedTuple):
-    session: Session
-    games: Tuple[Game, ...]
-    agent: str                          # the best player's
+def _best(night: Played) -> str:
+    """The agent of the best player. Blocking."""
+    own: Dict[int, List[dict]] = {}
+    for rows in night.matches.values():
+        for user, row in rows.items():
+            own.setdefault(user, []).append(row)
+    return sessions.ranked((sessions.member(user, "", None, rows) for user, rows in own.items()),
+                           len(night.matches))[0].agent
 
 
-def _list(channel_id: int) -> Tuple[List[_Listed], List[Session]]:
-    """The sessions with matches and those without, newest first. Blocking."""
-    every = [_with_queue(s) for s in sessions.of_channel(database_manager, channel_id)]
-    diary = Diary({user: database_manager.get_trend_rows(
-        _real_puuids(valorant_client.get_all_linked_accounts(user)))
-        for user in {user for s in every for user in s.players}})
-    listed, empty = [], []
-    for session in every:
-        matches = diary.played(session)
-        if not matches:
-            empty.append(session)
-            continue
-        own: Dict[int, List[dict]] = {}
-        for rows in matches.values():
-            for user, row in rows.items():
-                own.setdefault(user, []).append(row)
-        best = sessions.ranked((sessions.member(user, "", None, rows)
-                                for user, rows in own.items()), len(matches))
-        listed.append(_Listed(session, tuple(sessions.game(m, rows) for m, rows in matches.items()),
-                              best[0].agent))
-    return listed, empty
-
-
-async def build_list(channel_id: int, page: int, guild: Optional[discord.Guild],
-                     client: discord.Client) -> Built:
-    """One page of a channel's sessions."""
-    listed, empty = await asyncio.to_thread(_list, channel_id)
-    if not listed:
-        return _card(discord.ui.TextDisplay(
-            "### 📊 Sessions\n" + ("No session in this channel had ranked games yet." if empty else
-                                   "None in this channel yet. `/st` starts one."))), []
-    pages = -(-len(listed) // PAGE)
+async def build_list(page: int, guild: Optional[discord.Guild], client: discord.Client) -> Built:
+    """One page of a server's nights."""
+    every = await asyncio.to_thread(nights, guild)
+    if not every:
+        view = _card(discord.ui.TextDisplay(
+            "### 📊 Sessions\nNone yet. As soon as two of you with a linked Riot account play "
+            "ranked together, it shows up here by itself."))
+        view.place = Place('sessions')
+        return view, []
+    pages = -(-len(every) // PAGE)
     page = max(0, min(page, pages - 1))
-    shown = listed[page * PAGE:(page + 1) * PAGE]
-    entries = [Entry(day(s.start.astimezone(_timezone())), f"{_clock(s.start)} · {_players(s)}",
-                     tuple(g.won for g in games), agent) for s, games, agent in shown]
-    words = "\n".join(f"{e.day}, {e.under}: {_results(s.games)}" for e, s in zip(entries, shown))
+    shown = every[page * PAGE:(page + 1) * PAGE]
+    games = [[sessions.game(m, rows) for m, rows in night.matches.items()] for night in shown]
+    entries = [Entry(day(night.start.astimezone(_timezone())),
+                     f"{_clock(night.start)} to {_clock(night.end)}",
+                     tuple(g.won for g in played), _best(night))
+               for night, played in zip(shown, games)]
+    words = "\n".join(f"{e.day}, {e.under}: {_results(g)}" for e, g in zip(entries, games))
     items: list = [discord.ui.TextDisplay(
         "### 📊 Sessions" + (f"\n-# Page {page + 1} of {pages}" if pages > 1 else ""))]
     files = await _picture(items, words, ("sessions", *entries),
                            Gallery(agents=[e.agent for e in entries]), render_sessions, entries)
     items.append(discord.ui.ActionRow(SessionSelect(
-        channel_id, page, [_option(entry, s, guild) for entry, s in zip(entries, shown)])))
+        page, [_option(*each, guild) for each in zip(entries, shown, games)])))
     if pages > 1:
         items.append(discord.ui.ActionRow(
-            SessionsButton(channel_id, page - 1, label="Newer", disabled=page == 0),
-            SessionsButton(channel_id, page + 1, label="Older", disabled=page == pages - 1)))
-    newest = listed[page * PAGE - 1].session.start if page else None
-    quiet = sum(s.start > shown[-1].session.start and (newest is None or s.start < newest)
-                for s in empty)
-    if quiet:
-        items.append(discord.ui.TextDisplay(
-            f"-# {quiet} more in that time had no ranked games"))
-    return _card(*items), files
+            SessionsButton(page - 1, label="Newer", disabled=page == 0),
+            SessionsButton(page + 1, label="Older", disabled=page == pages - 1)))
+    view = _card(*items)
+    view.place = Place('sessions', state=str(page))
+    return view, files
 
 
-def _option(entry: Entry, listed: _Listed, guild: Optional[discord.Guild]) -> discord.SelectOption:
-    session, games, _ = listed
-    starter = guild.get_member(session.started_by) if guild else None
-    about = ", ".join(dict.fromkeys(g.map for g in games))
-    if starter:
-        about += f" · started by {starter.display_name}"
-    return discord.SelectOption(label=f"{entry.day}, {_clock(session.start)}: {_results(games)}",
-                                value=session.id, description=about[:100])
+def _option(entry: Entry, night: Played, games: Sequence[Game],
+            guild: Optional[discord.Guild]) -> discord.SelectOption:
+    who = [guild.get_member(user) for user in night.players] if guild else []
+    about = " · ".join(filter(None, (", ".join(dict.fromkeys(g.map for g in games)),
+                                     ", ".join(m.display_name for m in who if m))))
+    return discord.SelectOption(label=f"{entry.day}, {_clock(night.start)}: {_results(games)}",
+                                value=night.last, description=about[:100])
 
 
 class SessionSelect(discord.ui.DynamicItem[discord.ui.Select],
-                    template=r"shooty:session:open:(?P<channel>\d+):(?P<page>\d+)"):
-    """Opens one of the sessions in a list."""
+                    template=r"shooty:session:open:(?:\d+:)?(?P<page>\d+)"):  # the channel, once
+    """Opens one of the nights in a list."""
 
-    def __init__(self, channel_id: int, page: int,
-                 options: Sequence[discord.SelectOption] = ()) -> None:
-        self.channel_id, self.page = channel_id, page
+    def __init__(self, page: int, options: Sequence[discord.SelectOption] = ()) -> None:
+        self.page = page
         super().__init__(discord.ui.Select(
-            custom_id=f"shooty:session:open:{channel_id}:{page}", placeholder="Open a session",
+            custom_id=f"shooty:session:open:{page}", placeholder="Open a session",
             options=list(options) or [discord.SelectOption(label="-")]))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(int(match["channel"]), int(match["page"]))
+        return cls(int(match["page"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        build = partial(build_session, interaction.data["values"][0], interaction.guild,
+        build = partial(build_night, interaction.data["values"][0], interaction.guild,
                         interaction.client, page=self.page)
         await show(interaction, build, partial(build, live=False))
 
 
 class SessionsButton(discord.ui.DynamicItem[discord.ui.Button],
-                     template=r"shooty:session:list:(?P<channel>\d+):(?P<page>-?\d+)"):
+                     template=r"shooty:session:list:(?:\d+:)?(?P<page>-?\d+)"):
     """Goes to a page of the list."""
 
-    def __init__(self, channel_id: int, page: int, **button: Any) -> None:
-        self.channel_id, self.page = channel_id, page
-        super().__init__(discord.ui.Button(
-            custom_id=f"shooty:session:list:{channel_id}:{page}", **button))
+    def __init__(self, page: int, **button: Any) -> None:
+        self.page = page
+        super().__init__(discord.ui.Button(custom_id=f"shooty:session:list:{page}", **button))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(int(match["channel"]), int(match["page"]))
+        return cls(int(match["page"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await show(interaction, lambda: build_list(
-            self.channel_id, self.page, interaction.guild, interaction.client))
+            self.page, interaction.guild, interaction.client))
 
 
 DYNAMIC_ITEMS = (SessionSelect, SessionsButton)

@@ -909,7 +909,7 @@ class TestBuildInsightMessage:
     @pytest.mark.asyncio
     async def test_unlinked_player_keeps_controls(self):
         view, files, _ = await build(insight_view.InsightState(1), rows=[], accounts=[])
-        assert files == [] and "hasn't linked a Valorant account" in _texts(view)
+        assert files == [] and "hasn't linked a Riot account" in _texts(view)
         assert any(i.startswith('shooty:ins:u:') for i in _custom_ids(view))
 
     @pytest.mark.asyncio

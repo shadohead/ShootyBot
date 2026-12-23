@@ -1,4 +1,4 @@
-"""Charts for the ``/shootystack`` views.
+"""Charts for the stack views.
 
 One renderer per view, built on ``insight_chart``'s scaffolding so a stack
 chart reads exactly like an insights chart: the title states the finding,

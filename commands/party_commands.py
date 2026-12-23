@@ -1,6 +1,3 @@
-from typing import List
-import discord
-from discord import app_commands
 from discord.ext import commands
 from context_manager import context_manager
 from handlers.message_formatter import get_kicked_user_message, get_max_party_size_message
@@ -8,25 +5,10 @@ from handlers.reaction_handler import refresh_party_message, serialized_party_co
 from base_commands import BaseCommandCog
 
 
-async def member_autocomplete(interaction: discord.Interaction, current: str
-                              ) -> List[app_commands.Choice[str]]:
-    """The people in this channel's queue."""
-    wanted = (current or "").lower()
-    context = context_manager.get_context(interaction.channel_id)
-    members = sorted(context.bot_soloq_user_set | context.bot_fullstack_user_set,
-                     key=lambda m: m.display_name.lower())
-    return [app_commands.Choice(name=m.display_name[:100], value=m.name) for m in members
-            if wanted in m.display_name.lower() or wanted in m.name.lower()][:25]
-
-
 class PartyCommands(BaseCommandCog):
-    """Commands for managing party settings and members"""
-    
-    @commands.hybrid_command(
-        name="shootykick", 
-        description="Kick user from party by username prefix"
-    )
-    @app_commands.autocomplete(username=member_autocomplete)
+    """What ``/stsettings`` does, for whoever is used to typing it."""
+
+    @commands.command(name="shootykick")
     @serialized_party_command
     async def kick_user(self, ctx: commands.Context, username: str) -> None:
         """Kick a user from the party by username prefix."""
@@ -58,10 +40,7 @@ class PartyCommands(BaseCommandCog):
             self.logger.error(f"Error in kick_user: {e}")
             await self.send_error_embed(ctx, "Kick Failed", "An error occurred while kicking the user")
     
-    @commands.hybrid_command(
-        name="shootysize", 
-        description="Set maximum party size (1-20 players)"
-    )
+    @commands.command(name="shootysize")
     @serialized_party_command
     async def set_session_size(self, ctx: commands.Context, size: str) -> None:
         """Set the maximum party size for sessions."""
@@ -110,10 +89,7 @@ class PartyCommands(BaseCommandCog):
             self.logger.error(f"Error in set_session_size: {e}")
             await self.send_error_embed(ctx, "Size Change Failed", "An error occurred while changing party size")
     
-    @commands.hybrid_command(
-        name="shootyclear",
-        description="Clear all users from the current session"
-    )
+    @commands.command(name="shootyclear")
     @serialized_party_command
     async def clear_session(self, ctx: commands.Context) -> None:
         """Clear all users from the current session with backup."""

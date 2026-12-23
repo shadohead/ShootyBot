@@ -16,7 +16,7 @@ from database import database_manager
 from match_squad import MIN_SQUAD
 from utils import SEND_ERRORS, log_error, once
 
-# What makes a channel a Valorant channel: its /shootysetgame name, or, when a
+# What makes a channel a Valorant channel: the game set in /shootysetup, or, when a
 # server has none of those, a word in the channel's own name, best first.
 GAME_NAMES = frozenset({'VALORANT', 'VALO', 'VAL'})
 CHANNEL_WORDS = ('shooty', 'valorant')

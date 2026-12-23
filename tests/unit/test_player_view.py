@@ -11,15 +11,15 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-import player_facts as facts
 import player_view
 import replay_store
 import trend_view
-from commands.valorant_commands import ValorantCommands, board_autocomplete
+from commands.menu_commands import MenuCommands
 from config import VALORANT_WEAPONS
 from database import DatabaseManager
 from match_awards import awards
 from match_facts import Facts
+from menu import Place
 from player_card import Rank
 from player_view import BoardSelect, GunSelect, PlayerButton
 from round_replay import build
@@ -99,7 +99,7 @@ def safe(layout):
 
 
 # ---------------------------------------------------------------------------
-# /shootystats
+# One player
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("view", player_view.VIEWS)
@@ -247,7 +247,7 @@ async def test_awards_are_those_of_the_match_cards(db):
 
 
 # ---------------------------------------------------------------------------
-# /shootycompare
+# Two players
 # ---------------------------------------------------------------------------
 
 async def test_two_players_next_to_each_other(db):
@@ -272,7 +272,7 @@ async def test_who_has_nothing_to_compare_is_named(db):
 
 
 # ---------------------------------------------------------------------------
-# /shootyleaderboard
+# The leaderboard
 # ---------------------------------------------------------------------------
 
 async def board(key="kda", live=True):
@@ -306,7 +306,7 @@ async def test_the_board_ranks_the_people_of_this_server(db):
 async def test_a_gun_nobody_used_has_no_ranking(db):
     play(db, 25, guns={"Vandal": 4})
     layout, files = await board("Ares")
-    assert not files and "### Ares" in shown(layout) and "/shootylink" in shown(layout)
+    assert not files and "### Ares" in shown(layout) and "/shooty" in shown(layout)
     assert len(controls(layout)) == 2
 
 
@@ -325,13 +325,6 @@ async def test_one_account_that_fails_does_not_stop_the_board(db):
 ])
 def test_what_somebody_wants_ranked(text, key):
     assert player_view.board_key(text) == key
-
-
-async def test_the_choices_while_typing():
-    everything = await board_autocomplete(None, "")
-    assert len(everything) == 25 and everything[0].value == facts.BOARD[0]
-    assert {c.value for c in await board_autocomplete(None, "phan")} == {"Phantom"}
-    assert "hs" in {c.value for c in await board_autocomplete(None, "head")}
 
 
 def test_the_selects_fit_discord():
@@ -395,65 +388,30 @@ async def test_a_board_from_before_the_picture_answers_privately(db):
     assert not await restored(BoardSelect, "shooty:leaderboard:gun")
 
 
-@pytest.fixture
-def cog(monkeypatch):
-    monkeypatch.setattr("commands.valorant_commands.get_match_tracker", MagicMock(), raising=False)
-    cog = ValorantCommands.__new__(ValorantCommands)
-    cog.bot, cog.logger = CLIENT, MagicMock()
-    cog.send_error_embed, cog.defer_if_slash = AsyncMock(), AsyncMock()
-    return cog
-
-
-def context(typed="shootystats"):
-    sent = SimpleNamespace(id=6, edit=AsyncMock())
-    return SimpleNamespace(author=SimpleNamespace(id=ME), guild=GUILD, command=typed,
-                           invoked_with=typed, send=AsyncMock(return_value=sent), sent=sent)
-
-
-async def test_old_names_open_the_new_cards(db, cog):
-    play(db, 30, guns={"Vandal": 4})
-    names = {name: command for command in (cog.player_stats, cog.leaderboard)
-             for name in (command.name, *command.aliases)}
-    assert set(names) == {"shootystats", "shootystatsdetailed", "shootyrank", "shootyfun",
-                          "shootystatshelp", "shootyleaderboard", "shootyweaponstats"}
-    for typed, view in (("shootyrank", "overview"), ("shootyfun", "arsenal")):
-        ctx = context(typed)
-        await names[typed].callback(cog, ctx)
-        layout = ctx.send.await_args.kwargs["view"]
-        assert controls(layout)[f"shooty:player:{view}:{ME}"]["disabled"]
-    ctx = context("shootyweaponstats")
-    await cog.leaderboard.callback(cog, ctx, rank_by="vandal")
-    assert picture(ctx.send.await_args.kwargs["view"]).startswith("Vandal")
-
-
-async def test_saved_games_are_shown_while_henrik_is_slow(db, cog, monkeypatch):
+async def test_saved_games_are_shown_while_henrik_is_slow(db, monkeypatch):
     play(db, 30)
     monkeypatch.setattr(trend_view, "PATIENCE", .01)
-    release = asyncio.Event()
+    release, click = asyncio.Event(), pressed()
 
     async def slow(*_, **__):
         await release.wait()
         return GOLD
     db.client.get_mmr.side_effect = slow
-    ctx = context()
-    running = asyncio.ensure_future(cog.player_stats.callback(cog, ctx))
-    while not ctx.send.await_count:
+    sent = click.followup.send.return_value = SimpleNamespace(id=6, edit=AsyncMock())
+    running = asyncio.ensure_future(MenuCommands(CLIENT).open(click, Place("stats", ME)))
+    while not click.followup.send.await_count:
         await asyncio.sleep(.01)
-    assert "Gold 2" not in picture(ctx.send.await_args.kwargs["view"])
-    ctx.sent.edit.assert_not_awaited()
+    first = click.followup.send.await_args.kwargs
+    assert first["ephemeral"] and "Gold 2" not in picture(first["view"])
+    sent.edit.assert_not_awaited()
     release.set()
     await running
-    assert "Gold 2" in picture(ctx.sent.edit.await_args.kwargs["view"])
+    assert "Gold 2" in picture(sent.edit.await_args.kwargs["view"])
 
 
-async def test_mistakes_get_an_answer(db, cog, monkeypatch):
-    ctx = context()
-    await cog.compare_players.callback(cog, ctx, SimpleNamespace(id=ME))
-    assert cog.send_error_embed.await_args[0][1] == "Pick Two Players"
-    await cog.leaderboard.callback(cog, ctx, rank_by="bfg")
-    assert "Vandal" in cog.send_error_embed.await_args[0][2]
-    monkeypatch.setattr("commands.valorant_commands.log_error", MagicMock())
+async def test_a_page_that_cannot_be_opened_says_so(db):
     db.client.get_all_linked_accounts.side_effect = RuntimeError("no database")
-    await cog.player_stats.callback(cog, ctx)
-    assert cog.send_error_embed.await_count == 3
-    ctx.send.assert_not_awaited()
+    click = pressed()
+    await MenuCommands(CLIENT).open(click, Place("stats", ME))
+    assert "Try again" in click.followup.send.await_args.args[0]
+    assert click.followup.send.await_args.kwargs == {"ephemeral": True}

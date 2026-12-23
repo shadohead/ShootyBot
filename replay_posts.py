@@ -2,9 +2,9 @@
 with all of them to scroll through.
 
 A match has one such thread in a server, and everything that offers its rounds
-leads there: the recap's button, the card with the two rounds and
-``/shootymatch``. After a match all of it is posted by itself. On a recap that
-has none yet, the button opens it.
+leads there: the recap's button, the card with the two rounds, the recap of a
+night and everyone's own list of games. After a match all of it is posted by
+itself. On a recap that has none yet, the button opens it.
 
 Rounds go into the thread in playing order, several to a message, and how far it
 got is saved with every message, so after a restart it goes on where it stopped
@@ -34,6 +34,7 @@ from replay_view import DYNAMIC_ITEMS as CARD_ITEMS
 from round_replay import HALF, Cast, Story, recap_rounds
 from utils import SEND_ERRORS, log_error, once
 from valorant_client import valorant_client
+from valorant_view import LinkButton
 
 PAGE_BYTES = replay_video.MAX_BYTES     # Discord takes 10 MB, and counts more than the videos
 PAGE_ROUNDS = 10                # files in one message; also far below 40 components
@@ -103,15 +104,18 @@ def rounds_button(match_id: str, link: Optional[str], label: str = "All rounds"
     return button
 
 
-def recap_view(match_id: Optional[str], link: Optional[str] = None) -> Optional[discord.ui.View]:
+def recap_view(match_id: Optional[str], link: Optional[str] = None,
+               invite: bool = False) -> Optional[discord.ui.View]:
     """The buttons under a recap, or None without a match id. ``link`` is where
-    its rounds are."""
+    its rounds are. An ``invite`` adds one to link a Riot account."""
     if not match_id:
         return None
     view = discord.ui.View(timeout=None)
     for item in (AdvancedStatsButton(match_id), ReviewButton(match_id),
                  rounds_button(match_id, link)):
         view.add_item(item)
+    if invite:
+        view.add_item(LinkButton(discord.ButtonStyle.secondary))
     return view
 
 
@@ -372,8 +376,10 @@ async def _lead_there(recap: Union[discord.Message, discord.PartialMessage], mat
                       link: Optional[str]) -> None:
     """Make the recap's button a plain link, one tap instead of two, or without
     a link the button that opens a thread."""
+    invite = any(getattr(button, 'custom_id', None) == LinkButton.ID
+                 for row in getattr(recap, 'components', ()) for button in row.children)
     try:
-        await recap.edit(view=recap_view(match_id, link))
+        await recap.edit(view=recap_view(match_id, link, invite))
     except SEND_ERRORS as e:
         log_error("linking a recap to its rounds", e)
 

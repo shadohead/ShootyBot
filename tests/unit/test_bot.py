@@ -139,6 +139,11 @@ class TestSetupLogging:
         assert max(written.values()) <= 1000
 
 
+COGS = ["commands.session_commands", "commands.party_commands", "commands.admin_commands",
+        "commands.menu_commands", "handlers.reaction_handler", "handlers.schedule",
+        "handlers.queue_controls", "handlers.history_sync", "handlers.replay_jobs"]
+
+
 class TestCogLoading:
     """Test cog loading functionality"""
 
@@ -151,21 +156,7 @@ class TestCogLoading:
             with patch('logging.info'):
                 await bot.load_cogs()
 
-                # Should load all 10 cogs
-                assert mock_load.call_count == 10
-
-                # Verify cog names
-                loaded_cogs = [call[0][0] for call in mock_load.call_args_list]
-                assert "commands.session_commands" in loaded_cogs
-                assert "commands.party_commands" in loaded_cogs
-                assert "commands.admin_commands" in loaded_cogs
-                assert "commands.valorant_commands" in loaded_cogs
-                assert "commands.trend_commands" in loaded_cogs
-                assert "commands.replay_commands" in loaded_cogs
-                assert "commands.coach_commands" in loaded_cogs
-                assert "handlers.reaction_handler" in loaded_cogs
-                assert "handlers.schedule" in loaded_cogs
-                assert "handlers.queue_controls" in loaded_cogs
+                assert [call[0][0] for call in mock_load.call_args_list] == COGS
 
     @pytest.mark.asyncio
     async def test_load_cogs_sets_flag(self):
@@ -189,7 +180,7 @@ class TestCogLoading:
                 await bot.load_cogs()  # Second call
 
                 # Should only load once
-                assert mock_load.call_count == 10
+                assert mock_load.call_count == len(COGS)
 
     @pytest.mark.asyncio
     async def test_load_cogs_handles_errors(self):
@@ -289,7 +280,7 @@ class TestMatchTracker:
         mock_tracker = MagicMock()
         mock_tracker.start_tracking = AsyncMock()
 
-        with patch('bot.get_match_tracker', return_value=mock_tracker):
+        with patch('bot.MatchTracker', return_value=mock_tracker):
             with patch('logging.info'):
                 await bot.start_match_tracker()
 
@@ -301,7 +292,7 @@ class TestMatchTracker:
         bot = ShootyBot()
         bot.loop = asyncio.get_event_loop()
 
-        with patch('bot.get_match_tracker', side_effect=Exception("Tracker failed")):
+        with patch('bot.MatchTracker', side_effect=Exception("Tracker failed")):
             with patch('logging.warning') as mock_warn:
                 with patch('bot.log_error'):
                     # Should not raise exception
@@ -407,15 +398,13 @@ class TestErrorHandling:
         bot = ShootyBot()
 
         mock_ctx = MagicMock()
-        mock_ctx.message.content = "$shooty invalid"
-        mock_ctx.send = AsyncMock()
+        mock_ctx.message.content = "$shootystats"
+        mock_ctx.reply = AsyncMock()
 
-        error = commands.CommandNotFound()
+        await bot.on_command_error(mock_ctx, commands.CommandNotFound())
 
-        await bot.on_command_error(mock_ctx, error)
-
-        # Should send command not found message
-        assert mock_ctx.send.called
+        # Most commands became pages of the menu, so the answer opens that
+        assert 'shooty:menu:open' in str(mock_ctx.reply.call_args.kwargs['view'].to_components())
 
     @pytest.mark.asyncio
     async def test_missing_permissions_error(self):
