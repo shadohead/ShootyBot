@@ -19,7 +19,7 @@ REJECTED=.update_rejected       # the version that failed, and "for good" or not
 PATIENCE="${PATIENCE:-120}"     # seconds the bot gets to connect to Discord
 
 # Changed paths the running bot doesn't use (extended regex, one path per line).
-NOT_THE_BOT='^(site/|\.github/|docs/|tests/|scripts/|site_export\.py$|site_roster\.py$|ruff\.toml$|[^/]+\.md$)'
+NOT_THE_BOT='^(site/|\.github/|docs/|tests/|site_export\.py$|site_roster\.py$|ruff\.toml$|[^/]+\.md$)'
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "${LOG}"
