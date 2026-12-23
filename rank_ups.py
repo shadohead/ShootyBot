@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import discord
 
 from match_squad import called
-from utils import log_error
+from utils import SEND_ERRORS, log_error
 from valorant_client import get_player_rank, rank_emoji, valorant_client
 
 FIELD = "⬆️ Rank up!"
@@ -119,7 +119,10 @@ async def follow_up(messages: List[discord.Message], squad: List[Dict[str, Any]]
                 promoted.update(found)
                 logging.info(f"{len(found)} late rank-up(s) for match {match_id}")
                 for message in messages:
-                    await _show(message, field(squad, promoted))
+                    try:
+                        await _show(message, field(squad, promoted))
+                    except SEND_ERRORS as e:
+                        log_error(f"adding rank-ups to a recap of match {match_id}", e)
             if not pending:
                 return
         logging.info(f"Never learned the new rank of {len(pending)} player(s) for match {match_id}")

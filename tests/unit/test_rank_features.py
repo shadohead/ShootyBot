@@ -235,3 +235,13 @@ async def test_follow_up_gives_up_without_editing(histories, monkeypatch):
     await rank_ups.follow_up([message], ours, 'm-3', {}, ours)
     assert histories['client'].get_recent_competitive_updates.await_count == 3
     message.edit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_recap_does_not_cost_the_other_one_its_rank_ups(histories, monkeypatch):
+    monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
+    histories['one'] = [ONE_HISTORY]
+    gone, kept, ours = posted(), posted(), squad('one')
+    gone.edit.side_effect = discord.NotFound(MagicMock(status=404), 'Unknown Message')
+    await rank_ups.follow_up([gone, kept], ours, 'm-3', {}, ours)
+    kept.edit.assert_awaited_once()

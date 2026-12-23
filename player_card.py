@@ -65,9 +65,9 @@ class Gallery(Art):
 class Sheet:
     """A card being drawn from the top down."""
 
-    def __init__(self) -> None:
+    def __init__(self, room: int = 3000) -> None:
         from PIL import Image, ImageDraw
-        self.image = Image.new("RGB", (WIDTH, 3000), BG)    # cut to what was used
+        self.image = Image.new("RGB", (WIDTH, room), BG)    # cut to what was used
         self.d = ImageDraw.Draw(self.image)
         self.y = 0
 

@@ -146,15 +146,16 @@ def post(monkeypatch):
         match = game('r' * 13)
         monkeypatch.setattr(recap_posts, 'channels_for', lambda guild, members: list(channels))
         posts = recap_posts.RecapPosts('the bot')
-        await posts.post(MagicMock(spec=discord.Guild), match, [
+        done = await posts.post(MagicMock(spec=discord.Guild), match, [
             {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
              'player_data': match['players']['all_players'][0]}], game_number=2)
         await asyncio.gather(*posts._background_tasks)
+        return done
     return _post
 
 
 async def test_nothing_is_made_without_a_channel_for_it(post):
-    await post()
+    assert await post()
     match_recap.build.assert_not_awaited()
     recap_posts.replay_posts.follow.assert_not_awaited()
 
@@ -208,9 +209,19 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, e
     assert len(posted) == 2         # the rounds follow where there is a recap
 
 
-async def test_a_recap_nobody_can_see_is_followed_by_nothing(post):
+@pytest.mark.parametrize('error, settled', [
+    (refusal(), True), (aiohttp.ServerDisconnectedError(), False),
+    (discord.DiscordServerError(MagicMock(status=503), 'down'), False)],
+    ids=['not allowed', 'disconnected', 'Discord is down'])
+async def test_a_recap_nobody_can_see_is_followed_by_nothing(post, error, settled):
+    """Asking again only helps when the channel would take it."""
     channel = make_channel(1, 'one')
-    channel.send.side_effect = refusal()
-    await post(channel)
+    channel.send.side_effect = error
+    assert await post(channel) is settled
     rank_ups.follow_up.assert_not_awaited()
     recap_posts.replay_posts.follow.assert_not_awaited()
+
+
+async def test_a_recap_that_cannot_be_made_is_worth_another_try(post):
+    match_recap.build.side_effect = RuntimeError('no')
+    assert await post(make_channel(1, 'one')) is False

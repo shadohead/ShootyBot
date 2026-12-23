@@ -1,5 +1,6 @@
 """Common utilities for ShootyBot."""
 
+import hashlib
 import logging
 from datetime import datetime, timezone
 from typing import Optional, Any, Callable, Awaitable, TypeVar
@@ -11,6 +12,13 @@ from functools import wraps
 
 # What sending a message can end in: Discord says no, or the connection breaks.
 SEND_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
+
+
+def once(*what: Any) -> str:
+    """A ``nonce`` for a message that must not be posted twice. When only the
+    answer to it was lost, Discord returns that message to the next try, for the
+    first few minutes."""
+    return hashlib.sha256(repr(what).encode()).hexdigest()[:24]
 
 
 def parse_henrik_timestamp(value: Any) -> Optional[datetime]:

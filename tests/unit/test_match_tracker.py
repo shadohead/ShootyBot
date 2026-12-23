@@ -57,7 +57,7 @@ def world(monkeypatch):
     it.guild.get_channel.side_effect = lambda i: SimpleNamespace(id=i) if i in (1, 2, 3) else None
     it.guild.get_member.side_effect = it.members.get
     it.tracker = MatchTracker(MagicMock(guilds=[it.guild]))
-    it.tracker.posts.post = AsyncMock()
+    it.tracker.posts.post = AsyncMock(return_value=True)
 
     def queue(channel_id, *ids, hours_ago=0):
         context = it.contexts.get_context(channel_id)
@@ -202,6 +202,36 @@ async def test_a_match_that_cannot_be_read_yet_is_tried_again(world, answer):
     world.client.get_match_details.side_effect = ready
     await world.tracker._check_all_servers()
     world.tracker.posts.post.assert_awaited_once()
+
+
+async def test_a_recap_that_was_not_posted_is_tried_again(world):
+    """It used to count as handled, so Discord being down for a moment cost it."""
+    world.queue(1, 1, 2)
+    world.history = {1: [finished('m1')], 2: [finished('m1')]}
+    world.tracker.posts.post.return_value = False
+    for _ in range(2):
+        await world.tracker._check_all_servers()
+    assert world.tracker.posts.post.await_count == 2            # once a check, not once a player
+    world.db.save_posted_recap.assert_not_called()
+    world.tracker.posts.post.return_value = True
+    for _ in range(2):
+        await world.tracker._check_all_servers()
+    assert world.tracker.posts.post.await_count == 3
+    assert world.tracker.posts.post.await_args.kwargs == {'game_number': 1}
+    world.db.save_posted_recap.assert_called_once_with(9, 'm1')
+
+
+async def test_a_match_is_not_posted_again_after_a_restart(world):
+    """Somebody whose history has it only now, or who joins the queue only now."""
+    world.db.get_posted_recaps.return_value = {9: {'m1': datetime.now(timezone.utc)}}
+    world.tracker._load_state_from_database()
+    world.queue(1, 3)
+    world.history = {3: [finished('m1')]}
+    await world.tracker._check_all_servers()
+    world.tracker.posts.post.assert_not_awaited()
+    world.history = {3: [finished('m2')]}
+    await world.tracker._check_all_servers()
+    assert world.tracker.posts.post.await_args.kwargs == {'game_number': 2}
 
 
 async def test_what_was_posted_is_only_remembered_for_a_while(world):

@@ -11,8 +11,9 @@ def words_of(monkeypatch, draw):
 
     def text(self, xy, words, *args, **kwargs):
         if self.im.size[0] == WIDTH:
-            seen.append((words, self.textbbox(xy, words, font=kwargs["font"],
-                                              anchor=kwargs.get("anchor"))))
+            box = self.textbbox(xy, words, font=kwargs["font"], anchor=kwargs.get("anchor"))
+            assert box[3] <= self.im.size[1], f"{words!r} is below the picture"
+            seen.append((words, box))
         return original(self, xy, words, *args, **kwargs)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
     draw()

@@ -19,6 +19,7 @@ from sessions import Climb, Game, Member, Night, story, tally
 TINY = SMALL - 2
 GAP = 10
 TILE = 136                      # a match, painting and all
+TILES = 20                      # the most to show; a queue nobody ends has hundreds
 SQUARE = 46                     # a match in the list of sessions
 LINE = 104                      # a session in it
 SQUARES = 8                     # the most that fit
@@ -70,10 +71,14 @@ def _tile(sheet: Sheet, number: int, game: Game, x: int, y: int, wide: int, spla
 
 
 def _games(sheet: Sheet, games: Sequence[Game], art: Gallery) -> None:
+    earlier, games = len(games) - TILES, games[-TILES:]
+    if earlier > 0:
+        sheet.text(PAD, sheet.y + 18, f"{earlier} earlier match{'es' * (earlier > 1)}, then", TINY, INK2)
+        sheet.y += 42
     across = per_row(len(games))
     wide = (INNER - GAP * (across - 1)) // across
     for k, game in enumerate(games):
-        _tile(sheet, k + 1, game, PAD + k % across * (wide + GAP),
+        _tile(sheet, max(earlier, 0) + k + 1, game, PAD + k % across * (wide + GAP),
               round(sheet.y) + k // across * (TILE + GAP), wide, art.maps.get(game.map))
     sheet.y += -(-len(games) // across) * (TILE + GAP)
 
@@ -107,7 +112,7 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
                    start: datetime, art: Gallery) -> BytesIO:
     """``names`` and the coach's ``notes`` are by PUUID, and ``start`` is in the
     players' time zone."""
-    sheet, mvp = Sheet(), night.members[0]
+    sheet, mvp = Sheet(1500 + 300 * len(night.members)), night.members[0]
     won, lost, _ = tally(night.games)
     head(sheet.image, sheet.d, art.splash, art.portraits.get(mvp.agent), day(start),
          outcome(night.games, start), won, lost, story(night.games))

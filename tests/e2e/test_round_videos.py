@@ -7,13 +7,15 @@ import json
 import os
 import shutil
 import subprocess
-from unittest.mock import AsyncMock
+from datetime import timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import discord
 import pytest
 
 import replay_posts
+import replay_store
 from replay_filler import Filler
 from replay_library import title
 from replay_studio import Worker, studio
@@ -307,6 +309,74 @@ async def test_a_thread_that_takes_no_more_is_left_alone(server, long_match, vid
         posts = len(server.messages)
         await replay_posts.finish(client)
         assert len(server.messages) == posts and len(videos.made) == 25
+
+
+async def test_a_thread_that_takes_nothing_is_not_called_full(server, long_match, videos, finish):
+    """Its button led to an empty thread for good."""
+    async with long_match() as client:
+        guild, recap = client.get_guild(GUILD), await old_recap(client)
+        send, discord.Thread.send = discord.Thread.send, AsyncMock(
+            side_effect=discord.Forbidden(MagicMock(status=403), 'Missing Permissions'))
+        try:
+            await replay_posts.follow([recap], 'match-2', guild, client, highlights=False)
+        finally:
+            discord.Thread.send = send
+        assert len(server.threads) == 1 and replay_posts.rounds_link('match-2', guild) is None
+        await replay_posts.follow([recap], 'match-2', guild, client, highlights=False)
+        assert len(sum(thread_rounds(server, server.messages[recap.id]), [])) == 25
+
+
+@pytest.mark.parametrize('posted, days, kept', [(0, 0, True), (0, 2, False), (12, 0, True), (12, 2, True)])
+async def test_a_thread_is_not_tried_for_ever(server, long_match, videos, monkeypatch, posted, days, kept):
+    """Every try makes and uploads the rounds again."""
+    refused = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=400), 'no'))
+    monkeypatch.setattr(discord.Thread, 'send', refused)
+    async with long_match() as client:
+        recap = await old_recap(client)
+        server.open_thread(CHANNEL, recap.id, {'name': 'gg'})
+        monkeypatch.setattr(replay_posts, 'snowflake_time',
+                            lambda _: discord.utils.utcnow() - timedelta(days=days))
+        replay_store.save_thread(client.db, replay_store.Thread(
+            'match-2', GUILD, recap.id, posted, False))
+        for _ in range(3):
+            await replay_posts.finish(client)
+        assert refused.await_count == (1 if days else 3)
+        left = replay_store.thread_of(client.db, 'match-2', GUILD)
+        assert bool(left) is kept and (not left or (left.posted, left.done) == (posted, days > 0))
+
+
+async def test_the_rounds_to_watch_get_a_second_chance(server, long_match, videos, monkeypatch):
+    monkeypatch.setattr(replay_posts, 'AGAIN_SECONDS', 0)
+    reply, calls = discord.Message.reply, []
+
+    async def flaky(message, **card):
+        calls.append(card)
+        if len(calls) == 1:
+            raise aiohttp.ServerDisconnectedError()
+        return await reply(message, **card)
+    monkeypatch.setattr(discord.Message, 'reply', flaky)
+    async with long_match() as client:
+        recap = await old_recap(client)
+        await replay_posts.follow([recap], 'match-2', client.get_guild(GUILD), client)
+        card, = [m for m in server.visible() if 'Rounds to watch' in text_of(m)]
+        assert len(calls) == 2 and server.uploads[int(card['id'])]
+
+
+async def test_a_deleted_threads_recap_can_open_another(server, long_match, videos):
+    async with long_match() as client:
+        guild, recap = client.get_guild(GUILD), await old_recap(client)
+        await replay_posts.follow([recap], 'match-2', guild, client)
+        post = server.messages[recap.id]
+        assert rounds_button(post)['url'].endswith(link_to(post))
+        gone = server.threads.pop(recap.id)
+        await server.dispatch('THREAD_DELETE', {k: gone[k] for k in ('id', 'guild_id', 'parent_id', 'type')})
+        await server.until(lambda: 'custom_id' in rounds_button(post), "the button")
+        assert replay_posts.rounds_link('match-2', guild) is None
+        state = await server.click(SAM, post, 'shooty:replay')
+        await server.until(lambda: state['followups'], "the way there")
+        await server.until(lambda: 'url' in rounds_button(post), "the link")
+        assert rounds_button(post)['url'].endswith(link_to(post)) and len(server.threads) == 1
+        await idle()
 
 
 async def test_nothing_is_posted_when_nothing_can_be_made(server, long_match, videos, finish):

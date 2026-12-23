@@ -43,7 +43,7 @@ class MatchTracker:
         self.bot = bot
         self.posts = RecapPosts(bot)
         self.tracked_members: Dict[int, Optional[str]] = {}         # member id to last match id
-        self.recent_matches: Dict[int, Dict[str, datetime]] = {}    # server id, match id, when found
+        self.recent_matches: Dict[int, Dict[str, datetime]] = {}    # server id, match id, when posted
         self.stack_last_activity: Dict[int, datetime] = {}          # channel id to last match
         self.stack_has_played: Dict[int, bool] = {}
         self.check_interval: int = self.CHECK_INTERVAL_SECONDS
@@ -163,7 +163,8 @@ class MatchTracker:
 
     async def _found_match(self, guild: discord.Guild, match_id: str) -> bool:
         """Keep a new match's stats, and post its recap if enough of us played.
-        False when Henrik can't say what happened in it yet."""
+        False when Henrik can't say what happened in it yet, or Discord didn't
+        take the recap."""
         match = await valorant_client.get_match_details(match_id)
         if not match or not (match.get('metadata') or {}).get('game_length'):
             return False
@@ -172,8 +173,11 @@ class MatchTracker:
             match, [dm['account']['puuid'] for dm in members])
         if len(members) >= MIN_SQUAD:
             server_matches = self.recent_matches[guild.id]
+            if not await self.posts.post(guild, match, members,
+                                         game_number=len(server_matches) + 1):
+                return False
             server_matches[match_id] = datetime.now(timezone.utc)
-            await self.posts.post(guild, match, members, game_number=len(server_matches))
+            database_manager.save_posted_recap(guild.id, match_id)
             self._note_activity(guild, match, members)
         return True
 
@@ -242,6 +246,8 @@ class MatchTracker:
     def _load_state_from_database(self) -> None:
         """Take up where the last run left off."""
         try:
+            self.recent_matches.update(database_manager.get_posted_recaps(
+                datetime.now(timezone.utc) - timedelta(hours=self.MATCH_CUTOFF_HOURS)))
             for guild in self.bot.guilds:
                 for user_id, saved in database_manager.get_all_tracked_users(guild.id).items():
                     self.tracked_members[user_id] = saved.get('last_match_id')
