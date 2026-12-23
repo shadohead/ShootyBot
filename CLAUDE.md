@@ -190,8 +190,11 @@ in-progress session. Two cooperating mechanisms:
 
 ### Update cadence (launchd on the Mac)
 - `com.shootybot.update` runs `deploy/update_mac.sh` every minute, and it does nothing unless launchd runs the bot from the script's own folder.
-- **A new version is tested first**, in a temporary copy without the bot's keys or data (about 25 seconds).
-  One that fails is left alone for an hour, in case it was bad luck, or until there is a newer one.
+- **A new version is tested first**, in a temporary copy without the bot's keys or data.
+  That takes about a minute, and what fails is run once more by itself in case the Mac was only too busy.
+  Both launchd agents need their `ProcessType`: launchd throttles a job without one, and with builds running the tests then took over ten minutes.
+  A version that fails both times is left alone for an hour, or until there is a newer one.
+- **A time limit in a test only ends a hang.** Make it far longer than the work takes on a quiet machine.
   `test.log` has the details, and `rm .update_rejected` retries at once.
 - **It then waits for a session in progress to end**, with the same `.active_session` marker as on Linux.
 - **A version the bot doesn't come up on is taken back**: the bot has 2 minutes to write `.active_session`, which it does once connected.

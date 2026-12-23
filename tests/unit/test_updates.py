@@ -2,7 +2,8 @@
 
 Python, ``launchctl`` and everything that could stop a process are stand-ins
 that write down what they were asked to do. What the stand-ins make of a version
-is up to the words in its files: "bad tests", "won't start" and "impossible"."""
+is up to the words in its files: "bad tests", "slow tests", "won't start" and
+"impossible"."""
 
 import os
 import plistlib
@@ -26,7 +27,9 @@ echo "python $2 in $(pwd -P)" >> "$CALLS"
 case "$2" in
     venv) mkdir -p "$3/bin" && cp "$0" "$3/bin/python" ;;
     pip) ! grep -q impossible "${@: -1}" ;;
-    pytest) echo "1 failed"; ! grep -q "bad tests" bot.py ;;
+    pytest)
+        echo "1 failed"
+        ! grep -q "bad tests" bot.py && { [[ "$*" == *--last-failed* ]] || ! grep -q "slow tests" bot.py; } ;;
 esac'''
 
 LAUNCHCTL = r'''
@@ -133,13 +136,19 @@ def test_a_new_version_is_tested_elsewhere_and_then_restarts_the_bot_once(host):
 
 def test_a_version_that_fails_its_tests_never_reaches_the_bot(host):
     host.push('bot.py', 'bad tests')
-    assert [call.split()[0] for call in host.run()] == ['python', 'osascript']
+    assert [call.split()[0] for call in host.run()] == ['python', 'python', 'osascript']
     assert host.version == 'one' and '1 failed' in host.log
     assert host.run() == []                                 # not every minute
     host.age('.update_rejected', 3700)
-    assert len(host.run()) == 2                             # but it may have been bad luck
+    assert len(host.run()) == 3                             # but it may have been bad luck
     host.push('bot.py', 'fixed')
     assert host.restarts() == ['fixed']
+
+
+def test_a_test_that_only_fails_on_a_busy_mac_gets_a_second_try(host):
+    host.push('bot.py', 'slow tests')
+    first, second, restart = host.run()
+    assert first == second and restart == 'restart on slow tests'
 
 
 def test_a_version_that_does_not_start_is_taken_back_for_good(host):
