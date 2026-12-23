@@ -72,18 +72,21 @@ def test_what_was_not_measured_is_not_known():
     assert value("kd", [row(deaths=0)]) is None and value("win", [row(won=None)]) is None
 
 
-def test_lately_is_compared_with_the_games_before_it():
+def test_lately_is_compared_with_the_same_usual_as_everywhere():
     games = season(80, seed=4)
     found = facts.standing("adr", games)
-    recent, before = games[-RECENT:], games[:-RECENT]
 
     def adr(rows):
         return sum(r["damage_made"] for r in rows) / sum(r["rounds_played"] for r in rows)
-    assert found.value == pytest.approx(adr(recent)) and found.usual == pytest.approx(adr(before))
+    assert found.value == pytest.approx(adr(games[-RECENT:]))
+    assert found.usual == pytest.approx(adr(games))
     assert (found.spreads > 0) == (found.value > found.usual)
-    longer = season(60, seed=9) + games                     # more than a hundred before
+    longer = season(60, seed=9) + games                     # more than a hundred
     assert facts.standing("adr", longer).usual == pytest.approx(
-        adr(longer[:-RECENT][-coach.BASELINE_GAMES:]))
+        adr(longer[-coach.BASELINE_GAMES:]))
+    coached = next(s for s in coach.standings(longer) if s.stat == "adr")
+    assert (found.value, facts.standing("adr", longer).usual) == pytest.approx(
+        (coached.recent, coached.usual.value))
 
 
 @pytest.mark.parametrize("before, usual", [(coach.MIN_USUAL_GAMES - 1, False),

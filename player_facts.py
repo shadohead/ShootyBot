@@ -90,13 +90,13 @@ MEASURES: Dict[str, Measure] = {m.key: m for m in (
 # ---------------------------------------------------------------------------
 
 class Standing(NamedTuple):
-    """How a stat has been lately, against the games before."""
+    """How a stat has been lately, against the player's usual."""
     measure: Measure
     value: Optional[float]
     note: str                   # what the stat means, or the counts it comes from
     games: int                  # behind it
-    usual: Optional[float]
-    spreads: Optional[float]    # standard errors above the usual
+    usual: Optional[float]      # over the last hundred games, as everywhere else
+    spreads: Optional[float]    # standard errors above the others of those games
 
     @property
     def notable(self) -> int:
@@ -136,20 +136,20 @@ def _counts(key: str, games: Sequence[Row]) -> str:
 
 
 def standing(key: str, games: Sequence[Row]) -> Standing:
-    """The last ``RECENT`` games against up to a hundred before them."""
+    """The last ``RECENT`` games against the last hundred they are part of."""
     measure = MEASURES[key]
     recent = [r for r in games[-RECENT:] if measure.parts(r)]
     if not recent:
         return Standing(measure, None, measure.meaning, 0, None, None)
     now, note = _found(measure, recent), _counts(key, recent) or measure.meaning
     value, bottom = _pooled(now)
-    before = _found(measure, games[:-RECENT])[-coach.BASELINE_GAMES:]
-    usual = coach.usual(before)
-    if usual is None or len(before) < coach.MIN_USUAL_GAMES:
+    window = games[-coach.BASELINE_GAMES:]
+    others = coach.usual(_found(measure, window[:-RECENT]))
+    if others is None or others.games < coach.MIN_USUAL_GAMES:
         return Standing(measure, value, note, len(now), None, None)
-    spreads = ((value - usual.value) / usual.error(bottom)
-               if usual.spread and len(now) >= MIN_RECENT else None)
-    return Standing(measure, value, note, len(now), usual.value, spreads)
+    spreads = ((value - others.value) / others.error(bottom)
+               if others.spread and len(now) >= MIN_RECENT else None)
+    return Standing(measure, value, note, len(now), _pooled(_found(measure, window))[0], spreads)
 
 
 OVERVIEW = ("win", "acs", "kd", "adr", "hs", "kast", "duel", "mk2", "surv")

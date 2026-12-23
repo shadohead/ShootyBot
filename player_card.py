@@ -142,7 +142,7 @@ class Overview(NamedTuple):
     last: List[Tuple[dict, Optional[int]]]      # games and their Form, oldest first
     streaks: Streaks
     recent: int                         # games in the numbers
-    before: int                         # ...and behind the usual
+    behind: int                         # ...and behind the usual
     stats: List[Standing]
 
 
@@ -245,16 +245,16 @@ def render_overview(card: Overview, art: Gallery) -> BytesIO:
     sheet.y = HEAD - 52
     _last_games(sheet, art, card.last, _in_a_row(card.streaks.now))
     sheet.heading(f"Last {card.recent} games")
-    if card.before:
+    if card.behind:
         y, (left, right) = sheet.y - 32, TRACK
         sheet.text(left, y, "worse", TINY, INK2)
         sheet.text((left + right) / 2, y, "usual", TINY, INK2, True, "mm")
         sheet.text(right, y, "better", TINY, INK2, anchor="rm")
     for stat in card.stats:
-        _stat(sheet, stat, bool(card.before))
-    if card.before:
+        _stat(sheet, stat, bool(card.behind))
+    if card.behind:
         sheet.y += 14
-        sheet.text(PAD, sheet.y, f"Usual: the {card.before} games before. Inside the lighter "
+        sheet.text(PAD, sheet.y, f"Usual: the last {card.behind} games. Inside the lighter "
                    "band it can just be luck.", TINY, INK2)
         sheet.y += 10
     return sheet.finish()

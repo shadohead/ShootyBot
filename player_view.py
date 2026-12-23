@@ -205,9 +205,9 @@ async def _overview(player: Player, rank: Optional[Rank], items: list) -> List[d
     last = [(game, forms.get(id(game))) for game in games[-STRIP:]]
     stats = facts.overview(games)
     recent = min(facts.RECENT, len(games))
-    before = min(len(games) - recent, coach.BASELINE_GAMES)
+    behind = min(len(games), coach.BASELINE_GAMES)
     card = Overview(player.called, rank, player.main, last, facts.streaks(games), recent,
-                    before if before >= coach.MIN_USUAL_GAMES else 0, stats)
+                    behind if behind - recent >= coach.MIN_USUAL_GAMES else 0, stats)
     words = [f"{player.data.name}, last {recent} games"]
     if rank:
         words[0] += f", {rank.tier}" + (f" {rank.rr} RR" if rank.rr is not None else "")

@@ -1054,6 +1054,7 @@ The measurements behind the rules are in `docs/coaching-design.md`.
   K/D, damage delta, KAST and survival are mostly the scoreline, so they are compared with what the player usually does when their team wins that share of the rounds, and can't be goals.
 - **A stat is always `top / bottom` summed over games** (`coach.parts`), and luck is one number per player and stat, `Usual.spread`.
   `usual.error(bottom)` is how far a game or a block strays by luck alone.
+  `/shootystats` prints the same usual, and on every range in a picture the right is better, also for a stat where less is better.
 - **Never call luck improvement.**
   A goal freezes the usual it started from, counts the next 20 games as one block and gives one verdict at the end, and one that wasn't reached can be extended once to 40.
   Nothing is said about a block before it is complete, because stopping on a good day brings the luck back.

@@ -662,6 +662,15 @@ async def test_the_command_answers_in_the_channel(db):
 
 # --- The pictures ------------------------------------------------------------
 
+@pytest.mark.parametrize('stat, value', [('adr', 170), ('fdr', 4)])
+def test_right_is_better_whichever_way_a_stat_goes(stat, value):
+    usual, low, high = (130, 110, 150) if stat == 'adr' else (10, 6, 14)
+    track = coach_view._track(coach.Comparison(
+        stat, value, usual, low, high, 2.0, 100, None, usual, 2.0), "WENT WELL", 'good')
+    assert track.low < track.usual < track.high < track.value
+    assert track.shown == coach.text(stat, value) and '-' not in track.note + track.shown
+
+
 def test_every_picture_can_be_drawn():
     from PIL import Image
     rnd = random.Random(1)
