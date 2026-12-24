@@ -19,11 +19,13 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   Videos of past matches are made in quiet times, so they are there at once.
   Videos need `ffmpeg` on the host.
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
+- **Face-offs**: `/faceoff` settles who was better, for two to five players, in everything or in one stat, over the last night they all played, the last match, the last 20 games or all time.
+  There is also a button for it under a session's recap and on a match's stats page.
 - **Everything else**: `/shooty`, or a button under any recap, opens a private menu: stats, games, maps, goal, trends, what goes with winning, the stack, the leaderboard, past sessions, the year and linked accounts.
   Only whoever opened it sees it, until they press **Post**.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 
-There are four commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, and `/shootysetup` for what a channel is for, its ping role, voice channel and party size.
+There are five commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, `/faceoff`, and `/shootysetup` for what a channel is for, its ping role, voice channel and party size.
 The queue works the same for League of Legends or the gym, and everything about Valorant stays out of those channels.
 Right-clicking a member and opening **Apps** shows their stats privately.
 

@@ -1,5 +1,5 @@
-"""What a player's saved games say about them: the numbers on their stats card,
-next to another player, and on the server's leaderboard.
+"""What a player's saved games say about them: the numbers on their stats card
+and on the server's leaderboard.
 
 Everything is competitive, over all of a player's linked accounts, and comes
 from rows already in SQLite: ``database.get_trend_rows``, and for guns and
@@ -14,7 +14,6 @@ the same measure of luck the coach uses.
 No Discord, database, network or drawing here.
 """
 
-import math
 from collections import Counter
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -282,51 +281,6 @@ def arsenal(games: Sequence[Row]) -> Optional[Arsenal]:
         min(extra("fastest_kill_ms"), default=0) / 1000 or None,
         max(extra("most_expensive_death"), default=None),
         sum(casts) / rounds if casts else None)
-
-
-# ---------------------------------------------------------------------------
-# Two players
-# ---------------------------------------------------------------------------
-
-class Duel(NamedTuple):
-    """One stat of two players."""
-    measure: Measure
-    values: Tuple[Optional[float], Optional[float]]
-    lead: Optional[float]       # standard errors the first is ahead
-
-    @property
-    def winner(self) -> Optional[int]:
-        """0 or 1, or None when it is too close to call."""
-        return None if self.lead is None or abs(self.lead) < NOTABLE else int(self.lead < 0)
-
-
-VERSUS = ("win", "acs", "kd", "kda", "adr", "hs", "kast", "duel", "mk2", "clutch")
-
-
-def versus(key: str, games: Sequence[Sequence[Row]]) -> Duel:
-    """Over each one's last hundred games that have the stat."""
-    measure = MEASURES[key]
-    usuals = [coach.usual(_found(measure, own)[-coach.BASELINE_GAMES:]) for own in games]
-    values = tuple(u and u.value for u in usuals)
-    if any(u is None or u.games < MIN_RECENT for u in usuals):
-        return Duel(measure, values, None)
-    error = math.sqrt(sum(u.spread ** 2 / u.bottom for u in usuals))
-    return Duel(measure, values, (values[0] - values[1]) / error if error else None)
-
-
-class Together(NamedTuple):
-    """The games two players were on the same team."""
-    record: Record
-    ahead: Tuple[int, int]      # in how many each had the higher score
-
-
-def together(first: Sequence[Row], second: Sequence[Row]) -> Together:
-    others = {r["match_id"]: r for r in second if r.get("team")}
-    pairs = [(r, others[r["match_id"]]) for r in first if r["match_id"] in others
-             and r.get("team") == others[r["match_id"]]["team"]]
-    return Together(record(a for a, _ in pairs), (
-        sum(_sum(a, "score") > _sum(b, "score") for a, b in pairs),
-        sum(_sum(b, "score") > _sum(a, "score") for a, b in pairs)))
 
 
 # ---------------------------------------------------------------------------

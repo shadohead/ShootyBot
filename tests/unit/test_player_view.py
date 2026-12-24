@@ -1,4 +1,4 @@
-"""The stats card, the comparison and the leaderboard over a real database:
+"""The stats card and the leaderboard over a real database:
 what they count, say, ask Henrik for and do when he doesn't answer."""
 
 import asyncio
@@ -245,31 +245,6 @@ async def test_awards_are_those_of_the_match_cards(db):
     replay_store.record(db, "m2", raw)
     await card("arsenal")
     assert db.drawn[1][1][-2] == [(award.title, 3, award.text) for award in won]
-
-
-# ---------------------------------------------------------------------------
-# Two players
-# ---------------------------------------------------------------------------
-
-async def test_two_players_next_to_each_other(db):
-    play(db, 60)
-    play(db, 60, user=FRIEND, puuid="friend", seed=2, more_damage=60)
-    layout, files = await player_view.build_compare((ME, FRIEND), GUILD, CLIENT)
-    safe(layout)
-    words = picture(layout)
-    assert words.startswith("Nova against Kai. Kai leads ") and len(files) == 1
-    assert re.search(r"Damage: \d+ against \d+", words)
-    fighters, duels, shared = db.drawn[0][1][:3]
-    assert [f.name for f in fighters] == ["Nova", "Kai"] and fighters[1].rank.tier == "Gold 2"
-    assert next(d for d in duels if d.measure.key == "adr").winner == 1
-    both = [(a, b) for a, b in zip(seasons.season(60, 1), seasons.season(60, 2))]
-    assert sum(shared.record) == len(both)      # the same match ids, all on one team
-
-
-async def test_who_has_nothing_to_compare_is_named(db):
-    play(db, 30)
-    layout, files = await player_view.build_compare((ME, FRIEND), GUILD, CLIENT)
-    assert not files and "**Kai** hasn't linked" in shown(layout)
 
 
 # ---------------------------------------------------------------------------

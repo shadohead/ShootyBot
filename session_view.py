@@ -24,9 +24,10 @@ import replay_store
 import sessions
 from coach_recap import Note
 from database import database_manager
+from faceoff import NIGHT
 from match_card import described, printable
 from match_squad import someone_to_link
-from menu import MenuButton, Place
+from menu import FaceoffButton, MenuButton, Place
 from player_card import Gallery
 from player_view import Built, _drawn, _picture, linked_members
 from recap_message import galleries
@@ -273,14 +274,15 @@ async def build_night(key: str, guild: Optional[discord.Guild], client: discord.
     buttons = await asyncio.to_thread(_rounds, night, guild)
     items += [discord.ui.ActionRow(*buttons[k:k + 5]) for k in range(0, len(buttons), 5)]
     if page is None:
-        more = [MenuButton()]
+        more = [MenuButton(), FaceoffButton(NIGHT, played.last)]
         if any(m.user is None for m in night.members) and await asyncio.to_thread(
                 someone_to_link, guild, played.players):
             more.append(LinkButton(discord.ButtonStyle.secondary))
         items.append(discord.ui.ActionRow(*more))
     else:
         items.append(discord.ui.ActionRow(
-            SessionsButton(page, label="All sessions", emoji="↩️")))
+            SessionsButton(page, label="All sessions", emoji="↩️"),
+            FaceoffButton(NIGHT, played.last)))
     view = _card(*items)
     view.place = Place('sessions', state=played.last)
     return view, files
