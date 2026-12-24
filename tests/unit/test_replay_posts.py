@@ -8,8 +8,8 @@ import discord
 import pytest
 
 import replay_posts
-from replay_posts import (PAGE_BYTES, PAGE_ROUNDS, Shown, _heading, _page_card, _pages, _watch_card,
-                          recap_rounds)
+from replay_posts import (PAGE_BYTES, PAGE_ROUNDS, Shown, _heading, _page_card, _pages, _watch_card)
+from round_picks import retold, to_watch
 from round_replay import Cast, build, stories
 from tests.layouts import shown
 from tests.replays import raw_match
@@ -44,7 +44,7 @@ def test_the_rounds_to_watch_are_next_to_each_other():
         ('blue', (1, 'red0', 'blue0'), (2, 'red0', 'blue1'),
          *((i + 10, f'blue{2 + i % 3}', f'red{i}') for i in range(5)))))
     cast = Cast(replay, {'red0': '*Ming*'})
-    best = [Shown(s, b'v') for s in recap_rounds(stories(replay, cast))]
+    best = [Shown(s, b'v') for s in to_watch(replay, cast, retold(replay, cast))]
     for rounds in (best, best[:1]):
         card = _watch_card('m1', replay, cast, rounds, None)
         text, gallery, row = card.to_components()[0]['components']

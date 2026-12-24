@@ -33,6 +33,7 @@ The bot follows a clean, modular architecture:
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
 - **year.py / year_card.py / year_view.py / handlers/year_recaps.py**: The year of a server and of each player, and posting it on New Year's Day (see "The Year")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
+- **round_picks.py**: Which rounds are worth watching, and the headline of each (see "Every Round's Video")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
@@ -865,6 +866,7 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`match_page.py`** - draws the page's views.
 - **`win_chance.py`** - pure: the chance to win a round after every kill, plant and defuse (`courses`), what that did to the match, and the plays that moved it most (`plays`).
   `play_of_the_match` is our team's best, for the page and for an accolade, or none when nobody of ours turned much.
+  `deeds` has the play that tells each round, for the page and for the rounds under a recap, so both say the same.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`match_squad.py`** - who of the match is linked in this server, and who else was on their team.
 - **`match_recap.py`** - the headline, and the recap in words only.
@@ -1162,6 +1164,7 @@ In quiet times the videos of past matches are made too, but not posted.
 - **`replay_worker.py`** - a script that makes videos in a process of its own; it knows nothing of Discord or the database.
 - **`replay_studio.py`** - starts and stops those processes, and decides whose video is next.
 - **`replay_library.py`** - the videos on disk, under `DATA_DIR/replay_videos/<code fingerprint>/<match>/`.
+- **`round_picks.py`** - pure: the words and the weight of every round (`retold`), and the two to show under a recap (`to_watch`).
 - **`replay_posts.py`** - what follows a recap, the rounds to watch and the thread with all of them, and the buttons that lead there.
 - **`replay_filler.py`** - past matches in idle time, started by `handlers/replay_jobs.py`.
 
@@ -1184,6 +1187,7 @@ In quiet times the videos of past matches are made too, but not posted.
 - **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` imports).
   So a change to the picture or the sound needs no version bump: the old videos are deleted at the next start and made again.
   That is an hour or so of idle work, and an old round takes a few seconds again until then.
+  What only chooses rounds or words them stays out of those modules, `round_replay` included, or a new headline would cost every video.
 - **The cap holds** (`REPLAY_VIDEOS_GB`): room is made before a video goes in, by the matches unused the longest.
   A match filled in idle time counts as used when it was played, so filling never pushes out a newer match for an older one, and it stops where the library is full.
   Nothing is added when the disk has less than `FREE_BYTES` left; a video is then still shown, and remembered in memory for a while.
@@ -1200,8 +1204,12 @@ In quiet times the videos of past matches are made too, but not posted.
   On a recap without a thread it opens one there, and whoever pressed it gets the way there privately.
 - When a recap goes to several channels, the first that can have a thread gets it and the others lead there.
 - **Where there can't be a thread** (a voice channel, no permission, a card about several matches), the button shows one round with a menu of the others.
-- **Each recap is followed by the rounds worth watching** (`RECAP_ROUNDS=0` turns them and the thread off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
-  A round under `RECAP_WEIGHT` is left out, but a match always gets its most telling one if any can be shown.
+- **Each recap is followed by the rounds worth watching** (`RECAP_ROUNDS=0` turns them and the thread off): the play of the match, or without one the round won that turned the most, and the round lost that did (`round_picks.to_watch`).
+  There are always two, next to each other, as long as two can be shown.
+  When both would be about the same kind of play, another loss that turned about as much (`CLOSE`) has the second place.
+- **A round has one headline everywhere**, in the match page's words: what a player did, and what the round was won or lost from when that is news (`TURNED`).
+  Without a play worth telling it is what went wrong for us, as `round_replay.tell` says it.
+  The stars in the thread and in the menu go by the same weight.
   They are a silent reply posted once the videos are made; the recap never waits for it.
 
 **Posting and filling**

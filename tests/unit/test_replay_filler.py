@@ -13,6 +13,7 @@ import replay_view
 from replay_filler import Filler
 from replay_library import Library, title
 from replay_studio import IDLE, Studio
+from round_replay import stories
 from tests.replays import FakeWorker, raw_match, tiny_video
 
 MING, ALEX, SAM = 1, 2, 3
@@ -169,7 +170,7 @@ async def test_new_names_replace_old_videos_but_not_another_servers(world):
     alone = server(Solo=MING)                   # too few for its own, but somebody asked
     replay = replay_store.load(world.db, 'm1')
     cast = replay_view.cast_for(replay, alone, world.client)
-    await world.studio.video('m1', replay, replay_view.stories(replay, cast)[0], cast)
+    await world.studio.video('m1', replay, stories(replay, cast)[0], cast)
     world.client.guilds = [server(Minger=MING, Alex=ALEX, Sam=SAM), alone]
     assert await world.filler.fill() == 1
     names = {p.stem for p in world.library.root.glob('*/m1/*')}
