@@ -12,6 +12,7 @@ import discord
 
 from context_manager import context_manager
 from database import database_manager
+from utils import plain
 
 MIN_SQUAD = 2       # so many linked players make a match worth a recap
 
@@ -44,6 +45,13 @@ def members_in(guild: discord.Guild, match: Dict[str, Any]) -> List[Dict[str, An
                           'player_data': players[account['puuid']]})
     order = list(players)
     return sorted(found, key=lambda dm: order.index(dm['account']['puuid']))
+
+
+def one_party(match: Dict[str, Any], puuids: Iterable[str]) -> bool:
+    """Whether these players queued together, as far as the match says."""
+    puuids = set(puuids)
+    parties = {p.get('party_id') for p in _players(match) if p.get('puuid') in puuids}
+    return len(parties) == 1 and all(parties)
 
 
 def puuid_of(player: Dict[str, Any]) -> Optional[str]:
@@ -79,4 +87,4 @@ def someone_to_link(guild: Optional[discord.Guild], players: Iterable[int]) -> b
 
 def called(player: Dict[str, Any]) -> str:
     """A player's name, safe to put in a message."""
-    return discord.utils.escape_markdown(player['member'].display_name)
+    return plain(player['member'].display_name)

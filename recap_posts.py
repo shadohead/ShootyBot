@@ -102,7 +102,7 @@ class RecapPosts:
             log_error("posting a recap's rounds", e)
 
     async def post(self, guild: discord.Guild, match: Dict[str, Any],
-                   members: List[Dict[str, Any]], game_number: int = 1) -> bool:
+                   members: List[Dict[str, Any]]) -> bool:
         """Post a match in this server, if it has a channel for it. False when
         that failed in a way another try can mend."""
         channels = channels_for(guild, members)
@@ -110,7 +110,7 @@ class RecapPosts:
             logging.info(f"No Valorant channel or queue in use for a recap in {guild.name}")
             return True
         try:
-            recap = await match_recap.build(match, members, self.bot, game_number)
+            recap = await match_recap.build(match, members, self.bot)
         except Exception as e:
             log_error("making a match recap", e)
             return False
@@ -128,8 +128,7 @@ class RecapPosts:
         if not recap.match_id:
             return True
         if recap.pending:
-            self._in_background(rank_ups.follow_up(
-                messages, recap.squad, recap.match_id, recap.rank_ups, recap.pending))
+            self._in_background(rank_ups.follow_up(messages, recap))
         if RECAP_ROUNDS:
             self._in_background(self._rounds(messages, guild, recap.match_id))
         return True

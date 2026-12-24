@@ -2,7 +2,8 @@
 
 import pytest
 
-from match_facts import (Chance, Facts, backing, chances, duels, favourite, flow, nemesis, support)
+from match_facts import (Chance, Facts, backing, chances, duels, favourite, flow, nemesis, support,
+                         together)
 from round_replay import SPIKE, build, played_rounds
 from tests.matches import game, scored, surrendered, wipe
 from tests.replays import PLAYERS, raw_match
@@ -115,6 +116,32 @@ def test_a_defuse_with_someone_left_is_a_ninja():
               ('blue', (10, 'plant', 'red0'), *wipe('red', start=20), (50, 'defuse', 'blue1')))
     assert f.defuses[AT['blue1']] == 2 and f.ninjas[AT['blue1']] == 1
     assert f.plants[AT['red0']] == 2
+
+
+def test_a_team_together_is_the_sum_of_its_players():
+    facts = Facts(build(game("rrbrrbrrrrbrrrrr")))
+    for team in ("red", "blue"):
+        players = [i for i, side in enumerate(facts.team) if side == team]
+        helped, all_of_it = [support(facts, i) for i in players], together(facts, team)
+        assert all_of_it.openings == sum(facts.lines[i].first_kills for i in players)
+        assert all_of_it.assists == sum(facts.lines[i].assists for i in players)
+        assert all_of_it.traded == (sum(h.deaths_traded for h in helped),
+                                    sum(h.deaths_traded + h.deaths_left for h in helped))
+        assert all_of_it.after_first == chances(facts, team)["first"]
+    assert together(facts, "red").openings + together(facts, "blue").openings == 16
+
+
+def test_what_a_team_did_is_unknown_without_any_kills():
+    raw = raw_match(("red",), ("blue",))
+    raw["rounds"][0]["plant_events"] = None
+    replay = build(raw)
+    for rnd in replay["rounds"]:
+        rnd["timed"] = False
+    facts = Facts(replay)
+    assert not facts.kills_known
+    ours = together(facts, "red")
+    assert ours.openings is ours.traded is ours.after_first is None
+    assert together(facts, None).assists == 0           # a match against nobody
 
 
 def test_chances_say_what_became_of_a_good_start():

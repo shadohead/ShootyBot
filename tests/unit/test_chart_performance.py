@@ -18,6 +18,7 @@ import trend_view
 import trends
 from api_clients import APIResponse
 from database import DatabaseManager
+from match_card import Panel
 from tests.unit.test_henrik_efficiency import build_full_match
 from tests.unit.test_trends import stored_entry
 from valorant_client import ValorantClient
@@ -110,6 +111,22 @@ async def test_png_cache_deduplicates_and_evicts_lru(monkeypatch, max_entries, m
     assert draw.call_count == 3
     await chart_runtime.render_cached('b', draw)
     assert draw.call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_a_card_in_panels_is_kept_as_one(monkeypatch):
+    monkeypatch.setattr(chart_runtime, '_MAX_CHART_BYTES', 9)
+    monkeypatch.setattr(chart_runtime, '_pngs', chart_runtime.OrderedDict())
+    monkeypatch.setattr(chart_runtime, '_png_bytes', 0)
+    cut = [Panel(b'one', range(1)), Panel(b'two', range(1, 3))]
+    draw = MagicMock(side_effect=lambda: list(cut))
+    first = await chart_runtime.render_cached('a', draw)
+    assert first == cut and chart_runtime._png_bytes == 6
+    first.clear()                                   # whoever got it can do what they like
+    assert await chart_runtime.render_cached('a', draw) == cut
+    draw.assert_called_once()
+    await chart_runtime.render_cached('b', MagicMock(return_value=BytesIO(b'four')))
+    assert list(chart_runtime._pngs) == ['b'] and chart_runtime._png_bytes == 4
 
 
 @pytest.mark.asyncio

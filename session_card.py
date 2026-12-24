@@ -7,21 +7,25 @@ out already (``sessions``). Blocking: draw through ``chart_runtime``.
 """
 
 from datetime import datetime
+from functools import partial
 from io import BytesIO
-from typing import Dict, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from match_card import (GOLD, HEAD, INNER, PAD, SMALL, THEM, US, WIDTH, best_of, face, glyph, head,
-                        row, table_head)
+from canvas import small
+from card_art import face
+from match_card import (BAR, EDGE, FACE, GOLD, HEAD, INDENT, INNER, PAD, ROW, SMALL, THEM, US, WIDTH,
+                        Panel, Spacing, Table, best_of, cells, glyph, head, names_from, panels, row)
 from player_card import Gallery, Sheet, rank_badge
 from replay_chart import BG, CHIP, INK2, _mark, _tint
 from sessions import Climb, Game, Member, Night, story, tally
 
 TINY = SMALL - 2
 GAP = 10
-TILE = 136                      # a match, painting and all
+TILE = 128                      # a match, painting and all; two rows still fit a panel
 TILES = 20                      # the most to show
 SQUARE = 46                     # a match in the list of sessions
 LINE = 104                      # a session in it
+ROWS = Spacing(ROW, FACE)
 
 
 def day(at: datetime) -> str:
@@ -38,7 +42,7 @@ def _badge(sheet: Sheet, won: Optional[bool], x: float, y: float, size: int) -> 
     """A result by colour and by shape."""
     colour = CHIP if won is None else US if won else _tint(THEM, .92)
     sheet.box(x, y, x + size, y + size, colour, 6)
-    mark = glyph({True: "bomb defused", False: "eliminated"}.get(won, ""), round(size * .6))
+    mark = glyph({True: "tick", False: "cross"}.get(won, ""), round(size * .6))
     sheet.paste(mark, x + (size - mark.width) / 2, y + (size - mark.height) / 2)
 
 
@@ -52,14 +56,16 @@ def per_row(matches: int) -> int:
 def _tile(sheet: Sheet, number: int, game: Game, x: int, y: int, wide: int, splash) -> None:
     from PIL import Image, ImageDraw, ImageOps
     tone = CHIP if game.won is None else US if game.won else THEM
-    tile = Image.new("RGB", (wide, TILE), CHIP)
+    size = 3 * wide, 3 * TILE
+    tile = Image.new("RGB", size, CHIP)
     if splash is not None:
-        tile = ImageOps.fit(splash.convert("RGB"), (wide, TILE), Image.LANCZOS)
-        tile = Image.blend(tile, Image.new("RGB", tile.size, _tint(tone, .3)), .72)
-    ImageDraw.Draw(tile).rectangle((0, 0, 8, TILE), fill=tone)
-    mask = Image.new("L", (wide * 3, TILE * 3), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, wide * 3 - 1, TILE * 3 - 1), 30, fill=255)
-    sheet.image.paste(tile, (x, y), mask.resize((wide, TILE), Image.LANCZOS))
+        tile = ImageOps.fit(splash.convert("RGB"), size, Image.BILINEAR)
+        tile = Image.blend(tile, Image.new("RGB", size, _tint(tone, .3)), .72)
+    ImageDraw.Draw(tile).rectangle((0, 0, 24, size[1]), fill=tone)
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), 30, fill=255)
+    tile.putalpha(mask)
+    sheet.paste(small(tile, (wide, TILE)), x, y)
     words = ("-".join(map(str, game.score)) if game.score else
              {True: "Won", False: "Lost"}.get(game.won, "Draw"))
     sheet.text(x + 24, y + 46, words, 44, bold=True, width=wide - 90)
@@ -82,19 +88,20 @@ def _games(sheet: Sheet, games: Sequence[Game], art: Gallery) -> None:
     sheet.y += -(-len(games) // across) * (TILE + GAP)
 
 
-def _climb(sheet: Sheet, climb: Optional[Climb], left: float, y: float) -> None:
-    """The rank after the session, and what the session did to it."""
-    if climb is None:
-        return
-    sheet.paste(rank_badge(climb.tier, 42), left - 5, y - 21)
-    left += 44
-    left += sheet.text(left, y, climb.tier, SMALL, bold=True) + 14
-    if climb.rr is not None:
-        tone = "good" if climb.rr > 0 else "bad" if climb.rr else None
-        if tone:
-            _mark(sheet.d, left + 6, y, tone)
-            left += 20
-        sheet.text(left, y, f"{abs(climb.rr)} RR", SMALL)
+def _under(sheet: Sheet, climb: Optional[Climb], came: str, left: float, y: float) -> None:
+    """The rank after the session and what the session did to it, and for how many games
+    somebody ``came`` who wasn't there all the time."""
+    if climb:
+        sheet.paste(rank_badge(climb.tier, 42), left - 5, y - 21)
+        left += 44
+        left += sheet.text(left, y, climb.tier, SMALL, bold=True) + 14
+        if climb.rr is not None:
+            tone = "good" if climb.rr > 0 else "bad" if climb.rr else None
+            if tone:
+                _mark(sheet.d, left + 6, y, tone)
+                left += 20
+            left += sheet.text(left, y, f"{abs(climb.rr)} RR", SMALL) + 24
+    sheet.text(left, y, came, SMALL, INK2)
 
 
 def squads_best(members: Sequence[Member], games: int) -> Dict[str, int]:
@@ -108,40 +115,43 @@ def squads_best(members: Sequence[Member], games: int) -> Dict[str, int]:
 
 
 def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequence],
-                   start: datetime, art: Gallery) -> BytesIO:
-    """``names`` and the coach's ``notes`` are by PUUID, and ``start`` is in the
-    players' time zone."""
+                   start: datetime, art: Gallery) -> List[Panel]:
+    """The matches are the first block of the panels, and then there is one for
+    each member. ``names`` and the coach's ``notes`` are by PUUID, and ``start``
+    is in the players' time zone."""
     sheet, mvp = Sheet(1500 + 300 * len(night.members)), night.members[0]
     won, lost, _ = tally(night.games)
     head(sheet.image, sheet.d, art.splash, art.portraits.get(mvp.agent), day(start),
          outcome(night.games, start), won, lost, story(night.games))
     sheet.y = HEAD + 6
     _games(sheet, night.games, art)
-    sheet.y += 22
-    squad = len(night.members) > 1
-    grey = "grey is their usual" if any(m.usual for m in night.members) else ""
-    table_head(sheet.d, sheet.y, squad * ("is best, " + grey if grey else "is best of the squad"))
-    if not squad:
-        sheet.text(PAD, sheet.y, grey.capitalize(), TINY, INK2)
-    sheet.y += 24
+    blocks = [(0, round(sheet.y) - GAP)]
+    top = blocks[0][1] + EDGE
+    sheet.y = top + 14
     best = squads_best(night.members, len(night.games))
-    for m in night.members:
-        name = names[m.puuid]
+    rows = [cells(m.line, best, moved=dict(m.moved)) for m in night.members]
+    table = Table(sheet.d, names_from(sheet.d.look, FACE), rows,
+                  [names[m.puuid] for m in night.members], 32)
+    table.head(sheet.y)
+    sheet.y += 22
+    for m, numbers in zip(night.members, rows):
         y = round(sheet.y)
-        sheet.y = row(sheet.image, sheet.d, y, name, m.agent, m.line, best,
-                      lambda left, at, m=m: _climb(sheet, m.climb, left, at),
-                      notes.get(m.puuid, ()), art, m.usual,
-                      f"{m.games} game{'s' * (m.games != 1)}" if m.games < len(night.games) else "")
-        if m is mvp and squad:
+        came = f"{m.games} game{'s' * (m.games != 1)}" if m.games < len(night.games) else ""
+        sheet.y = row(sheet.image, sheet.d, y, names[m.puuid], m.agent, table, numbers,
+                      notes.get(m.puuid, ()), art, ROWS,
+                      partial(_under, sheet, m.climb, came) if m.climb or came else None)
+        if m is mvp and len(night.members) > 1:
             _crown(sheet, y)
-    sheet.y -= GAP
-    return sheet.finish()
+        blocks.append((top, sheet.y - ROWS.gap))
+        top = sheet.y
+    return panels(sheet.image, blocks)
 
 
 def _crown(sheet: Sheet, y: int) -> None:
     """On the portrait of the best player."""
-    sheet.box(PAD + 34, y + 84, PAD + 102, y + 112, GOLD, 8)
-    sheet.text(PAD + 68, y + 98, "MVP", TINY, BG, True, "mm")
+    middle = PAD + BAR + INDENT + FACE / 2
+    sheet.box(middle - 34, y + ROW - 32, middle + 34, y + ROW - 4, GOLD, 8)
+    sheet.text(middle, y + ROW - 18, "MVP", TINY, BG, True, "mm")
 
 
 # ---------------------------------------------------------------------------

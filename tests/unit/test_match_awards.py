@@ -1,14 +1,23 @@
-"""Awards: one each, always true, and never a put-down."""
+"""Accolades: two each, always true, and the first one never a put-down."""
 
 import re
+from datetime import datetime
+from random import Random
 
 import pytest
 
-from match_awards import GUNS, RULES, awards, more, upset
+import match_awards
+from award_player import Player
+from award_rules import (ALIKE, ALL_AWARD_KEYS, ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES,
+                         SQUAD_RULES)
+from award_squad import Squad
+from match_awards import (EACH, LINE, ROOM, TITLE, _award, _fitting, _of_the_squad,
+                          accolades)
 from match_facts import Facts
+from replay_chart import _font
 from round_replay import build
 from tests.matches import game, scored, wipe
-from tests.replays import raw_match
+from tests.replays import AGENTS, PLAYERS, raw_match
 
 RED = list(range(5))
 
@@ -18,8 +27,18 @@ def named(i):
 
 
 def give(raw, squad=RED):
+    """What each of the squad gets, by index."""
     facts = Facts(build(raw))
-    return facts, awards(facts, squad, named)
+    given = accolades(facts, facts.team[squad[0]], squad, named)
+    return facts, {i: theirs for i, theirs in given.items() if i is not None}
+
+
+def texts(theirs):
+    return {award.title: award.text for award in theirs}
+
+
+SHAPES = ['r', 'b' * 13, 'rb' * 15 + 'rr', 'r' * 13, 'bbrbrrbrbrbrrrrrbbr']
+TEASES = {rule.key for rule in RULES if rule.tease}
 
 
 def armed(raw, gun, killer):
@@ -31,19 +50,31 @@ def armed(raw, gun, killer):
     return raw
 
 
-@pytest.mark.parametrize('results', ['r', 'b' * 13, 'rb' * 15 + 'rr', 'r' * 13, 'bbrbrrbrbrbrrrrrbbr'])
-def test_everyone_gets_one_and_no_two_are_the_same(results):
+@pytest.mark.parametrize('results', SHAPES)
+def test_everyone_gets_something_and_no_two_are_the_same(results):
     for squad in (RED, list(range(5, 10)), [3], [1, 4]):
         _, given = give(game(results), squad)
         assert sorted(given) == sorted(squad)
-        keys = [a.key for a in given.values() if a.key != 'support']
+        assert all(len(theirs) == EACH for theirs in given.values())
+        # Only what can be said of anybody is ever said of two.
+        keys = [a.key for theirs in given.values() for a in theirs
+                if a.key not in ('support', 'taken')]
         assert len(set(keys)) == len(keys)
-        assert all(a.title and a.text for a in given.values())
+        assert all(a.title and a.text and a.mark for theirs in given.values() for a in theirs)
 
 
-def test_no_match_no_awards():
+@pytest.mark.parametrize('results', SHAPES)
+def test_one_players_two_are_about_different_things(results):
+    for squad in (RED, list(range(5, 10))):
+        for first, *more in give(game(results), squad)[1].values():
+            for second in more:
+                assert first.text != second.text
+                assert KIND.get(first.key, first.key) != KIND.get(second.key, second.key)
+
+
+def test_no_match_no_accolades():
     facts = Facts({**build(game('r')), 'rounds': []})
-    assert awards(facts, RED, named) == {}
+    assert accolades(facts, 'red', RED, named) == {}
 
 
 def test_an_award_goes_to_whoever_did_it_most():
@@ -51,8 +82,9 @@ def test_an_award_goes_to_whoever_did_it_most():
     rounds = [('red', (5, 'red0', f'blue{n % 4}'), (10, 'blue4', 'red1'), (11, 'red3', 'blue4'))
               for n in range(13)]
     facts, given = give(scored(raw_match(*rounds)))
-    assert given[3].key in ('trades', 'victim', 'giant')
-    assert given[0].key != 'trades' and given[3].key != 'first_kills'
+    assert 'trades' in {award.key for award in given[3]}
+    assert 'trades' not in {award.key for award in given[0]}
+    assert 'first_kills' not in {award.key for award in given[3]}
     first = next(rule for rule in RULES if rule.key == 'first_kills')
     # Of all five, only red0 has what that rule counts.
     assert sum(k.opening for k in facts.kills if k.killer == 0) == 13 >= first.least
@@ -62,7 +94,7 @@ def test_an_ace_is_always_told():
     raw = scored(raw_match(*[('red', *wipe('blue', n)) for n in range(4)],
                            ('red', *((5 + k, 'red2', f'blue{k}') for k in range(5)))))
     _, given = give(raw)
-    assert (given[2].title, given[2].text) == ('Ace', '5 kills in round 5')
+    assert given[2][0][1:3] == ('Ace', '5 kills in round 5')
 
 
 def test_a_clutch_names_its_size_and_round():
@@ -71,86 +103,285 @@ def test_a_clutch_names_its_size_and_round():
         ('red', *((5 + k, 'blue0', f'red{k}') for k in range(4)),
          (20, 'red4', 'blue0'), (30, 'red4', 'blue1'), (40, 'red4', 'blue2'),
          (50, 'red4', 'blue3'), (60, 'red4', 'blue4'))))
-    texts = {a.title: a.text for a in give(raw)[1].values()}
-    assert texts.get('Clutch gene', texts.get('Ace')) in ('won a 1v5 in round 2', '5 kills in round 2')
+    assert texts(give(raw)[1][4]) == {'Clutch gene': 'won a 1v5, round 2',
+                                      'Ace': '5 kills in round 2'}
 
 
 def test_a_favourite_gun_gets_a_title_of_its_own():
     _, given = give(armed(game('rb' * 7), 'Marshal', 'red1'))
-    assert given[1].title == 'Marshal law' and re.fullmatch(r'\d+ Marshal kills', given[1].text)
-    assert 'Vandal' not in GUNS and 'Phantom' not in GUNS
+    assert re.fullmatch(r'\d+ Marshal kills', texts(given[1])['Marshal law'])
 
 
 def test_numbers_in_an_award_are_the_players_own():
     """Whatever the award, a count it names can't be more than there was."""
     facts, given = give(game('bbrbrrbrbrbrrrrrbbr'))
-    for i, award in given.items():
+    for i, award in ((i, award) for i, theirs in given.items() for award in theirs):
         kills = re.search(r'(\d+) kills', award.text)
-        if kills and 'set up' not in award.text:
+        if kills:
             assert int(kills.group(1)) <= facts.lines[i].kills, award
 
 
-def test_names_come_last_so_a_number_never_follows_one():
-    """After a name written from right to left it would end up on the other side."""
-    for results in ('rb' * 13, 'r' * 13, 'bbrbrrbrbrbrrrrrbbr'):
-        for award in give(game(results))[1].values():
-            if 'player' in award.text:
-                assert re.search(r'player \d$', award.text), award.text
+def test_what_comes_first_never_makes_fun_of_a_bad_game():
+    """The deaths, the misses and the lost rounds can only come second."""
+    for results in SHAPES:
+        for squad in (RED, list(range(5, 10))):
+            assert not TEASES & {theirs[0].key for theirs in give(game(results), squad)[1].values()}
 
 
-def test_nothing_in_the_rules_makes_fun_of_a_bad_game():
-    """The deaths, the misses and the lost rounds stay out of it."""
-    words = ' '.join(rule.title for rule in RULES).lower()
-    assert not re.search(r'worst|fewest|feeder|least|bottom|died|lost', words)
+def test_a_tease_comes_second():
+    """red1 is the first to die in every round of a match, which is worth a smile."""
+    _, given = give(scored(raw_match(*[
+        ('blue', (5, f'blue{n % 5}', 'red1'), *((20 + k, f'blue{k}', f'red{p}')
+                                                for k, p in enumerate((0, 2, 3, 4))))
+        for n in range(13)])))
+    assert TEASES & {award.key for award in given[1][1:]}
+
+
+def test_a_tease_needs_something_unusual():
+    """One early death is nothing to tell anybody about."""
+    _, given = give(scored(raw_match(('blue', *wipe('red')), *[('red', *wipe('blue'))] * 12)))
+    assert 'first_deaths' not in {award.key for theirs in given.values() for award in theirs}
 
 
 def test_without_every_kill_only_the_scoreboard_counts():
     raw = game('rrrrrbbbbbrrr')
     raw['rounds'][3]['player_stats'][3]['kill_events'][0]['kill_time_in_round'] = None
     facts, given = give(raw)
-    assert not facts.complete
-    assert {a.key for a in given.values()} <= {'damage', 'casts', 'taken', 'spent'}
-    assert given and len(given) < 5         # and nobody gets a made-up one
+    assert not facts.complete and sorted(given) == RED      # and still nobody is left out
+    assert {a.key for theirs in given.values() for a in theirs} <= {
+        rule.key for rule in RULES if rule.totals} | {'support'}
 
 
-# ---------------------------------------------------------------------------
-# What else stood out
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize('results', ['r', 'b' * 13, 'rb' * 15 + 'rr', 'bbrbrrbrbrbrrrrrbbr'])
-def test_more_never_repeats_the_awards_or_itself(results):
-    for squad in (RED, list(range(5, 10)), [3]):
-        facts, given = give(game(results), squad)
-        lines = more(facts, squad, named, given)
-        assert len(lines) <= 3
-        assert len({i for i, _ in lines}) == len({a.key for _, a in lines}) == len(lines)
-        assert not {(i, a.text) for i, a in lines} & {(i, a.text) for i, a in given.items()}
+def clutch(who, *others):
+    return ('red', *((5 + k, 'blue0', p) for k, p in enumerate(others)),
+            *((20 + 10 * k, who, f'blue{k}') for k in range(5)))
 
 
 def test_a_second_clutch_is_told_too():
-    """Only one of the two can have the award, and both won one."""
-    def clutch(who, *others):
-        return ('red', *((5 + k, 'blue0', p) for k, p in enumerate(others)),
-                *((20 + 10 * k, who, f'blue{k}') for k in range(5)))
-    raw = scored(raw_match(clutch('red4', 'red0', 'red1', 'red2', 'red3'),
-                           clutch('red3', 'red0', 'red1', 'red2', 'red4')))
-    facts, given = give(raw)
-    told = {(i, a.text) for i, a in [*given.items(), *more(facts, RED, named, given)]}
+    """Only one of the two can be the clutch player, and both won one."""
+    _, given = give(scored(raw_match(clutch('red4', 'red0', 'red1', 'red2', 'red3'),
+                                     clutch('red3', 'red0', 'red1', 'red2', 'red4'))))
     for i, number in ((4, 1), (3, 2)):
-        assert {(i, f'won a 1v5 in round {number}'), (i, f'5 kills in round {number}')} & told
+        assert {f'won a 1v5, round {number}', f'5 kills in round {number}'} & {
+            award.text for award in given[i]}
 
 
-def test_an_ordinary_match_has_nothing_more_to_tell():
-    facts, given = give(game('r'))
-    assert more(facts, RED, named, given) == []
-    assert more(Facts({**build(game('r')), 'rounds': []}), RED, named, {}) == []
+def test_an_ace_is_not_told_twice():
+    """It is also the most kills in a round, and one of the multikills."""
+    _, given = give(scored(raw_match(*[
+        ('red', *((5 + k, 'red2', f'blue{k}') for k in range(5)))] * 4)))
+    assert len({'ace', 'army', 'multikills', 'hat_trick', 'blink'}
+               & {award.key for award in given[2]}) == 1
 
 
-def test_an_upset_is_the_round_won_against_the_most_gear():
-    replay = build(game('rrb'))
-    for rnd, (ours, theirs) in zip(replay['rounds'], ((1000, 3000), (800, 4000), (500, 5000))):
-        rnd['buy'] = [(ours, 0)] * 5 + [(theirs, 0)] * 5
-    assert upset(Facts(replay), 'red') == "won round 2 with 16,000 credits less gear"
-    assert upset(Facts(replay), 'blue') is None     # they had more in the round they won
-    replay['rounds'][1]['buy'] = None               # and round 1 wasn't unusual
-    assert upset(Facts(replay), 'red') is None
+# ---------------------------------------------------------------------------
+# The whole squad
+# ---------------------------------------------------------------------------
+
+SQUAD_TEASES = {rule.key for rule in SQUAD_RULES if rule.tease}
+
+
+@pytest.mark.parametrize('results', SHAPES)
+def test_there_are_always_two_about_the_squad(results):
+    for team in ('red', 'blue'):
+        found = _of_the_squad(Squad(Facts(build(game(results))), team, named))
+        assert len({award.key for award in found}) == len(found) == EACH or results == 'r'
+        assert all(award.key.startswith('team:') and award.mark for award in found)
+        assert found[0].key not in SQUAD_TEASES
+
+
+def test_a_squad_is_told_of_what_stands_out_most(monkeypatch):
+    def rule(key, value, tease=False):
+        return SQUAD_RULES[0]._replace(key=key, title=key, find=lambda squad: (value, key),
+                                       usual=1, great=2, least=.1, most=9, tease=tease)
+
+    def picked(*rules):
+        monkeypatch.setattr(match_awards, 'SQUAD_RULES', rules)
+        squad = Squad(Facts(build(game('rb'))), 'red', named)
+        return [award.key for award in _of_the_squad(squad)]
+    good, better, bad = rule('good', .5), rule('better', 2), rule('bad', 3, True)
+    assert picked(good, better) == ['better', 'good']
+    assert picked(good, bad, better) == ['better', 'bad']       # which never comes first
+    assert picked(bad) == ['team:effort', 'bad']
+    assert picked(bad, rule('worse', 4, True)) == ['team:effort', 'worse']
+    assert picked(good, rule('meh', .9, True)) == ['good', 'team:effort']
+    assert picked() == ['team:effort']
+
+
+def test_the_squad_is_told_how_late_it_was():
+    def keys(started):
+        facts = Facts(build(game('rb' * 7)))
+        return {a.key for a in accolades(facts, 'red', RED, named, started)[None]}
+    assert 'team:bedtime' in keys(datetime(2026, 12, 24, 1, 30))
+    assert 'team:bedtime' not in keys(datetime(2026, 12, 24, 20, 30)) | keys(None)
+
+
+# ---------------------------------------------------------------------------
+# The words, and the room there is for them
+# ---------------------------------------------------------------------------
+
+ALL_AGENTS = ('Astra', 'Breach', 'Brimstone', 'Chamber', 'Clove', 'Cypher', 'Deadlock', 'Fade',
+              'Gekko', 'Harbor', 'Iso', 'Jett', 'KAY/O', 'Killjoy', 'Neon', 'Omen', 'Phoenix',
+              'Raze', 'Reyna', 'Sage', 'Skye', 'Sova', 'Tejo', 'Viper', 'Vyse', 'Waylay', 'Yoru')
+WIDEST = 'W' * 16                       # the longest name there can be
+WEAPONS = ('Vandal', 'Phantom', 'Operator', 'Sheriff', 'Judge', 'Odin', 'Marshal', 'Outlaw',
+           'Guardian', 'Spectre', 'Stinger', 'Bulldog', 'Bucky', 'Warden', 'Ghost', 'Melee', None)
+
+
+def wide(text, font):
+    return _font(*font).getlength(text)
+
+
+def lively(seed):
+    """A made-up match in which about anything can happen, and more of it than in a
+    real one: long, lopsided, with every gun, rich and poor, near and far."""
+    r = Random(seed)
+    star, lazy, better = r.choice(PLAYERS), r.choice(PLAYERS), r.choice(('red', 'blue'))
+    favourite, loyal, much = r.choice(WEAPONS), r.choice((.5, .97)), r.random() / 2
+    played, n = [], r.choice((3, 13, 20, 24, 36))
+    comeback = r.random() < .2          # after losing the first twelve
+    for number in range(n):
+        won = number >= 12 if comeback else r.random() < .5 + much
+        winner = better if won else 'blue' if better == 'red' else 'red'
+        loser, alive, events, t, planted = 'rb'[winner == 'red'], list(PLAYERS), [], 1.3, None
+        if r.random() < .4:
+            t = planted = r.choice((20, 60, 99.9))
+            events.append((t, 'plant', r.choice(PLAYERS[:5])))
+        while any(p[0] == loser for p in alive) and len(alive) > 1:
+            t = round(t + r.choice((0, .3, 1, 4, 12)), 1)
+            if planted and t > planted + 44:
+                break
+            killer = star if star in alive and r.random() < .6 else r.choice(alive)
+            foes = [p for p in alive if p[0] != killer[0]]
+            if not foes or r.random() < .02:
+                foes = [p for p in alive if p != killer]
+            if killer == lazy and r.random() < .9:
+                continue
+            victim = lazy if lazy in foes and r.random() < .5 else r.choice(foes)
+            events.append((t, killer, victim))
+            alive.remove(victim)
+            if r.random() < .05 and any(p[0] == killer[0] for p in alive):
+                events.append((round(t + 2, 1), victim, killer))    # from the grave
+                alive.remove(killer)
+        blue = [p for p in alive if p[0] == 'b']
+        if planted and winner == 'blue' and blue:
+            events.append((planted + 44.4, 'defuse', blue[0]))
+        elif planted:
+            events += [(planted + 45.1, p, p) for p in blue[:2]]
+        played.append((winner, *events))
+    raw = raw_match(*played)
+    places = [{'x': x, 'y': y} for x in (0, 900, 6000) for y in (0, 5000)]
+    for rnd in raw['rounds']:
+        for stats in rnd['player_stats']:
+            stats['economy'].update(loadout_value=r.choice((200, 3900, 4700, 9700)),
+                                    remaining=r.choice((0, 2000, 9000)),
+                                    armor={'name': r.choice(('Heavy Armor', None))})
+            for hit in stats['damage_events']:
+                hit.update(zip(('headshots', 'bodyshots', 'legshots'),
+                               r.choice(((1, 0, 0), (0, 4, 1), (0, 1, 0), (0, 0, 3)))))
+            stats['damage_events'] += [
+                {'receiver_puuid': p, 'headshots': 0, 'bodyshots': 1, 'legshots': 0, 'damage': 120}
+                for p in PLAYERS if r.random() < .1]
+            for kill in stats['kill_events']:
+                arena = r.random() < .03
+                kill['damage_weapon_name'] = favourite if r.random() < loyal else r.choice(WEAPONS)
+                kill['victim_death_location'] = ({'x': -50_000, 'y': 0} if arena else
+                                                 r.choice(places))
+                if r.random() < .3:
+                    kill['assistants'] = []
+                for p in kill['player_locations_on_kill']:
+                    p['location'] = {'x': -50_000, 'y': 900} if arena else r.choice(places)
+    raw = scored(raw)
+    for p in raw['players']['all_players']:
+        p['stats'].update(headshots=r.choice((0, 9)), bodyshots=r.choice((40, 180)),
+                          legshots=r.choice((3, 35)))
+        p['damage_received'] = r.choice((900, 3950, 9999))
+        p['ability_casts']['x_cast'] = r.choice((0, 20, 120))
+    return raw
+
+
+@pytest.fixture(scope='module')
+def told():
+    """Everything every rule has to say of ``lively`` matches: (key, words)."""
+    said = []
+    for seed in range(120):
+        facts = Facts(build(lively(seed)))
+        name = WIDEST if seed % 2 else 'Bo'
+        started = datetime(2026, 12, 24, seed % 5, 57)
+        everyone = [Player(facts, i, lambda i, name=name: name) for i in range(10)]
+        squads = [Squad(facts, team, lambda i, name=name: name, started)
+                  for team in ('red', 'blue')]
+        for rules, who in ((RULES, everyone), (SQUAD_RULES, squads)):
+            said += [(rule.key, found[1]) for rule in rules
+                     for found in map(rule.find, who) if found and found[0] >= rule.least]
+        said += [(key, words) for key, _, find, least in PERSONAL
+                 for value, words in map(find, everyone) if value >= least]
+    return said
+
+
+def test_every_accolade_can_happen(told):
+    rules = {rule.key for rule in (*RULES, *SQUAD_RULES)} | {key for key, *_ in PERSONAL}
+    assert rules - {key for key, _ in told} == set()
+
+
+def test_there_is_room_for_every_line(told):
+    """However long a name is: then there are words without it, never half a name."""
+    for key, words in told:
+        text = _fitting(words)
+        assert wide(text, LINE) <= ROOM, (key, text)
+        assert '{' not in text and '  ' not in text and WIDEST not in text
+
+
+def test_there_is_room_for_every_title():
+    for rule in (*RULES, *ANYBODY, *SQUAD_RULES, ANY_SQUAD):
+        for agent in ALL_AGENTS:
+            title = _award(rule, 'words', agent).title
+            assert wide(title, TITLE) <= ROOM and '{' not in title, title
+    assert all(wide(title, TITLE) <= ROOM for _, title, *_ in PERSONAL)
+    real = next(rule for rule in RULES if rule.key == 'real_agent')
+    assert _award(real, '', 'Brimstone').title == 'The real Brimstone'
+
+
+def test_a_name_is_used_when_there_is_room():
+    words = ('12 kills on Bo', '12 kills on one foe')
+    assert _fitting(words) == words[0]
+    assert _fitting((f'12 kills on {WIDEST}', words[1])) == words[1]
+    assert _fitting('only one way to say it') == 'only one way to say it'
+
+
+def test_a_number_never_follows_a_name(told):
+    """After a name written from right to left it would end up on the other side."""
+    with_name = [text for _, words in told if not isinstance(words, str)
+                 for text in words if re.search(r'\bBo\b', text)]
+    assert with_name and not [text for text in with_name if re.search(r'\bBo\b.*\d', text)]
+
+
+def test_one_is_never_many(told):
+    for _, words in told:
+        text = _fitting(words)
+        assert not re.search(r'(?<![\d.,-])1 ([a-z-]+ )?(kills|rounds|times|deaths|assists|enemies|'
+                             r'hits|credits|guns|heads|points|trades|abilities|buys)\b', text), text
+
+
+def test_keys_and_titles_are_all_different():
+    rules = [*RULES, *SQUAD_RULES]
+    keys = [rule.key for rule in rules] + [key for key, *_ in PERSONAL]
+    titles = [rule.title for rule in rules] + [title for _, title, *_ in PERSONAL]
+    assert len(set(keys)) == len(keys) and len(set(titles)) == len(titles)
+    assert {key for alike in ALIKE for key in alike} <= {*keys}
+    assert ALL_AWARD_KEYS == {*keys, 'support', 'team:effort'}
+    assert all(rule.great > rule.usual and rule.mark for rule in rules)
+
+
+@pytest.mark.parametrize('seed', range(12))
+def test_everyone_gets_two_in_any_match(seed):
+    """And nothing that icons don't know of, because they go by these keys."""
+    facts = Facts(build(lively(seed)))
+    for team, squad in (('red', RED), ('blue', [5, 7])):
+        given = accolades(facts, team, squad, named)
+        assert {len(theirs) for theirs in given.values()} == {EACH}
+        assert {award.key for theirs in given.values() for award in theirs} <= ALL_AWARD_KEYS
+        assert not TEASES & {given[i][0].key for i in squad}
+        assert given[None][0].key not in SQUAD_TEASES
+        assert all(set(AGENTS) & set(a.title.split()) for i in squad for a in given[i]
+                   if a.key in ('temu', 'real_agent'))

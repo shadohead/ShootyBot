@@ -10,10 +10,14 @@ They follow the other cards' rules: Components V2 layouts whose whole state
 lives in the controls' custom ids. A goal's progress is worked out from the
 match rows each time someone looks, so it doesn't matter how the games arrived.
 The verdict is stored by whichever look comes first after the last game.
+
+A round plays inside the review it was found for, and that changes only the round:
+the rest of the message is sent back the way it is.
 """
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
@@ -25,15 +29,17 @@ import coach
 import coach_chart
 import coach_moments
 import coach_store
+import replay_video
 import trends
 from database import database_manager
 from insight_view import _plural
 from menu import Place
+from recap_message import custom_ids
 from replay_assets import assets
-from replay_view import ReplayState, _card, _plain, open_replay
+from replay_view import ReplayState, _card, _plain, build_round
 from round_replay import clock
-from trend_view import (PlayerData, TrendState, _timezone, build_trend_message, load_player_data,
-                        missing_history_text, privately, show)
+from trend_view import (Builder, PlayerData, TrendState, _timezone, build_trend_message,
+                        load_player_data, missing_history_text, privately, show)
 from utils import log_error
 from valorant_client import valorant_client
 from valorant_view import LinkButton
@@ -41,6 +47,7 @@ from valorant_view import LinkButton
 logger = logging.getLogger(__name__)
 
 PICTURE = "coach.png"
+PLAYING = 1001                  # the id of what is shown of a round; Discord numbers the rest from 1
 RECENT_FORMS = 8
 PAST_GOALS = 4
 VERDICT_GAMES = 5               # later reviews that still show an ended goal
@@ -671,30 +678,105 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
         await _open_game(interaction, self.match_id)
 
 
-class WatchButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r'shooty:coach:watch:(?P<match_id>[\w-]{1,48}):'
-                           r'(?P<round>\d{1,3})(?::\d{1,3})?'):     # the moment, once
-    """Opens one round's video beside the review, for the same eyes only."""
+# A round of a review, which older ones have the moment in as well, and a player's button.
+_ROUND_RE = (r'shooty:coach:(?P<action>watch|hide):(?P<match_id>[\w-]{1,48}):'
+             r'(?P<round>\d{1,3})(?::\d{1,3})?')
+_GO_RE = r'shooty:coach:go:(?P<action>\w+):(?P<player>\d+)(?::(?P<value>[\w-]{1,48}))?'
 
-    def __init__(self, match_id: str, number: int) -> None:
-        self.state = ReplayState(match_id, number)
+
+class Upload(NamedTuple):
+    """A file that stays on a message through an edit. Discord wants to know both."""
+    id: int
+    filename: str
+
+    def to_dict(self) -> dict:
+        return self._asdict()
+
+
+def _as_it_is(message: discord.Message) -> Built:
+    """A review the way its message shows it, to change something about it. The
+    picture stays the upload that it is, so it doesn't load again."""
+    view = discord.ui.LayoutView.from_message(message, timeout=None)
+    view.stop()                 # its buttons are found by their custom ids
+    files = []
+    for part in view.walk_children():
+        if isinstance(part, discord.ui.MediaGallery) and part.id != PLAYING:
+            picture, = part.items           # the message's own, so it isn't changed itself
+            files.append(Upload(picture.media.attachment_id, PICTURE))
+            part.items = [discord.MediaGalleryItem(
+                f"attachment://{PICTURE}", description=picture.description)]
+    return view, files
+
+
+def _put_round(view: discord.ui.LayoutView, state: ReplayState,
+               shown: Optional[discord.ui.Item] = None, hide: bool = False) -> None:
+    """Have ``shown`` under a round of a review and nothing under any other. With
+    ``hide`` the round's button takes it away again."""
+    card = view.children[0]
+    parts = [part for part in card.children if part.id != PLAYING]
+    rounds = {}
+    for part in parts:
+        if isinstance(part, discord.ui.Section):
+            number = int(re.fullmatch(_ROUND_RE, part.accessory.custom_id)['round'])
+            part.accessory = WatchButton(state.match_id, number, hide and number == state.round)
+            rounds[number] = part
+    # A review can have changed since it was posted, and tell of other rounds by now.
+    above = rounds.get(state.round) or next(reversed(rounds.values()), parts[0])
+    card.clear_items()
+    for part in parts:
+        card.add_item(part)
+        if part is above and shown:
+            shown.id = PLAYING
+            card.add_item(shown)
+
+
+def _own_copy(interaction: discord.Interaction, match_id: str) -> Builder:
+    """What builds a private copy of a posted review: for the player the one they
+    get themselves, and for anyone else the same as everyone sees."""
+    me, guild, client = interaction.user.id, interaction.guild, interaction.client
+    found = (re.fullmatch(_GO_RE, custom_id) for custom_id in custom_ids(interaction.message))
+    player = next((int(button['player']) for button in found if button), me)
+    if player == me:
+        return client.get_cog('MenuCommands').page(Place('games', me, match_id), interaction)[0]
+
+    async def build() -> Built:
+        view, files = await build_review(match_id, player, guild, client, posted=True)
+        view.place = Place('')          # none of the reader's own pages
+        return view, files
+    return build
+
+
+class WatchButton(discord.ui.DynamicItem[discord.ui.Button], template=_ROUND_RE):
+    """Plays a round inside the review, or takes it away again. A posted review stays
+    as it is, and whoever pressed gets one of their own with the round in it."""
+
+    def __init__(self, match_id: str, number: int, hide: bool = False) -> None:
+        self.state, self.hide = ReplayState(match_id, number), hide
         super().__init__(discord.ui.Button(
-            label="Watch", emoji="🎬", style=discord.ButtonStyle.secondary,
-            custom_id=f"shooty:coach:watch:{match_id}:{number}"))
+            label="Hide" if hide else "Watch", emoji=None if hide else "🎬",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"shooty:coach:{'hide' if hide else 'watch'}:{match_id}:{number}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(match['match_id'], int(match['round']))
+        return cls(match['match_id'], int(match['round']), match['action'] == 'hide')
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            await open_replay(partial(interaction.followup.send, ephemeral=True), self.state,
-                              interaction.guild, interaction.client)
-        except Exception as e:
-            log_error("opening a round from a review", e)
-            await interaction.followup.send(
-                "Couldn't open that just now. Try again in a moment.", ephemeral=True)
+        message, private = interaction.message, interaction.message.flags.ephemeral
+        copy = None if private else _own_copy(interaction, self.state.match_id)
+
+        async def build(making: bool = False) -> Built:
+            view, files = await copy() if copy else _as_it_is(message)
+            if self.hide:
+                _put_round(view, self.state)
+                return view, files
+            shown, video = await build_round(self.state, interaction.guild, interaction.client,
+                                             making)
+            _put_round(view, self.state, shown, hide=making or bool(video))
+            return view, files + video
+        slow = not self.hide and replay_video.available()
+        await (show if private else privately)(
+            interaction, build, partial(build, making=True) if slow else None)
 
 
 # action -> how its button looks unless told otherwise
@@ -725,9 +807,7 @@ async def _change(interaction: discord.Interaction, player: int, start: Optional
             user, guild, client, start=start, ask=True))
 
 
-class CoachButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r'shooty:coach:go:(?P<action>\w+):(?P<player>\d+)'
-                           r'(?::(?P<value>[\w-]{1,48}))?'):
+class CoachButton(discord.ui.DynamicItem[discord.ui.Button], template=_GO_RE):
     """Everything else on the cards. ``player`` is whom the card is about and
     ``value`` a stat, a goal's id or a match."""
 

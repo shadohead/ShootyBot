@@ -21,6 +21,7 @@ import match_recap
 import recap_posts
 from database import DatabaseManager
 from handlers.schedule import SCHEDULE_TIMEZONE
+from match_view import MatchCard
 from valorant_client import valorant_client
 from tests.replays import FakeWorker, raw_match, tiny_video
 from tests.e2e.fake_discord import BOT, CHANNEL, FITNESS, GUILD, ROLE, VOICE, FakeDiscord, text_of, walk
@@ -648,22 +649,27 @@ def finish(monkeypatch):
 
 def recap_goes_to(monkeypatch, client, match_id):
     """Post from this bot's queues and settings, with a recap that is made already."""
+    card = MatchCard([(b'the rounds', 'Won'), (b'the squad', 'Everyone')], None, [])
     monkeypatch.setattr(match_recap, 'build', AsyncMock(return_value=match_recap.Recap(
-        discord.Embed(title='Victory'), match_id, 'We won', [], {}, [], {})))
+        match_id, 'We won', True, [], {}, [], {}, card=card)))
+
+
+def is_recap(message):
+    return text_of(message).startswith('We won')
 
 
 async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, slow_video, finish):
     async with played() as client:
         await finish(client)
         recap = server.visible()[-1]        # already there while the video is being made
-        assert recap['embeds'][0]['title'] == 'Victory'
+        assert is_recap(recap) and 'match-2.jpg' in media(recap)
         slow_video.set()
         await server.until(lambda: server.visible()[-1] is not recap, "the rounds")
         post = server.visible()[-1]
         assert 'Rounds to watch: Testmap, won 2-1' in text_of(post)
         # Rounds 1 and 3 were won without much happening, so they stay out.
-        assert 'Worth a rewatch\n**Round 2, attack: Lost from 5v3' in text_of(post)
-        assert 'Round 1' not in text_of(post) and 'Best round' not in text_of(post)
+        assert '🔍 **Round 2, attack: Lost from 5v3' in text_of(post)
+        assert 'Round 1' not in text_of(post) and '🏅' not in text_of(post)
         assert 'round-2.mp4' in media(post) and 'round-1' not in media(post)
         assert post['flags'] & 4096                                         # no notification
         assert str(post['message_reference']['message_id']) == recap['id']
@@ -675,7 +681,7 @@ async def test_a_recap_stays_alone_without_ffmpeg_or_a_replay(server, played, mo
         monkeypatch.setattr('replay_video.available', lambda: False)
         await asyncio.gather(*(await finish(client))._background_tasks)
         assert not server.threads
-        assert [m['embeds'][0]['title'] for m in server.visible()] == ['Victory'] * 2
+        assert list(map(is_recap, server.visible())) == [True] * 2
 
 
 @pytest.mark.parametrize('name, where', [('valorant', CHANNEL), ('gaming', None)])

@@ -1,8 +1,10 @@
 """Coaching, end to end: from the recap's button to a goal the whole channel sees."""
 
+import asyncio
 import contextlib
 import json
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,11 +12,12 @@ import pytest
 import coach_store
 import coach_view
 import data_manager as dm_module
-from replay_posts import recap_view
 from round_replay import build
 from tests import seasons
-from tests.e2e.fake_discord import CHANNEL, text_of
-from tests.e2e.test_queue import ALEX, MING, launch, server  # noqa: F401
+from tests.e2e.fake_discord import CHANNEL, text_of, walk
+from tests.e2e.test_queue import (ALEX, MING, launch, media, server,  # noqa: F401
+                                  slow_video, videos)
+from tests.layouts import old_buttons
 from tests.replays import raw_match
 from valorant_client import valorant_client
 
@@ -48,7 +51,7 @@ def private(message):
 
 async def test_from_a_recap_to_a_goal_that_is_reached(server, coached):         # noqa: F811
     async with coached() as client:
-        sent = await client.get_channel(CHANNEL).send('recap', view=recap_view('m119'))
+        sent = await client.get_channel(CHANNEL).send('recap', view=old_buttons('m119'))
         recap = server.messages[sent.id]
         before = json.dumps(recap)
 
@@ -70,11 +73,6 @@ async def test_from_a_recap_to_a_goal_that_is_reached(server, coached):         
         assert 'Ming: ' in text_of(posted) and 'shooty:games:pick' not in str(posted)
         # Pressing it again and again in the meantime would not post more of them.
         assert len(server.visible()) == 2
-
-        # A round opens beside the review.
-        state = await server.click(MING, mine, 'coach:watch:m119:2')
-        await server.until(lambda: state['followups'], "the replay")
-        assert private(state['followups'][0]) and 'Round 2' in text_of(state['followups'][0])
 
         # The others are a choice away, and so is the goal.
         await server.click(MING, mine, 'games:pick', ['m100'])
@@ -106,3 +104,161 @@ async def test_from_a_recap_to_a_goal_that_is_reached(server, coached):         
         await server.until(lambda: state['followups'], "Alex_'s goal")
         assert private(state['followups'][0]) and json.dumps(card) == before
 
+
+
+# --- Watching a round ----------------------------------------------------------
+
+@pytest.fixture
+def watching(coached, videos, monkeypatch):                                 # noqa: F811
+    """``coached``, with videos and a picture on the review. ``watching.pictures``
+    counts how often one was drawn or looked up."""
+    monkeypatch.setattr('replay_view.replay_video.available', lambda: True)
+    coached.pictures = AsyncMock(side_effect=lambda *_: BytesIO(b'the picture'))
+    monkeypatch.setattr(coach_view.chart_runtime, 'render_cached', coached.pictures)
+    return coached
+
+
+async def my_review(server, client, who=MING):                              # noqa: F811
+    sent = await client.get_channel(CHANNEL).send('recap', view=old_buttons('m119'))
+    state = await server.click(who, server.messages[sent.id], 'shooty:review')
+    await server.until(lambda: state['followups'], "the review")
+    return state['followups'][0]
+
+
+def files_on(server, message):                                              # noqa: F811
+    return sorted(server.uploads[int(message['id'])])
+
+
+def under_round(message, number):
+    """What comes right after a round on a review: a video, a line of text or neither."""
+    parts = message['components'][0]['components']
+    at = next(n for n, part in enumerate(parts) if part['type'] == 9
+              and part['accessory']['custom_id'].split(':')[4] == str(number))
+    return {12: 'media', 10: 'text'}.get(parts[at + 1]['type'])
+
+
+def watch_buttons(message):
+    return [c['label'] for c in walk(message['components'])
+            if (c.get('custom_id') or '').startswith(('shooty:coach:watch', 'shooty:coach:hide'))]
+
+
+def without_ids(message):
+    return [{k: v for k, v in c.items() if k not in ('id', 'components', 'accessory')}
+            for c in walk(message['components'])]
+
+
+async def test_a_round_plays_inside_the_review(server, watching):           # noqa: F811
+    async with watching() as client:
+        mine = await my_review(server, client)
+        before, posts = without_ids(mine), len(server.messages)
+        assert files_on(server, mine) == ['coach.png'] and watch_buttons(mine) == ['Watch', 'Watch']
+        drawn = watching.pictures.await_count
+
+        state = await server.click(MING, mine, 'coach:watch:m119:2')
+        await server.until(lambda: 'round-2.mp4' in media(mine), "round 2")
+        assert under_round(mine, 2) == 'media' and under_round(mine, 1) is None
+        assert watch_buttons(mine) == ['Watch', 'Hide']
+        # The review around it is what it was, down to the upload of its picture.
+        assert files_on(server, mine) == ['coach.png', 'round-2.mp4']
+        assert watching.pictures.await_count == drawn
+        assert [c for c in without_ids(mine) if 'round-2.mp4' not in str(c) and c['type'] != 2] == [
+            c for c in before if c['type'] != 2]
+
+        await server.click(MING, mine, 'coach:watch:m119:1')
+        await server.until(lambda: 'round-1.mp4' in media(mine), "round 1")
+        assert under_round(mine, 1) == 'media' and under_round(mine, 2) != 'media'
+        assert files_on(server, mine) == ['coach.png', 'round-1.mp4']
+        assert watch_buttons(mine) == ['Hide', 'Watch']
+
+        await server.click(MING, mine, 'coach:hide:m119:1')
+        await server.until(lambda: '.mp4' not in media(mine), "the review alone")
+        assert files_on(server, mine) == ['coach.png'] and without_ids(mine) == before
+        assert not state['followups'] and len(server.messages) == posts and not server.rejections
+
+
+async def test_a_review_says_so_while_a_video_is_made(server, watching, slow_video, videos):  # noqa: F811
+    async with watching() as client:
+        mine = await my_review(server, client)
+        await server.click(MING, mine, 'coach:watch:m119:2')
+        await server.until(lambda: 'Making the video' in text_of(mine), "word of it")
+        assert under_round(mine, 2) == 'text' and files_on(server, mine) == ['coach.png']
+        # Whatever is used in the meantime wins: another round, or none after all.
+        await server.click(MING, mine, 'coach:watch:m119:1')
+        await server.until(lambda: under_round(mine, 1) == 'text', "word of the other")
+        assert text_of(mine).count('Making the video') == 1
+        await server.click(MING, mine, 'coach:hide:m119:1')
+        await server.until(lambda: 'Making the video' not in text_of(mine), "the review alone")
+        await server.click(MING, mine, 'coach:watch:m119:2')
+        await server.until(lambda: 'Making the video' in text_of(mine), "word of it again")
+        slow_video.set()
+        await server.until(lambda: 'round-2.mp4' in media(mine), "round 2")
+        await asyncio.sleep(.2)
+        assert files_on(server, mine) == ['coach.png', 'round-2.mp4']
+        assert 'Making the video' not in text_of(mine) and watch_buttons(mine) == ['Watch', 'Hide']
+        await server.click(MING, mine, 'menu:to', ['goal'])
+        await server.until(lambda: 'Ming, pick a goal' in text_of(mine), "another page")
+        assert not server.rejections
+
+
+async def test_a_round_that_cannot_be_shown_can_be_tried_again(server, watching, videos):  # noqa: F811
+    render = videos.render
+    videos.render = staticmethod(lambda *_: None)
+    async with watching() as client:
+        mine = await my_review(server, client)
+        await server.click(MING, mine, 'coach:watch:m119:2')
+        await server.until(lambda: "couldn't be made" in text_of(mine), "the apology")
+        assert under_round(mine, 2) == 'text' and watch_buttons(mine) == ['Watch', 'Watch']
+        assert files_on(server, mine) == ['coach.png']
+        videos.render = staticmethod(render)
+        await server.click(MING, mine, 'coach:watch:m119:2')
+        await server.until(lambda: 'round-2.mp4' in media(mine), "round 2")
+        assert "couldn't be made" not in text_of(mine)
+
+
+async def test_a_posted_review_stays_the_same_for_everyone(server, watching):   # noqa: F811
+    async with watching() as client:
+        mine = await my_review(server, client)
+        posts = len(server.visible())
+        await server.click(MING, mine, 'shooty:post')
+        await server.until(lambda: len(server.visible()) > posts, "the posted review")
+        posted = server.visible()[-1]
+        before = json.dumps(posted)
+        for who, choices in ((ALEX, 'menu:to'), (MING, 'games:pick')):
+            state = await server.click(who, posted, 'coach:watch:m119:2')
+            await server.until(lambda: state['followups'], "a review of their own")
+            copy = state['followups'][0]
+            assert private(copy) and 'Ming: ' in text_of(copy) and choices in str(copy)
+            assert under_round(copy, 2) == 'media' and 'round-2.mp4' in media(copy)
+            assert files_on(server, copy) == ['coach.png', 'round-2.mp4']
+            # From there on it is theirs to change.
+            await server.click(who, copy, 'coach:watch:m119:1')
+            await server.until(lambda: 'round-1.mp4' in media(copy), "round 1")
+            assert len(state['followups']) == 1
+        assert json.dumps(posted) == before and not server.rejections
+
+
+async def test_a_copy_of_a_posted_review_waits_for_its_video(server, watching, slow_video):  # noqa: F811
+    async with watching() as client:
+        posts = len(server.visible())
+        await server.click(MING, await my_review(server, client), 'shooty:post')
+        await server.until(lambda: len(server.visible()) > posts + 1, "the posted review")
+        state = await server.click(ALEX, server.visible()[-1], 'coach:watch:m119:1')
+        await server.until(lambda: state['followups'], "a review of their own")
+        copy, = state['followups']
+        assert private(copy) and under_round(copy, 1) == 'text' and 'Making the' in text_of(copy)
+        slow_video.set()
+        await server.until(lambda: 'round-1.mp4' in media(copy), "round 1")
+        assert files_on(server, copy) == ['coach.png', 'round-1.mp4'] and watch_buttons(copy)[0] == 'Hide'
+
+
+async def test_a_review_from_before_a_restart_still_plays(server, watching):    # noqa: F811
+    async with watching() as client:
+        mine = await my_review(server, client)
+        # Older ones had the moment in the round as well.
+        old = next(c for c in walk(mine['components'])
+                   if c.get('custom_id') == 'shooty:coach:watch:m119:2')
+        old['custom_id'] += ':1'
+    async with watching():
+        await server.click(MING, mine, 'coach:watch:m119:2')
+        await server.until(lambda: 'round-2.mp4' in media(mine), "round 2")
+        assert files_on(server, mine) == ['coach.png', 'round-2.mp4'] and not server.rejections

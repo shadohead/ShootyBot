@@ -205,11 +205,11 @@ async def test_accounts_are_all_in_one_place(server, launch, monkeypatch):    # 
 
 
 async def test_linking_from_a_message_everyone_sees(server, launch, monkeypatch):         # noqa: F811
-    from replay_posts import recap_view
+    from tests.layouts import old_buttons
     from tests.e2e.fake_discord import CHANNEL
     riot(monkeypatch, 'Main')
     async with launch() as client:
-        sent = await client.get_channel(CHANNEL).send('recap', view=recap_view('m1', invite=True))
+        sent = await client.get_channel(CHANNEL).send('recap', view=old_buttons('m1', invite=True))
         recap = server.messages[sent.id]
         before = str(recap)
         state = await fill_in(server, MING, recap, 'Main#NA1', False)

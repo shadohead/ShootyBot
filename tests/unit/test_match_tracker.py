@@ -155,13 +155,13 @@ async def test_a_match_of_two_is_posted_once(world):
     world.client.get_match_details.assert_awaited_once_with('m1')
     (guild, match, squad), options = world.tracker.posts.post.await_args
     assert world.tracker.posts.post.await_count == 1
-    assert (match['metadata']['matchid'], len(squad), options) == ('m1', 2, {'game_number': 1})
+    assert (match['metadata']['matchid'], len(squad), options) == ('m1', 2, {})
     assert world.client.record_match_stats_for_players.call_args.args[1] == ['p1', 'p2']
     assert world.tracker.tracked_members == {1: 'm1', 2: 'm1'}
     assert world.tracker.is_stack_in_progress(1, {world.members[1]})
     world.history[1] = [finished('m2')]
     await world.tracker._check_all_servers()
-    assert world.tracker.posts.post.await_args.kwargs == {'game_number': 2}
+    assert world.tracker.posts.post.await_count == 2
 
 
 async def test_a_match_alone_is_kept_but_not_posted(world):
@@ -217,7 +217,6 @@ async def test_a_recap_that_was_not_posted_is_tried_again(world):
     for _ in range(2):
         await world.tracker._check_all_servers()
     assert world.tracker.posts.post.await_count == 3
-    assert world.tracker.posts.post.await_args.kwargs == {'game_number': 1}
     world.db.save_posted_recap.assert_called_once_with(9, 'm1')
 
 
@@ -231,7 +230,7 @@ async def test_a_match_is_not_posted_again_after_a_restart(world):
     world.tracker.posts.post.assert_not_awaited()
     world.history = {3: [finished('m2')]}
     await world.tracker._check_all_servers()
-    assert world.tracker.posts.post.await_args.kwargs == {'game_number': 2}
+    world.tracker.posts.post.assert_awaited_once()
 
 
 async def test_what_was_posted_is_only_remembered_for_a_while(world):

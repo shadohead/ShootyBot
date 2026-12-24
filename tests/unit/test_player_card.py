@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 import match_card
+from canvas import real
 import player_card
 import player_facts as facts
 from player_card import Entry, Fighter, Gallery, Overview, Rank
@@ -106,7 +107,7 @@ PICTURES = {
 def test_every_player_can_be_drawn(name, down):
     data = PICTURES[name](down=down).getvalue()
     image = Image.open(BytesIO(data))
-    assert image.width == match_card.WIDTH and 300 < image.height < 2600
+    assert image.width == real(match_card.WIDTH) and real(300) < image.height < real(2600)
     assert image.format == "JPEG" and len(data) < 900_000
 
 
@@ -132,14 +133,14 @@ def test_the_track_marks_where_a_stat_is():
     def tones(games):
         picture = Image.open(overview(games)).convert("RGB")
         left, right = player_card.TRACK
-        track = picture.crop((left, 700, right, picture.height))
+        track = picture.crop((real(left), real(700), real(right), picture.height))
 
         def near(tone):
             return sum(max(abs(a - b) for a, b in zip(p, TONES[tone])) < 12
                        for p in track.getdata())
         return near("good"), near("bad")
     good, bad = tones(GAMES[:-20] + HARD)
-    assert bad > 300 and good < 50
+    assert bad > 700 and good < 100
 
 
 def test_too_few_games_are_no_comparison(monkeypatch):

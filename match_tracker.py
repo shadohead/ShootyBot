@@ -174,11 +174,9 @@ class MatchTracker:
         valorant_client.record_match_stats_for_players(
             match, [dm['account']['puuid'] for dm in members])
         if len(members) >= MIN_SQUAD:
-            server_matches = self.recent_matches[guild.id]
-            if not await self.posts.post(guild, match, members,
-                                         game_number=len(server_matches) + 1):
+            if not await self.posts.post(guild, match, members):
                 return False
-            server_matches[match_id] = datetime.now(timezone.utc)
+            self.recent_matches[guild.id][match_id] = datetime.now(timezone.utc)
             database_manager.save_posted_recap(guild.id, match_id)
             self._note_activity(guild, match, members)
             self.nights.match_found(guild)

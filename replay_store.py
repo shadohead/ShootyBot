@@ -1,7 +1,7 @@
 """Compact round replays, kept after the raw match payload is evicted, and
 where each match's rounds were posted.
 
-A replay is about 10 KB compressed, so the newest ``MAX_REPLAYS`` stay small
+A replay is about 15 KB compressed, so the newest ``MAX_REPLAYS`` stay small
 next to the 50 MiB raw match cache they are built from.
 """
 

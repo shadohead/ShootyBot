@@ -1,8 +1,8 @@
 """One round of a match as a video, on a card that goes to any other round.
 
 A match's rounds are watched in the thread on its recap (``replay_posts``). This
-card is for where that doesn't reach: one round opened from a private review, and
-channels that can't have a thread.
+card is for where that doesn't reach, like channels that can't have a thread. A
+private review plays its rounds itself and takes only the video (``build_round``).
 
 One card fits everyone. It names every linked player in the match, tells the
 round from their team's side and marks the moments that mattered. The video holds
@@ -25,6 +25,7 @@ from database import database_manager
 from replay_studio import studio
 from round_replay import Cast, Story, key_rounds, stories
 from trend_view import _ACCENT, post, show
+from utils import log_error, plain as _plain
 from valorant_client import valorant_client
 
 STARRED = 5                     # standout rounds marked in the menu
@@ -32,6 +33,8 @@ _MAX_OPTIONS = 25               # Discord's limit for one select menu
 MISSING = ("**No rounds to watch for this match.**\n"
            "-# Videos need the round data of a competitive, unrated, premier, swiftplay or "
            "spike rush match, and this one's isn't available.")
+MAKING = "🎬 Making the video."
+FAILED = "The video couldn't be made just now."
 
 
 class ReplayState(NamedTuple):
@@ -63,11 +66,6 @@ def squad_names(replay: dict, guild: Optional[discord.Guild],
         if name:
             names[account['puuid']] = name.strip()
     return names
-
-
-def _plain(text: str) -> str:
-    """Text holding player names, made safe to put in a message."""
-    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
 
 
 def _result(replay: dict, cast: Cast) -> str:
@@ -108,6 +106,43 @@ async def _tell(match_id: str, guild: Optional[discord.Guild], client: discord.C
     return replay, cast, stories(replay, cast)
 
 
+async def _play(match_id: str, replay: dict, cast: Cast, story: Story, making: bool
+                ) -> Tuple[discord.ui.Item, List[discord.File]]:
+    """A round's video, or why there is none, and the file to send along."""
+    data, note = None, "This round has no kill times to replay."
+    if story.beats:
+        note = MAKING if making else FAILED
+        if not making:
+            data = await studio.video(match_id, replay, story, cast)
+    if not data:
+        return discord.ui.TextDisplay(f"-# {note}"), []
+    filename = f"round-{story.number}.mp4"
+    return (discord.ui.MediaGallery(video_item(filename, story, replay['map'])),
+            [discord.File(BytesIO(data), filename=filename)])
+
+
+async def build_round(state: ReplayState, guild: Optional[discord.Guild],
+                      client: discord.Client, making: bool = False
+                      ) -> Tuple[discord.ui.Item, List[discord.File]]:
+    """Only the video of a round, for a card that has the rest to say. Whatever goes
+    wrong is said in its place, because that card is worth keeping without it."""
+    try:
+        found = await _tell(state.match_id, guild, client)
+        if found is None:
+            return discord.ui.TextDisplay(MISSING), []
+        replay, cast, told = found
+        return await _play(state.match_id, replay, cast, _asked_for(state, told), making)
+    except Exception as e:
+        log_error("putting a round on a card", e)
+        return discord.ui.TextDisplay(f"-# {FAILED}"), []
+
+
+def _asked_for(state: ReplayState, told: List[Story]) -> Story:
+    if 1 <= state.round <= len(told):
+        return told[state.round - 1]
+    return max(told, key=lambda s: (bool(s.beats), s.weight, s.number))
+
+
 async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild],
                                client: discord.Client, making: bool = False
                                ) -> Tuple[discord.ui.LayoutView, List[discord.File]]:
@@ -118,29 +153,13 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
         return _card(discord.ui.TextDisplay(MISSING)), []
 
     replay, cast, told = found
-    if 1 <= state.round <= len(told):
-        story = told[state.round - 1]
-    else:
-        story = max(told, key=lambda s: (bool(s.beats), s.weight, s.number))
-
-    data, note = None, "This round has no kill times to replay."
-    if story.beats:
-        note = "🎬 Making the video." if making else "The video couldn't be made just now."
-        if not making:
-            data = await studio.video(state.match_id, replay, story, cast)
-
+    story = _asked_for(state, told)
+    shown, files = await _play(state.match_id, replay, cast, story, making)
     more = ' · '.join(_plain(h) for h in story.headlines[1:4])
     items = [discord.ui.TextDisplay(
         f"### {_plain(str(replay['map']))}, {_result(replay, cast)}\n"
         f"**{_title(story)}: {_plain(story.headlines[0])}**"
-        + (f"\n-# {more}" if more else ''))]
-    files = []
-    if data:
-        filename = f"round-{story.number}.mp4"
-        files.append(discord.File(BytesIO(data), filename=filename))
-        items.append(video_item(filename, story, replay['map']))
-    else:
-        items.append(discord.ui.TextDisplay(f"-# {note}"))
+        + (f"\n-# {more}" if more else '')), shown]
     items.append(discord.ui.ActionRow(RoundSelect(state, _options(told, story))))
     items.append(discord.ui.ActionRow(
         RoundButton('pr', ReplayState(state.match_id, max(story.number - 1, 1)),
@@ -150,9 +169,9 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     return _card(*items), files
 
 
-def video_item(filename: str, story: Story, map_name: str) -> discord.ui.MediaGallery:
-    return discord.ui.MediaGallery(discord.MediaGalleryItem(
-        f"attachment://{filename}", description=f"{_title(story)} on the {map_name} map"[:1024]))
+def video_item(filename: str, story: Story, map_name: str) -> discord.MediaGalleryItem:
+    return discord.MediaGalleryItem(
+        f"attachment://{filename}", description=f"{_title(story)} on the {map_name} map"[:1024])
 
 
 def stars(told: List[Story]) -> Set[int]:

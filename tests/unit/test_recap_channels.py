@@ -14,6 +14,7 @@ import rank_ups
 import recap_posts
 from coach_recap import Note
 from context_manager import ContextManager, ShootyContext
+from tests.layouts import shown
 from tests.matches import FakeArt, game
 
 
@@ -148,7 +149,7 @@ def post(monkeypatch):
         posts = recap_posts.RecapPosts('the bot')
         done = await posts.post(MagicMock(spec=discord.Guild), match, [
             {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
-             'player_data': match['players']['all_players'][0]}], game_number=2)
+             'player_data': match['players']['all_players'][0]}])
         await asyncio.gather(*posts._background_tasks)
         return done
     return _post
@@ -164,9 +165,9 @@ async def test_what_follows_a_recap_knows_every_message_of_it(post):
     one, two = make_channel(1, 'one'), make_channel(2, 'two')
     await post(one, two)
     messages = [one.send.return_value, two.send.return_value]
-    told, squad, match_id, promoted, pending = rank_ups.follow_up.await_args.args
-    assert (told, match_id, promoted, pending) == (messages, 'm1', {}, squad[:1])
-    assert len(squad) == 5
+    told, recap = rank_ups.follow_up.await_args.args
+    assert (told, recap.match_id, recap.rank_ups) == (messages, 'm1', {})
+    assert recap.pending == recap.squad[:1] and len(recap.squad) == 5
     args = recap_posts.replay_posts.follow.await_args.args
     assert args[:2] == (messages, 'm1') and args[3] == 'the bot'
 
@@ -190,7 +191,7 @@ def refusal(status=403):
     ids=['not allowed', 'disconnected', 'reset'])
 async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, error):
     async def no_files(**message):
-        if 'file' in message:
+        if 'files' in message:
             raise error
         return MagicMock(spec=discord.Message, **message)
     shut, words, whole = (make_channel(i, f'valorant-{i}') for i in range(3))
@@ -198,13 +199,15 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, e
     words.send = AsyncMock(side_effect=no_files)
     await post(shut, words, whole)
     said = words.send.await_args.kwargs
-    assert 'file' not in said and said['content'] == "🏆 **Victory 13-0** on Testmap"
-    fields = {f.name: f.value for f in said['embed'].fields}
-    assert 'riot-red1' in fields['👥 Squad']
-    assert fields['📈 Against their usual'] == "**Ming** ▲ 38% headshots, usually 24%"
+    assert 'files' not in said
+    text = shown(said['view'])
+    assert text.startswith("🏆 **Victory 13-0** on Testmap\n**👥 Squad**\n")
+    assert '**📈 Against their usual**\n**Ming** ▲ 38% headshots, usually 24%\n' in text
+    assert '**riot-red1**' in text and text.count(' · ') > 10 and 'Tracker.gg' in str(
+        said['view'].to_components())
     whole = whole.send.await_args.kwargs
-    assert whole['file'].filename == 'match.jpg'
-    assert [f.name for f in whole['embed'].fields] == ['🏆 GG']
+    assert whole['files'][0].filename == 'match-1.jpg' and len(whole['files']) > 1
+    assert shown(whole['view']) == "🏆 **Victory 13-0** on Testmap"
     (posted, *_), _ = recap_posts.replay_posts.follow.await_args
     assert len(posted) == 2         # the rounds follow where there is a recap
 

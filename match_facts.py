@@ -11,14 +11,18 @@ times has no events, and then nothing that needs every round is counted.
 No Discord, network, database or drawing here.
 """
 
+import math
 from collections import Counter
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from round_replay import (SPIKE, SPIKE_MS, SWING_LEAD, TRADE_WINDOW_MS, UNITS_PER_METRE,
-                          _alive_after_each, _trade_of)
+from round_replay import (OFF_MAP, ROUND_MS, SPIKE, SPIKE_MS, SWING_LEAD, TRADE_WINDOW_MS,
+                          UNITS_PER_METRE, _alive_after_each, _trade_of)
 
 MULTIKILL = 3                   # kills in a round, as tracker.gg counts them
 RICHER = 5_000                  # credits of gear a whole team has more than the other
+NEXT_TO = 8                     # metres between two players who are next to each other
+
+Spot = Tuple[float, float]
 
 
 class Kill(NamedTuple):
@@ -33,6 +37,11 @@ class Kill(NamedTuple):
     metres: Optional[float]     # between the two, as a straight line
     planted: bool               # the spike was down
     opening: bool               # the round's first kill
+    hits: Optional[Tuple[int, int, int]]    # to the head, body and legs, over the round
+    spot: Optional[Spot]        # where the killer stood, if that is on the map
+    arena: bool                 # inside Iso's ultimate
+    dead: bool                  # the killer had died before
+    left: int                   # of the killer's team, still standing
 
 
 class Death(NamedTuple):
@@ -42,6 +51,16 @@ class Death(NamedTuple):
     traded: bool
     tradeable: bool             # a teammate was alive to trade it, before the round was over
     spike: bool                 # in the explosion, which the scoreboard doesn't count
+    spot: Optional[Spot]        # where, if that is on the map
+    near: Tuple[Tuple[float, int], ...]     # metres to each living teammate, nearest first
+
+
+class Handled(NamedTuple):
+    """A plant or a defuse."""
+    round: int
+    kind: str                   # "plant" or "defuse"
+    player: int
+    left: int                   # ms until time was up, or until the spike went off
 
 
 class Line(NamedTuple):
@@ -66,6 +85,23 @@ class Stand(NamedTuple):
     won: bool
 
 
+def _on_map(at) -> Optional[Spot]:
+    """The place, unless it is in Iso's arena, which is nowhere near the map."""
+    return tuple(at) if at and max(map(abs, at)) < OFF_MAP else None
+
+
+def metres(a: Spot, b: Spot) -> float:
+    """In a straight line that ignores walls and height."""
+    return math.dist(a, b) / UNITS_PER_METRE
+
+
+def _near(death: Dict[str, Any], team: List[str]) -> Tuple[Tuple[float, int], ...]:
+    at = _on_map(death.get("at"))
+    return tuple(sorted(
+        (metres(at, (x, y)), p) for p, x, y, *_ in death["p"]
+        if p != death["v"] and team[p] == team[death["v"]] and _on_map((x, y)))) if at else ()
+
+
 class Facts:
     """Everything counted once, for every player by their index in the replay."""
 
@@ -86,16 +122,31 @@ class Facts:
         self.ninjas: Counter = Counter()        # defuses with an enemy still alive
         self.useful: Counter = Counter()        # rounds that count for KAST
         self.survived: Counter = Counter()
-        self.ahead: Dict[int, Dict[str, int]] = {}  # per round, how many players up each team got
+        self.handled: List[Handled] = []
+        self.betrayed: List[Tuple[int, int]] = []   # who killed which teammate
+        # Per round, how many of each team were standing after everything that
+        # happened until it was decided, and how many players up each team got.
+        self.heads: Dict[int, List[Counter]] = {}
+        self.ahead: Dict[int, Dict[str, int]] = {}
         for number, rnd in enumerate(replay["rounds"], 1):
             if rnd["timed"]:
                 self._read(number, rnd)
         self.lines = [self._line(i) for i in range(len(self.team))]
+        # Per round, the damage of each player to each enemy. None for a match
+        # saved before that was kept.
+        damage = [rnd.get("dmg") for rnd in replay["rounds"]]
+        self.damage: Optional[List[Dict[Tuple[int, int], int]]] = None if None in damage else [
+            {(i, j): much for i, j, much in rnd} for rnd in damage]
 
     def ranked(self, team: str, ours: bool = True) -> List[int]:
         """The players of ``team``, or of the other one, best score first."""
         return sorted((i for i, t in enumerate(self.team) if (t == team) is ours),
                       key=lambda i: (-(self.lines[i].acs or 0), -(self.lines[i].kills or 0), i))
+
+    @property
+    def kills_known(self) -> bool:
+        """Whether there is anything to count duels and trades by."""
+        return self.complete or bool(self.kills)
 
     def loadout(self, number: int, team: str) -> Optional[int]:
         """What a team's gear was worth at the start of a round, or None when
@@ -117,32 +168,43 @@ class Facts:
         trades = {i: _trade_of(events, i, team) for i in enemy if events[i]["t"] <= end}
         traded = set(trades.values())
         first = min(enemy, default=None)
-        self.ahead[number] = {
-            side: max((sum(1 if team[p] == side else -1 for p in standing[i])
-                       for i, e in enumerate(events) if e["t"] <= end), default=0)
-            for side in set(team)}
+        heads = self.heads[number] = [Counter(team[p] for p in standing[i])
+                                      for i, e in enumerate(events) if e["t"] <= end]
+        self.ahead[number] = {side: max((2 * up[side] - sum(up.values()) for up in heads), default=0)
+                              for side in set(team)}
 
         for e, i in dead:
             killer, victim = e["a"], e["v"]
             left = [p for p in standing[i] if team[p] == team[victim]]
             self.deaths.append(Death(number, victim, killer if i in enemy else None,
-                                     i in traded, bool(left) and e["t"] <= end, e.get("w") == SPIKE))
+                                     i in traded, bool(left) and e["t"] <= end, e.get("w") == SPIKE,
+                                     _on_map(e.get("at")), _near(e, team)))
             for helper in e.get("as", ()):
                 self.assists[helper] += 1   # as the scoreboard does, whoever got the kill
             if i not in enemy:
+                if killer is not None and killer != victim:
+                    self.betrayed.append((killer, victim))
                 continue
             avenged = trades.get(i)
             spot = next((p for p in e["p"] if p[0] == killer), None)
             self.kills.append(Kill(
                 number, e["t"], killer, victim, e.get("w"), tuple(e.get("as", ())),
                 events[avenged]["v"] if avenged is not None else None,
-                (((spot[1] - e["at"][0]) ** 2 + (spot[2] - e["at"][1]) ** 2) ** .5
-                 / UNITS_PER_METRE if spot and "at" in e else None),
-                planted is not None and e["t"] >= planted, i == first))
+                metres(spot[1:3], e["at"]) if spot and "at" in e else None,
+                planted is not None and e["t"] >= planted, i == first,
+                tuple(e["h"]) if "h" in e else None, _on_map(spot and spot[1:3]),
+                "at" in e and not _on_map(e["at"]),
+                killer not in standing[i] and all(d["t"] < e["t"] for d, _ in dead
+                                                  if d["v"] == killer),
+                sum(team[p] == team[killer] for p in standing[i])))
         for i, e in enumerate(events):
             if e["k"] == "kill" or e["a"] is None:
                 continue
             (self.plants if e["k"] == "plant" else self.defuses)[e["a"]] += 1
+            if e["k"] == "plant" or planted is not None:
+                self.handled.append(Handled(
+                    number, e["k"], e["a"],
+                    (ROUND_MS if e["k"] == "plant" else planted + SPIKE_MS) - e["t"]))
             if e["k"] == "defuse" and any(team[p] != team[e["a"]] for p, *_ in e["p"]):
                 self.ninjas[e["a"]] += 1
 
@@ -203,6 +265,22 @@ def duels(facts: Facts) -> Counter:
     return Counter((k.killer, k.victim) for k in facts.kills)
 
 
+def company(facts: Facts, i: int) -> Tuple[Counter, int]:
+    """How often each teammate was next to ``i`` when something happened, and how
+    many times ``i`` was alive then."""
+    close: Counter = Counter()
+    alive = 0
+    for rnd in facts.replay["rounds"]:
+        for e in rnd["e"]:
+            spots = {p: _on_map((x, y)) for p, x, y, *_ in e["p"] if facts.team[p] == facts.team[i]}
+            mine = spots.pop(i, None)
+            if mine:
+                alive += 1
+                close.update(j for j, theirs in spots.items()
+                             if theirs and metres(mine, theirs) <= NEXT_TO)
+    return close, alive
+
+
 def favourite(facts: Facts, i: int) -> Optional[Tuple[int, int, int]]:
     """Whom ``i`` killed most: (who, kills, deaths to them). Among equals, the
     one who killed them least."""
@@ -252,12 +330,12 @@ def backing(facts: Facts) -> Dict[Tuple[int, int], Tuple[int, int]]:
 
 
 class Chance(NamedTuple):
-    """How many rounds of a kind were won."""
+    """How many of a kind went well, like the rounds with better gear."""
     won: int
     of: int
 
 
-def chances(facts: Facts, team: str) -> Dict[str, Chance]:
+def chances(facts: Facts, team: Optional[str]) -> Dict[str, Chance]:
     """What ``team`` made of its rounds: after the first kill was theirs
     (``first``) or not (``second``), with clearly better gear (``richer``) and
     once ``SWING_LEAD`` players up (``ahead``)."""
@@ -281,6 +359,26 @@ def chances(facts: Facts, team: str) -> Dict[str, Chance]:
             of[kind] += 1
             won[kind] += rnd["win"] == team
     return {kind: Chance(won[kind], of[kind]) for kind in ("first", "second", "richer", "ahead")}
+
+
+class Together(NamedTuple):
+    """A whole team in the numbers it is compared by. None is unknown."""
+    openings: Optional[int]         # opening duels won
+    traded: Optional[Chance]        # deaths a teammate traded, of those one could have
+    assists: Optional[int]
+    after_first: Optional[Chance]   # rounds won after the first kill was theirs
+
+
+def together(facts: Facts, team: Optional[str]) -> Together:
+    players = [i for i, side in enumerate(facts.team) if side == team]
+    helped = [support(facts, i) for i in players]
+    assists = [facts.lines[i].assists for i in players]
+    traded = sum(s.deaths_traded for s in helped)
+    return Together(
+        sum(s.openings_won for s in helped) if facts.kills_known else None,
+        Chance(traded, traded + sum(s.deaths_left for s in helped)) if facts.kills_known else None,
+        None if None in assists else sum(assists),
+        chances(facts, team)["first"] if facts.kills_known else None)
 
 
 # ---------------------------------------------------------------------------

@@ -24,11 +24,13 @@ import replay_store
 import sessions
 from coach_recap import Note
 from database import database_manager
-from match_card import printable
+from match_card import described, printable
 from match_squad import someone_to_link
 from menu import MenuButton, Place
 from player_card import Gallery
-from player_view import Built, _picture, linked_members
+from player_view import Built, _drawn, _picture, linked_members
+from recap_message import galleries
+from replay_assets import assets
 from replay_posts import rounds_button, rounds_link
 from replay_view import _card, _plain
 from session_card import Entry, day, render_session, render_sessions
@@ -165,8 +167,8 @@ def _look_up(night: Played, updates: Updates) -> _Found:
         puuid = rows[0]["puuid"]
         player = coach_recap.saved_player(user, puuid)
         name = next((a["username"] for a in player.data.accounts if a.get("puuid") == puuid), None)
-        members.append(sessions.member(user, puuid, name, rows, player.games)._replace(
-            climb=_climb(rows, player.games, replays, updates)))
+        members.append(sessions.member(user, puuid, name, rows, player.games, assets.agent_role)
+                       ._replace(climb=_climb(rows, player.games, replays, updates)))
         playing[puuid] = player, {(r["puuid"], r["match_id"]) for r in rows}
 
     others = sessions.teammates(matches, replays)
@@ -199,24 +201,28 @@ def _heading(night: Night) -> str:
 
 
 def _in_words(night: Night, names: Dict[str, str], notes: Dict[str, Sequence]) -> List[str]:
+    """What the pictures show: all the matches, and then a text for each player."""
     lines = []
     for game in night.games:
         result = {True: "Won", False: "Lost"}.get(game.won, "Drew")
         score = f" {game.score[0]}-{game.score[1]}" if game.score else ""
         lines.append(f"{result}{score} on {game.map}")
+    texts = ["\n".join(lines)]
     for m in night.members:
         numbers = f"{m.line.kills}/{m.line.deaths}/{m.line.assists}, {m.line.acs} ACS"
-        if m.usual:
-            numbers += f" (usually {m.usual.acs})"
+        for way, words in ((1, "above"), (-1, "below")):
+            stats = [key.upper() for key, moved in m.moved if moved == way]
+            if stats:
+                numbers += f", {' and '.join(stats)} far {words} their usual"
         if m.games < len(night.games):
             numbers += f", {m.games} of {len(night.games)} games"
         if m.climb:
             numbers += f", {m.climb.tier}"
             if m.climb.rr is not None:
                 numbers += f" {m.climb.rr:+d} RR"
-        lines.append(f"{names[m.puuid]}: {numbers}")
-        lines += [note.words() for note in notes.get(m.puuid, ())]
-    return lines
+        texts.append("\n".join((f"{names[m.puuid]}: {numbers}",
+                                *(note.words() for note in notes.get(m.puuid, ())))))
+    return texts
 
 
 _TIERS = {name: tier for tier, name in RANK_TIERS.items()}
@@ -254,17 +260,16 @@ async def build_night(key: str, guild: Optional[discord.Guild], client: discord.
     told = await coach_recap.about(playing, client if live else None)
     notes = {m.puuid: tuple(_moved(m.climb)) + told.get(m.puuid, ()) for m in night.members}
     names = {m.puuid: _called(m, guild, client) for m in night.members}
-    words = "\n".join(_in_words(night, names, notes))
-    items: list = [discord.ui.TextDisplay(_heading(night))]
-    files: List[discord.File] = []
-    if drawn:
-        files = await _picture(
-            items, _plain(words), ("session", night, *names.items(), *notes.items()),
-            Gallery(night.games[-1].map, [night.members[0].agent],
-                    [m.agent for m in night.members], maps=[g.map for g in night.games]),
-            render_session, night, names, notes, night.start.astimezone(_timezone()))
-    else:
-        items.append(discord.ui.TextDisplay(_plain(words)[:3500]))
+    words = _in_words(night, names, notes)
+    panels = drawn and await _drawn(
+        ("session", night, *names.items(), *notes.items()),
+        Gallery(night.games[-1].map, [night.members[0].agent],
+                [m.agent for m in night.members], maps=[g.map for g in night.games]),
+        render_session, night, names, notes, night.start.astimezone(_timezone()))
+    pictures, files = galleries(described(panels or (), words), "session")
+    items = [discord.ui.TextDisplay(_heading(night)), *pictures]
+    if not files:
+        items.append(discord.ui.TextDisplay(_plain("\n".join(words))[:3500]))
     buttons = await asyncio.to_thread(_rounds, night, guild)
     items += [discord.ui.ActionRow(*buttons[k:k + 5]) for k in range(0, len(buttons), 5)]
     if page is None:
