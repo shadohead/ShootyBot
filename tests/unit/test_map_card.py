@@ -96,7 +96,7 @@ def test_a_heat_map_has_everybody_and_us(ground):
     out = BytesIO()
     grey.save(out, 'PNG')
     hot = (250, 150, 70)
-    left, right = (0, 82, 530, 612), (550, 82, 1080, 612)
+    left, right = (0, 122, 508, 630), (572, 122, 1080, 630)
     picture = opened(render_heat(Heat(ATTACK, out.getvalue(), (), SITES), ground))
     assert has(picture, hot, left) and not has(picture, hot, right)
     picture = opened(render_heat(Heat(ATTACK, out.getvalue(), ((800, 200),), SITES), ground))

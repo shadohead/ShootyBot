@@ -28,7 +28,7 @@ _SIDE, _TITLE, _WORDS = 36, 46, 37      # how tall a line of each is
 _COLOUR = {PLANT: GOLD, FIGHT: OWN, CAREFUL: THEM}
 _SPIKE, _SIGHT, _CROSS = 27, 17, 7      # from the middle of a mark to its edge
 _NAME = 28                      # the letters next to it
-_MAP, _TOP = 530, 82            # each of two maps, and where they start
+_MAP, _TOP = 508, 122           # each of two maps, and where they start
 HEAT = ((0, (120, 30, 50)), (64, (214, 60, 70)), (140, (250, 150, 70)), (255, (255, 240, 190)))
 BLUR = 4                        # cells; a few deaths are as smooth as a million
 
@@ -225,7 +225,7 @@ def render_heat(heat: Heat, ground: Ground) -> bytes:
         ours[tuple(int(v * len(ours) / MAP_PIXELS) for v in (y, x))] += 1
     for x, whose, grid in ((0, "Everyone", everybody), (WIDE - _MAP, "You", ours)):
         canvas.paste(small(_heated(ground, grid, heat.sites).image, _MAP), (x, _TOP))
-        d.text((x + look.margin, _TOP + 24), whose, font=_font(32), fill=look.ink, anchor="lm")
+        d.text((x + look.margin, _TOP - 18), whose, font=_font(32), fill=look.ink, anchor="lm")
     return _saved(canvas)
 
 
