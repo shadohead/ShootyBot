@@ -17,6 +17,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import discord
 
 import chart_runtime
+import map_brief
 from card_art import Art
 from coach_recap import Note
 from match_awards import accolades
@@ -179,7 +180,8 @@ async def build_page(match_id: str, view: str, guild: Optional[discord.Guild],
         # Drawn without all of the art, it is drawn again next time.
         whole = all(page.art.icons.get(agent) for agent in facts.agent)
         key = ("match", match_id, view, cast.us, tuple(names.values())) if whole else None
-        picture = await chart_runtime.render_cached(key, render_view, view, page)
+        picture = (await map_brief.look_back(replay, cast.us) if view == "map" else
+                   await chart_runtime.render_cached(key, render_view, view, page))
         files.append(discord.File(picture, filename=f"match-{view}.png"))
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
             f"attachment://match-{view}.png", description=_in_words(view, page))))

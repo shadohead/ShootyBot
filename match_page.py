@@ -1,10 +1,12 @@
-"""The four pictures of the match page behind a recap's button.
+"""The pictures of the match page behind a recap's button.
 
 * Scores: both teams' scoreboard.
 * Duels: how often everyone in the squad killed and died to each opponent.
 * Rounds: who won each round, with whose money and after whose first kill, and
   what the team made of its chances.
 * Team: trades, opening duels, and who backed up whom.
+* Map: what came of the spike on each site, and early deaths. It needs more than the
+  match and is made by ``map_brief.look_back``.
 
 They share the match card's look and are read at the same size, about 390
 pixels wide, so the same rules apply (``match_card``). A number that isn't
@@ -22,7 +24,8 @@ from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tin
 from round_replay import KEY_WEIGHT, SWING_LEAD, Story, key_rounds
 from round_strip import NUMBERS, TWO_ROWS, Columns, two_rows
 
-VIEWS = {"scores": "Scores", "duels": "Duels", "rounds": "Rounds", "team": "Team"}
+VIEWS = {"scores": "Scores", "duels": "Duels", "rounds": "Rounds", "team": "Team",
+         "map": "Map"}
 INNER = WIDTH - 2 * PAD
 LEFT, RIGHT = PAD - 16, WIDTH - PAD + 16    # rows of cards reach a little past the text
 CELL, CELL_GAP = 146, 8         # a grid of five players against five

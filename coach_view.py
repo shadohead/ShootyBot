@@ -24,6 +24,7 @@ from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Option
 
 import discord
 
+import ability_use
 import chart_runtime
 import coach
 import coach_chart
@@ -388,6 +389,13 @@ async def build_review(match_id: str, user_id: int, guild: Optional[discord.Guil
         files = await _picture(items, _review_alt(judged), coach_chart.render_review,
                                judged.form, judged.tracks, judged.strip)
         has_goal, goal, focus = judged.has_goal, judged.goal, judged.focus
+        try:
+            use = await asyncio.to_thread(ability_use.line, player.data.puuids, player.games, game)
+        except Exception as e:
+            log_error("counting the abilities of a review", e)
+            use = None
+        if use:
+            items.append(discord.ui.TextDisplay(use))
         if judged.startable:
             controls.append(CoachButton(
                 'work', user_id, focus, label=f"Work on {_lower(coach.stat(focus).label)}"))

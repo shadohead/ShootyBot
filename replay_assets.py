@@ -165,6 +165,11 @@ class Assets:
         entry = self._find("agents", name)
         return entry.get("role") if entry else None
 
+    def agent_id(self, name) -> Optional[str]:
+        """The game's id for an agent, in lower case."""
+        entry = self._find("agents", name)
+        return entry and entry["uuid"]
+
     def weapon_icon(self, name):
         entry = self._find("weapons", name)
         return entry and self._image("weapon", entry, None)

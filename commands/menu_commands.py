@@ -22,6 +22,7 @@ from database import database_manager
 from games_view import build_game
 from help_view import build_help
 from insight_view import _STATE_RE as INSIGHT_RE, InsightState, build_insight_message
+from map_view import build_map
 from menu import Place, menu_opener
 from player_view import VIEWS, board_builders, board_key, compare_builders, player_builders
 from session_view import build_list, build_night, nights
@@ -112,6 +113,8 @@ class MenuCommands(BaseCommandCog):
             return lambda: build_stack_message(
                 _saved(StackState, STACK_RE, state, None) or _stack_of(interaction),
                 guild, client), None
+        if place.page == 'map':
+            return lambda: build_map(state, guild, posted), None
         if place.page == 'board' and guild:
             return board_builders(board_key(state) or player_facts.BOARD[0], guild, client)
         if place.page == 'sessions':
