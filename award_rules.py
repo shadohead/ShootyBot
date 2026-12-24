@@ -158,7 +158,7 @@ RULES: Tuple[Rule, ...] = (
     _tease("allergic", "🤧", "Allergic to heads", player.allergic, 94, 96.6, 94, rate=False, totals=True),
     _tease("empty_calories", "🍩", "Empty calories", player.empty_calories, 62.5, 72.7, 60, rate=False),
     _tease("vegan", "🥦", "Went vegan", player.vegan, 7, 9, 7, rate=False),
-    _tease("peaked", "🎓", "Peaked in school", player.peaked, 8, 11, 8, rate=False),
+    _tease("peaked", "🎓", "Peaked in college", player.peaked, 8, 11, 8, rate=False),
     _tease("groundhog", "🐹", "Groundhog day", player.groundhog, 3, 4, 4, rate=False),
     _tease("back_pain", "🎒", "Back pain", player.back_pain, 20, 24, 20, rate=False, totals=True),
     _tease("peek", "🔭", "Just one more peek", player.peek, 1.1, 1.9, 2),
