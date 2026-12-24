@@ -106,6 +106,19 @@ def test_opponents_did_not_play_together():
     assert told(made).squad.matches == 24
 
 
+def test_who_played_against_the_others_still_has_that_match_in_their_own_year():
+    made = Made({**TWO, JUNO: 'red2'}).evenings(2025)
+    alone = [(10 + k, f'red{k}', f'blue{k + 1}') for k in range(4)] + [
+        (30 + k, 'blue0', f'red{k}') for k in range(5)]
+    raw = scored(raw_match(('blue', *alone), *(
+        ('red', *wipe('blue')) if won == 'r' else ('blue', *wipe('red')) for won in WON[1:])))
+    made.match(at(8, 3), raw=raw, map_name='Pearl')
+    made.rows[JUNO][-1].update(team='blue', won=0, puuid='blue0')
+    found = told(made)
+    assert facts(found.people[JUNO].facts)['Biggest clutch'].value == '1v5'
+    assert found.squad.matches == 25 and 'Biggest clutch' not in facts(found.squad.records)
+
+
 # ---------------------------------------------------------------------------
 # Titles
 # ---------------------------------------------------------------------------

@@ -16,8 +16,8 @@ No Discord, network, database or drawing here.
 from collections import Counter
 from datetime import date, datetime, timedelta, tzinfo
 from itertools import combinations, permutations
-from typing import (Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence,
-                    Tuple)
+from typing import (Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional,
+                    Sequence, Tuple)
 
 import coach
 import player_facts
@@ -147,14 +147,16 @@ class Seen(NamedTuple):
     assists: Dict[Tuple[int, int], int]
 
 
-def _read(replay: dict, squad: Dict[int, Row]) -> Optional[Seen]:
-    """A match as the players in ``squad`` had it, or None if its rounds aren't known."""
+def _read(replay: dict, players: Dict[int, Row], squad: Container[int]) -> Optional[Seen]:
+    """What each of ``players`` did in a match, and how it went for those of them who are in
+    ``squad``, or None if its rounds aren't known."""
     facts = Facts(replay)
     if not facts.complete:
         return None
     index = {p[0]: i for i, p in enumerate(replay["players"])}
-    at = {user: index[row["puuid"]] for user, row in squad.items() if row["puuid"] in index}
-    if not at:
+    at = {user: index[row["puuid"]] for user, row in players.items() if row["puuid"] in index}
+    ours = [user for user in at if user in squad]
+    if not ours:
         return None
     user_at = {i: user for user, i in at.items()}
     counts, guns = {}, {}
@@ -165,10 +167,10 @@ def _read(replay: dict, squad: Dict[int, Row]) -> Optional[Seen]:
         guns[user] = Counter(k.weapon for k in facts.kills if k.killer == i and k.weapon)
     deaths = Counter(d.victim for d in facts.deaths if d.killer is not None)
     helped, trades, assists = backing(facts), {}, {}
-    for one, other in permutations(at, 2):
+    for one, other in permutations(ours, 2):
         assists[one, other], avenged = helped.get((at[one], at[other]), (0, 0))
         trades[one, other] = avenged, deaths[at[other]]
-    return Seen(facts.rounds, flow(replay, facts.team[next(iter(at.values()))]).results, counts, guns,
+    return Seen(facts.rounds, flow(replay, facts.team[at[ours[0]]]).results, counts, guns,
                 tuple((s.size, s.round, user_at[s.player]) for s in facts.stands
                       if s.won and s.player in user_at), trades, assists)
 
@@ -609,12 +611,13 @@ def look_back(number: int, rows: Dict[int, Iterable[Row]], load: Load, zone: tzi
         for row in own:
             matches.setdefault(row["match_id"], {})[user] = row
     nights = sessions.nights(games)
-    # Linked players can meet on opposite teams, and only one of those is the squad.
+    # Linked players can meet on opposite teams, and only one of those is the squad. What
+    # the others did is still part of their own year.
     together = {key: squad for night in nights for key, squad in night.matches.items()}
     seen = {}
     for key, squad in matches.items():
         replay = load(key)
-        found = _read(replay, together.get(key, squad)) if replay else None
+        found = _read(replay, squad, together.get(key, squad)) if replay else None
         if found:
             seen[key] = found
 
