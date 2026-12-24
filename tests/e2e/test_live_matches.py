@@ -114,8 +114,7 @@ async def test_the_next_match_takes_its_place_and_a_map_comes_once_a_night(serve
             await server.shows(MING, DETECTED, in_match(where))
             await quiet(client)
             assert [where in str(post) for post in server.visible()] == [True] * len(expected)
-            with contextlib.closing(client.db._get_connection()) as conn, conn:
-                conn.execute("UPDATE live_matches SET began = began - 1800")
+            noticed_earlier(client, 1800)
         assert [name for name, _ in live.briefs] == ['Sunset', 'Bind']
 
 
@@ -144,6 +143,70 @@ async def test_the_question_answers_itself_when_the_map_shows(server, live):  # 
         await server.until(lambda: 'brief.jpg' in media(question), "the brief")
         await quiet(client)
         assert server.visible() == [question] and len(live.briefs) == 1
+
+
+def noticed_earlier(client, seconds):
+    """Every match so far began this much longer ago."""
+    with contextlib.closing(client.db._get_connection()) as conn, conn:
+        conn.execute("UPDATE live_matches SET began = began - ?", (seconds,))
+
+
+async def test_an_answer_after_the_first_round_is_too_late(server, live):     # noqa: F811
+    async with live.run() as client:
+        await ready(server, client)
+        await server.shows(MING, DETECTED, in_match('Agent Select', ''))
+        await server.until(server.visible, "the question")
+        question, = server.visible()
+        await server.shows(MING, DETECTED, {**in_match('', ''), 'details': 'Competitive 1 - 0'})
+        await quiet(client)
+        state = await server.click(SAM, question, ':Ascent')
+        await server.until(lambda: state['followups'], "the answer")
+        assert state['followups'][0]['flags'] & 64 and not server.visible() and not live.briefs
+
+
+@pytest.mark.parametrize('how', ['a round is over', 'time is up'])
+async def test_a_question_nobody_answers_leaves(server, live, how):           # noqa: F811
+    async with live.run() as client:
+        await ready(server, client)
+        await server.shows(MING, DETECTED, in_match('Agent Select', ''))
+        await server.until(server.visible, "the question")
+        await client.get_cog('LiveMatches').tidy()
+        assert server.visible()
+        if how == 'time is up':
+            noticed_earlier(client, 240)
+        else:
+            await server.shows(MING, DETECTED, {**in_match('', ''), 'details': 'Competitive 1 - 0'})
+            await quiet(client)
+        await client.get_cog('LiveMatches').tidy()
+        assert not server.visible() and not live.briefs
+
+
+@pytest.mark.parametrize('hours', [2, 13])
+async def test_a_brief_leaves_without_a_recap_too(server, live, hours):       # noqa: F811
+    """As after an unrated match, or when the bot was off for the rest of the evening."""
+    async with live.run() as client:
+        await ready(server, client)
+        await server.shows(MING, DETECTED, in_match('Bind'))
+        await server.until(server.visible, "the brief")
+        noticed_earlier(client, 3600)               # the longest match isn't over by then
+        await client.get_cog('LiveMatches').tidy()
+        post, = server.visible()
+        noticed_earlier(client, (hours - 1) * 3600)
+    async with live.run():
+        await server.until(lambda: post not in server.visible(), "the old brief leaves", timeout=5)
+
+
+async def test_a_message_that_could_not_be_taken_away_is_tried_again(server, live):    # noqa: F811
+    async with live.run() as client:
+        await ready(server, client)
+        await server.shows(MING, DETECTED, in_match('Bind'))
+        await server.until(server.visible, "the brief")
+        noticed_earlier(client, 7200)
+        server.fail_next.append(('DELETE', 400))
+        await client.get_cog('LiveMatches').tidy()
+        assert server.visible()
+        await client.get_cog('LiveMatches').tidy()
+        assert not server.visible()
 
 
 async def test_nothing_to_say_and_a_match_long_over(server, live, monkeypatch):   # noqa: F811

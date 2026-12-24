@@ -3,8 +3,8 @@
 ``MAP_BRIEFS=0`` turns it off. A match is noticed by what the players' own
 Discord shows (``live_game``). There is one message about it, which never pings:
 the map's brief, or the question which map it is when Discord doesn't say. It is
-taken away when the match's recap comes, or the next match. Whatever would come
-late isn't posted at all.
+taken away when the match's recap comes, or the next match, or when neither did
+and the match must be over. Whatever would come late isn't posted at all.
 """
 
 import asyncio
@@ -12,7 +12,7 @@ import time
 from typing import Any, Dict, Iterable, List
 
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 import live_game
 import live_store
@@ -31,6 +31,8 @@ SETTLE_SECONDS = 5          # for the others' Discord to show the match too
 ASK_SECONDS = 45            # agent select may not show the map yet, so wait before asking
 SAME_MATCH_SECONDS = 600    # nobody is in a second match on the same map this soon
 FETCH_SECONDS = 10          # for what isn't saved yet about a map
+QUESTION_SECONDS = 180      # the first round is being played by then
+MATCH_SECONDS = 5400        # no match takes this long, and not every one gets a recap
 
 
 def _queues(guild: discord.Guild) -> List[Any]:
@@ -60,6 +62,10 @@ class LiveMatches(commands.Cog):
 
     async def cog_load(self) -> None:
         self._maps, _ = await asyncio.to_thread(live_store.maps, database_manager)
+        self.tidy.start()
+
+    async def cog_unload(self) -> None:
+        self.tidy.cancel()
 
     def _lock(self, guild_id: int) -> asyncio.Lock:
         return self._locks.setdefault(guild_id, asyncio.Lock())
@@ -165,11 +171,35 @@ class LiveMatches(commands.Cog):
             if channel is not None:
                 try:
                     await channel.get_partial_message(live.message_id).delete()
-                except discord.NotFound:
+                except (discord.NotFound, discord.Forbidden):
                     pass
                 except SEND_ERRORS as e:
-                    log_error("taking the message about a match away", e)
+                    log_error("taking the message about a match away, which is tried again", e)
+                    continue
             await asyncio.to_thread(live_store.save, database_manager, live._replace(message_id=None))
+
+    def _late(self, guild: discord.Guild, live: Live) -> bool:
+        """Whether the message about a match is of no use any more."""
+        age = time.time() - live.began
+        if live.map_name:
+            return age > MATCH_SECONDS
+        shown = (live_game.read(m, self._maps) for m in map(guild.get_member, live.players) if m)
+        return age > QUESTION_SECONDS or any(match and match.rounds for match in shown)
+
+    @tasks.loop(minutes=1)
+    async def tidy(self) -> None:
+        """Take away what neither a recap nor the next match did."""
+        for guild in self.bot.guilds:
+            try:
+                async with self._lock(guild.id):
+                    await self._take_away([live for live in await asyncio.to_thread(
+                        live_store.posted, database_manager, guild.id) if self._late(guild, live)])
+            except Exception as e:
+                log_error("taking away what is said about matches that are over", e)
+
+    @tidy.before_loop
+    async def _connected(self) -> None:
+        await self.bot.wait_until_ready()
 
     async def picked(self, interaction: discord.Interaction, live_id: int, map_name: str) -> None:
         """Somebody says which map it is."""
@@ -179,13 +209,16 @@ class LiveMatches(commands.Cog):
                 live_store.tonight, database_manager, interaction.guild_id) if live.id == live_id), None)
             if live and live.map_name:
                 return                  # somebody else was faster
-            told = live and await self._tell(live._replace(map_name=map_name))
-        if not told:
-            if not live:
+            late = live is None or self._late(interaction.guild, live)
+            if live is None:
                 await interaction.delete_original_response()
-            await interaction.followup.send(
-                f"Nothing to say about {map_name} yet." if live else "That match is long over.",
-                ephemeral=True)
+            elif late:
+                await self._take_away([live])
+            elif await self._tell(live._replace(map_name=map_name)):
+                return
+        await interaction.followup.send(
+            "It's too late for that match." if late else f"Nothing to say about {map_name} yet.",
+            ephemeral=True)
 
     # -----------------------------------------------------------------------
     # A match is over

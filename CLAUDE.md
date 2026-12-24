@@ -1349,8 +1349,11 @@ The other shapes `live_game.read` understands, such as agent select, are guesses
 - **Late is worse than never**: after the first round nothing is posted any more.
 - **When a match shows but not its map**, the message asks "Which map?" after `ASK_SECONDS`, with a button per map that came up in the last ranked matches.
   One tap by anybody, or the map showing after all, turns it into the brief.
+  After the first round, or `QUESTION_SECONDS`, the question leaves and an answer isn't taken any more.
 - **It leaves with the recap** (`match_recap`, an event `match_tracker` dispatches), or when the next match starts.
   A recap that comes late only takes messages from before its match ended.
+  Unrated matches never get one, so `tidy` looks every minute for messages older than `MATCH_SECONDS`.
+  A row stays until its message is gone, however old it is, because nothing else knows where that is.
 - **Never add anything about the match itself**, like its score or who the opponents are.
   Riot's rules for third-party tools allow general advice and one's own past matches, but no scouting and nothing that uses live data to help.
 
