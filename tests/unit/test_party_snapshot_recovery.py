@@ -323,7 +323,7 @@ async def test_new_session_immediately_displays_and_persists_starter(world, monk
     new_message = SimpleNamespace(id=w.message.id + 1, reactions=[], edit=AsyncMock(),
                                   add_reaction=AsyncMock())
     w.channel.fetch_message.return_value = new_message
-    ctx = SimpleNamespace(channel=w.channel, author=w.people[1], interaction=None,
+    ctx = SimpleNamespace(channel=w.channel, author=w.people[1], interaction=None, guild=None,
                           send=AsyncMock(return_value=new_message))
     cog = session_module.SessionCommands(w.bot)
     await cog.start_session.callback(cog, ctx)

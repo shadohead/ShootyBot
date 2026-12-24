@@ -15,6 +15,7 @@ from discord.ext import commands
 import player_facts
 from accounts_view import build_accounts, link
 from base_commands import BaseCommandCog
+from channel_game import channel_games
 from coach_view import build_goal, build_review
 from context_manager import context_manager
 from data_manager import data_manager
@@ -41,11 +42,13 @@ def _saved(state: Any, pattern: str, text: Optional[str], otherwise: Any) -> Any
 
 
 def _stack_of(interaction: discord.Interaction) -> StackState:
-    """Whoever queues with this person now, or else whom they last played with.
-    Blocking."""
+    """Whoever queues for Valorant with this person now, or else whom they last
+    played with. Blocking."""
     me = interaction.user.id
     context = context_manager.contexts.get(interaction.channel_id)
-    queued = [u.id for u in context.users if not u.bot] if context else []
+    queued = ([u.id for u in context.users if not u.bot]
+              if context and channel_games.is_valorant(interaction.guild, interaction.channel_id)
+              else [])
     if me not in queued or len(queued) < 2:
         queued = next((night.players for night in nights(interaction.guild)
                        if me in night.players), ())

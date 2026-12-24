@@ -734,6 +734,24 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    def get_queues_and_matches(self) -> Tuple[List[Dict[str, Any]], ...]:
+        """All there is to tell what a channel's queues lead to: when each linked
+        player got into which session, the sessions in order (``linked`` says
+        whether their starter is), and who was in which match."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                return tuple([dict(row) for row in conn.execute(query)] for query in (
+                    """SELECT session_id, discord_id, joined_at FROM session_participants
+                       WHERE discord_id IN (SELECT discord_id FROM valorant_accounts)""",
+                    """SELECT session_id, channel_id, started_by, start_time, end_time,
+                              started_by IN (SELECT discord_id FROM valorant_accounts) AS linked
+                       FROM sessions ORDER BY start_time""",
+                    """SELECT DISTINCT match_id, started_at, discord_id FROM player_match_light
+                       JOIN valorant_accounts USING (puuid) WHERE started_at IS NOT NULL"""))
+            finally:
+                conn.close()
+
     # Channel settings methods
     def get_channel_settings(self, channel_id: int) -> Optional[Dict[str, Any]]:
         """Get channel settings"""
@@ -776,10 +794,12 @@ class DatabaseManager:
                 """, (channel_id, role_code, game_name, party_max_size, voice_channel_id, current_st_message_id, now,
                       role_code, game_name, party_max_size, voice_channel_id, current_st_message_id, now))
                 if party_state is not None:
-                    # A complete context save can explicitly retire the message;
-                    # partial configuration writes retain COALESCE semantics.
-                    conn.execute("UPDATE channel_settings SET current_st_message_id = ? WHERE channel_id = ?",
-                                 (current_st_message_id, channel_id))
+                    # A complete context save can take away the message and the voice
+                    # channel; partial configuration writes retain COALESCE semantics.
+                    conn.execute("""
+                        UPDATE channel_settings SET current_st_message_id = ?, voice_channel_id = ?
+                        WHERE channel_id = ?
+                    """, (current_st_message_id, voice_channel_id, channel_id))
                     conn.execute("""
                         INSERT INTO party_state (channel_id, state_json) VALUES (?, ?)
                         ON CONFLICT(channel_id) DO UPDATE SET state_json = excluded.state_json

@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from round_replay import (SPIKE, Cast, build, buy_type, key_rounds, our_team, recap_rounds,
-                          stories, tell)
+from round_replay import (OFF_MAP, SPIKE, Cast, attackers, build, buy_type, clock, key_rounds,
+                          our_team, recap_rounds, stories, tell)
 from tests.replays import raw_match, spot
 
 NAMES = {'red0': 'ming', 'red1': 'Alex'}
@@ -149,6 +149,37 @@ def test_a_resurrection_ends_the_last_stand(sage_dies, headline):
 def test_sides_come_from_the_resolver():
     replay = build(raw_match(('red', (5, 'red0', 'blue0'))), lambda rounds, roster, mode: ['blue'])
     assert tell(replay, 1, Cast(replay, NAMES)).side == 'defense'
+
+
+def test_overtime_swaps_sides_every_round_starting_as_the_match_did():
+    known = ['red'] * 12 + ['blue'] * 12
+    replay = build(raw_match(*[('red', (5, 'red0', 'blue0'))] * 28), lambda *_: known + [None] * 4)
+    sides = [tell(replay, n, Cast(replay, NAMES)).side for n in range(24, 29)]
+    assert sides == ['defense', 'attack', 'defense', 'attack', 'defense']
+    # A plant settles it, whatever the order says, and nothing known stays unknown.
+    replay['rounds'][25]['atk'] = 'red'
+    assert attackers(replay, 26) == 'red'
+    replay['rounds'][0]['atk'] = replay['rounds'][20]['atk'] = None
+    assert attackers(replay, 25) is None and attackers(replay, 21) is None
+
+
+def test_somebody_in_an_arena_is_nobodys_nearest_teammate():
+    """Iso's arena is far off the map, and help was once "568 m away"."""
+    raw = raw_match(('red', (5, 'blue0', 'red0'), (20, 'blue0', 'red2')))
+    first, second = raw['rounds'][0]['player_stats'][5]['kill_events']
+    for place in first['player_locations_on_kill']:
+        if place['player_puuid'] == 'red1':
+            place['location'] = {'x': OFF_MAP + 5_000, 'y': 0}
+    second['victim_death_location'] = {'x': OFF_MAP + 5_000, 'y': 0}
+    replay = build(raw)
+    told = tell(replay, 1, Cast(replay, NAMES))
+    assert told.beats[0].helper == (2, 10)              # red1 fights elsewhere: red2 it is
+    assert told.beats[1].helper is None and 'Not traded' in tags(told.beats[1])
+
+
+@pytest.mark.parametrize('ms,shown', [(0, '0:00'), (61_900, '1:01'), (-1, '-0:01'), (-5_000, '-0:05')])
+def test_the_clock_runs_from_before_zero(ms, shown):
+    assert clock(ms) == shown
 
 
 def test_the_story_is_told_from_the_linked_players_side():

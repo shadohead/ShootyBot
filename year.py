@@ -24,7 +24,7 @@ import coach
 import player_facts
 import sessions
 from award_player import Player
-from award_rules import ANYBODY, KIND, PERSONAL, RULES
+from award_rules import ANYBODY, PERSONAL, RULES, alike
 from match_facts import COMEBACK, Facts, backing, flow
 from player_facts import Group, Record, grouped, record
 
@@ -382,7 +382,7 @@ def _hand_out(offers: Sequence[_Offer], games: Dict[int, List[Row]]) -> Dict[int
         for _, user, title in offers:
             own = given[user]
             if (len(own) == having and title.tease is tease and title.key not in taken
-                    and KIND.get(title.key, title.key) not in {KIND.get(t.key, t.key) for t in own}):
+                    and not any(alike(title.key, t.key) for t in own)):
                 own.append(title)
                 taken.add(title.key)
 
