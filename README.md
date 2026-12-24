@@ -6,6 +6,8 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
 - **Match recaps**: when a match ends, three pictures tell it at a glance: the score and every round, the squad with their numbers, openings and trades and who ranked up, and everyone's agent with two accolades, each with its own icon.
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
 - **Session recaps**: when everyone is done for the night, a picture of it follows by itself: every match, everyone's totals with an arrow where they were far from their usual, what stood out, and what it did to their rank.
+- **The year**: on New Year's Day the squad's year follows by itself: every night they played, their maps, duos and records, and two titles for everyone.
+  **My year** under it shows whoever presses it their own.
 - **Coaching**: **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
   It also shows on the map where the player keeps dying, once that is clearly more than luck, with the rounds it happened in.
   A player can pick a stat to work on, and hears after 20 ranked games whether it really improved or was just luck.
@@ -16,7 +18,7 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   Videos of past matches are made in quiet times, so they are there at once.
   Videos need `ffmpeg` on the host.
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
-- **Everything else**: `/shooty`, or a button under any recap, opens a private menu: stats, games, maps, goal, trends, what goes with winning, the stack, the leaderboard, past sessions and linked accounts.
+- **Everything else**: `/shooty`, or a button under any recap, opens a private menu: stats, games, maps, goal, trends, what goes with winning, the stack, the leaderboard, past sessions, the year and linked accounts.
   Only whoever opened it sees it, until they press **Post**.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 

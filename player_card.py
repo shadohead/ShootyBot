@@ -41,8 +41,8 @@ class Gallery(Art):
 
     def __init__(self, map_name: Optional[str] = None, heroes: Sequence[Optional[str]] = (),
                  agents: Sequence[str] = (), guns: Sequence[str] = (),
-                 maps: Sequence[str] = ()) -> None:
-        super().__init__(map_name, heroes, agents)
+                 maps: Sequence[str] = (), awards: Sequence[str] = ()) -> None:
+        super().__init__(map_name, heroes, agents, awards)
         self._guns, self._maps = tuple(dict.fromkeys(guns)), tuple(dict.fromkeys(maps))
         self.guns: Dict[str, object] = {}
 
