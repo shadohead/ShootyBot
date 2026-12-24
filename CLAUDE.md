@@ -1383,10 +1383,13 @@ The measurements behind the rules are in `docs/coaching-design.md`.
 The measurements are in `docs/coaching-design.md`.
 
 - **A pile of deaths is not a habit.**
-  Everybody dies most where most fights are, so a place only counts when the player dies there clearly more often than everybody else in the same games, on the same side, and clearly more often than they get a kill from there.
+  Everybody dies most where most fights are, so a place only counts when the player dies there clearly more often than everybody else on the same map and side, and clearly more often than they get a kill from there.
+- **Everybody else is every saved ranked game on the map**, also those the player wasn't in, for the average on the picture as well as for the made-up players.
+  That was measured against taking only the player's own matches: it finds more habits, they come back more strongly, and strangers aren't given one more often.
+  So a habit can go when others' games show that everybody dies there.
 - **It has to beat luck.**
   Hundreds of places are looked at, so the most striking one always looks like something.
-  It is compared with `MADE_UP` players put together from single games of strangers, and at most `LUCK` of those may have a place as striking.
+  It is compared with `MADE_UP` players put together from single games of the others at random, and at most `LUCK` of those may have a place as striking.
   A bar per place, like 95%, would find a "habit" in most people who have none.
   `tests/unit/test_death_spots.py` holds it to that.
 - **Under `ENOUGH` games on a map nothing is said**, and neither about a habit that the last `LATELY` games don't have.
