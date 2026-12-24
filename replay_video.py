@@ -1,7 +1,8 @@
 """A round replay as a real video, to pause and scrub.
 
-It starts when the barriers drop and runs at the speeds ``replay_pace`` gives:
-a pause on every kill, faster in between.
+It runs at the speeds ``replay_pace`` gives: a pause on every kill, faster in
+between. It starts when the barriers drop, or while people still buy if they
+would not have been in place in time otherwise.
 
 Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
 long the round is. The sound ``replay_sound`` mixes goes in as a file beside them.
@@ -17,7 +18,7 @@ import subprocess
 import tempfile
 import time
 from io import BytesIO
-from typing import List, Optional
+from typing import Callable, Iterable, List, Optional
 
 import replay_sound
 from replay_chart import HEIGHT, WIDTH, painter_for
@@ -48,37 +49,34 @@ def command(path: str, sound: Optional[str] = None) -> List[str]:
         "-g", str(FPS * KEYFRAME_SECONDS), "-movflags", "+faststart", path]
 
 
-def _soundtrack(path: str, story: Story, cast: Cast, pace, seconds: float,
+def _soundtrack(path: str, sound: Callable[[str, float], None], seconds: float,
                 assets) -> Optional[str]:
-    """The round's sound as a file, or None: a silent video beats no video."""
+    """What is heard as a file, or None: a silent video beats no video."""
     try:
-        replay_sound.save(path, replay_sound.cues(story, cast, pace), seconds, assets.sound)
+        sound(path, seconds)
         return path
     except Exception:
-        logging.exception("Making a round replay's sound failed")
+        logging.exception("Making a video's sound failed")
         assets.missed = True
         return None
 
 
-def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
-    """The whole round as an MP4, or None when it can't be made."""
+def encode(frames: Iterable, count: int, sound: Callable[[str, float], None], assets
+           ) -> Optional[BytesIO]:
+    """``count`` pictures as an MP4, or None when it can't be made. ``sound`` saves what
+    is heard to a path, given how many seconds that is."""
     folder = process = None
     try:
-        painter = available() and painter_for(replay, story, cast, assets)
-        if not painter:
-            return None
         folder = tempfile.mkdtemp(prefix="shooty-replay-")
-        path, errors = os.path.join(folder, "round.mp4"), os.path.join(folder, "errors.txt")
-        frames = int(painter.pace.length * FPS / 1000) + 1
-        sound = _soundtrack(os.path.join(folder, "round.wav"), story, cast, painter.pace,
-                            frames / FPS, assets)
+        path, errors = os.path.join(folder, "video.mp4"), os.path.join(folder, "errors.txt")
+        heard = _soundtrack(os.path.join(folder, "sound.wav"), sound, count / FPS, assets)
         started = time.monotonic()
         with open(errors, "wb") as log:
-            process = subprocess.Popen(command(path, sound), stdin=subprocess.PIPE,
+            process = subprocess.Popen(command(path, heard), stdin=subprocess.PIPE,
                                        stdout=subprocess.DEVNULL, stderr=log)
         try:
-            for k in range(frames):
-                process.stdin.write(painter.frame(k * 1000 / FPS).tobytes())
+            for frame in frames:
+                process.stdin.write(frame.tobytes())
                 if time.monotonic() - started > MAX_SECONDS:
                     raise TimeoutError(f"still drawing after {MAX_SECONDS} s")
             process.stdin.close()
@@ -92,7 +90,7 @@ def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
         with open(path, "rb") as video:
             return BytesIO(video.read())
     except Exception:
-        logging.exception("Making a round replay video failed")
+        logging.exception("Making a replay video failed")
         return None
     finally:
         if process and process.poll() is None:
@@ -100,3 +98,19 @@ def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
             process.wait()
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def render_round(replay, story: Story, cast: Cast, assets) -> Optional[BytesIO]:
+    """The whole round as an MP4, or None when it can't be made."""
+    try:
+        painter = available() and painter_for(replay, story, cast, assets)
+    except Exception:
+        logging.exception("Drawing a round replay failed")
+        return None
+    if not painter:
+        return None
+    count = int(painter.pace.length * FPS / 1000) + 1
+
+    def sound(path: str, seconds: float) -> None:
+        replay_sound.save(path, replay_sound.cues(story, cast, painter.pace), seconds, assets.sound)
+    return encode((painter.frame(k * 1000 / FPS) for k in range(count)), count, sound, assets)

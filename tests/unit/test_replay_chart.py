@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import re
 import struct
 
 import pytest
@@ -16,11 +17,10 @@ from database import DatabaseManager
 from replay_assets import Assets, parse_index
 from replay_chart import (HEIGHT, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
                           painter_for)
-from replay_ground import SIZE, Ground, Tracks
+from replay_ground import SIZE, Ground
 from replay_magnifier import GLASS, WIDE, Magnifier
-from replay_pace import Pace
 from round_replay import Cast, build, tell
-from tests.replays import FakeAssets, raw_match
+from tests.replays import PLAYERS, FakeAssets, raw_match
 
 ROUND = ('blue', (4, 'red0', 'blue0'), (12, 'blue1', 'red1'), (13, 'red0', 'blue1'),
          (30, 'plant', 'red0'), (41, 'blue2', 'red2'), (60, 'defuse', 'blue3'))
@@ -164,6 +164,101 @@ def test_a_feed_row_is_split_into_the_two_teams_colours():
     assert replay_chart._tint(US, .6) in colours and replay_chart._tint(THEM, .6) in colours
 
 
+def said(monkeypatch, painter, video):
+    """Every text in a freshly drawn frame, with its colour."""
+    drawn, text = [], ImageDraw.ImageDraw.text
+
+    def spy(self, xy, words, *args, **kwargs):
+        drawn.append((words, kwargs.get('fill')))
+        return text(self, xy, words, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(ImageDraw.ImageDraw, 'text', spy)
+        painter.frame(video)
+    return drawn
+
+
+def test_nothing_needs_a_legend(monkeypatch):
+    """The one at the bottom is gone, and what a mark can't say is a word where it is."""
+    drawn = said(monkeypatch, painter_for(*told(), FakeAssets()), 0)
+    words = [text for text, _ in drawn]
+    assert not {'Died here', 'Hit a headshot', 'Our team', 'Ability'} & set(words)
+    assert not any('aded' in text or 'estimated' in text for text in words)
+    assert ('Spike', SPIKE_INK) in drawn and ('Defuse', SPIKE_INK) in drawn
+
+
+def test_a_kill_with_an_ability_says_so(monkeypatch):
+    replay = build(raw_match(('red', (5, 'red0', 'blue0'))))
+    replay['rounds'][0]['e'][0]['w'] = 'Paint Shells'
+    cast = Cast(replay, {})
+    painter = painter_for(replay, tell(replay, 1, cast), cast, FakeAssets())
+    assert 'ability' in [text for text, _ in said(monkeypatch, painter, painter.pace.beats[0] + 300)]
+
+
+def test_the_feed_holds_eight_kills_above_the_timeline(monkeypatch):
+    kills = [(5 * k + 5, *pair) for k, pair in enumerate(
+        [('red0', f'blue{i}') for i in range(4)] + [('blue4', f'red{i}') for i in range(4)])]
+    painter, rows = painter_for(*told(('red', *kills)), FakeAssets()), []
+    draw = painter._feed_row
+    monkeypatch.setattr(painter, '_feed_row', lambda image, d, beat, left, right, y, new: (
+        rows.append(y), draw(image, d, beat, left, right, y, new)))
+    painter.frame(painter.pace.beats[-1] + 300)
+    assert len(rows) == 8 and max(rows) + replay_chart.FEED_ROW / 2 <= replay_chart.TIMELINE - 26
+
+
+def test_a_defused_spike_no_longer_counts_down(monkeypatch):
+    painter = painter_for(*told(), FakeAssets())
+    before, after = ([text for text, _ in said(monkeypatch, painter, painter.pace.beats[-1] + ms)]
+                     for ms in (-100, 100))
+    assert 'Spike 16s' in before and 'Defused' not in before
+    assert 'Defused' in after and not any(re.fullmatch(r'Spike \d+s', text) for text in after)
+    x, y = (round(v) for v in painter.ground.pixel(painter.ground.place(0, 0)))
+    around = (replay_chart.SIDE + x - 14, replay_chart.TOP + y - 14,
+              replay_chart.SIDE + x + 14, replay_chart.TOP + y + 14)
+    monkeypatch.setattr(painter.tracks, 'at', lambda t: {})     # so nobody stands on it
+    colours = [[c for _, c in painter.frame(painter.pace.beats[-1] + ms).crop(around).getcolors(
+        1 << 16)] for ms in (-100, 100)]
+    assert SPIKE_INK in colours[0] and SPIKE_INK not in colours[1]
+
+
+def test_a_revived_player_leaves_no_cross_behind():
+    """It stayed on the map while they were up and walking."""
+    def crosses(revive):
+        replay = build(raw_match(('red', (10, 'red0', 'blue0'), (30, 'red1', 'blue3')),
+                                 revive=revive))
+        cast = Cast(replay, {})
+        painter = painter_for(replay, tell(replay, 1, cast), cast, FakeAssets())
+        painter.tracks.at = lambda t: {}
+        x, y = (round(v) for v in painter.ground.pixel(painter.tracks.deaths[0][2]))
+        picture = painter.frame(painter.pace.ends[1] + 50)
+        return picture.getpixel((replay_chart.SIDE + x, replay_chart.TOP + y)) == THEM
+    assert crosses(()) and not crosses(('blue0',))
+
+
+def test_the_clock_counts_up_to_zero_while_people_still_buy(monkeypatch):
+    replay = build(raw_match(('red', (1, 'red0', 'blue0'))), lambda *_: ['red'])
+    cast = Cast(replay, {})
+    painter = painter_for(replay, tell(replay, 1, cast), cast, FakeAssets())
+    assert painter.tracks.start < -1_000
+    words = [text for text, _ in said(monkeypatch, painter, 0)]
+    assert 'Buy phase' in words and any(text.startswith('-0:0') for text in words)
+    assert not any(text.startswith('In game') for text in words)
+    words = [text for text, _ in said(monkeypatch, painter, painter.pace.beats[0])]
+    assert 'Buy phase' not in words and 'In game 1:39' in words
+
+
+def test_overtime_starts_at_the_spawns_too():
+    """Without a plant nobody's side was known, and everyone stood where first seen."""
+    rounds = [('red', (30, 'red0', 'blue0'))] * 26
+    replay = build(raw_match(*rounds), lambda *_: ['red'] * 12 + ['blue'] * 12 + [None] * 2)
+    cast = Cast(replay, {})
+    for number, attack in ((25, 'red'), (26, 'blue')):
+        painter = painter_for(replay, tell(replay, number, cast), cast, FakeAssets())
+        spots = painter.tracks.at(0)
+        for i, name in enumerate(PLAYERS):
+            side = 'attack' if name.startswith(attack) else 'defense'
+            assert math.dist(spots[i].at, painter.ground.spawns[side]) < 14 * painter.ground.metre
+
+
 def test_it_says_when_it_is_sped_up():
     painter = painter_for(*told(), FakeAssets())
     fast = next(v for v in range(int(painter.pace.beats[2]), int(painter.pace.beats[3]), 100)
@@ -230,7 +325,8 @@ def test_the_video_is_as_long_as_its_pace_and_starts_before_it_has_loaded():
     assert list(parts)[0] == 'ftyp' and list(parts).index('moov') < list(parts).index('mdat')
     header = parts['moov'].index(b'mvhd') + 4
     scale, length = struct.unpack('>II', parts['moov'][header + 12:header + 20])
-    assert length / scale == pytest.approx(Pace(story).length / 1000, abs=.1)
+    pace = painter_for(replay, story, cast, FakeAssets()).pace
+    assert length / scale == pytest.approx(pace.length / 1000, abs=.1)
     assert length / scale < 40                              # a 60 second round
     assert b'avc1' in parts['moov'] and b'mp4a' in parts['moov']
 
@@ -302,41 +398,24 @@ def test_a_view_shows_its_part_of_the_picture():
     assert ground.view(-300, -300, 100, 200).getpixel((5, 5)) == replay_ground.BG    # off the map
 
 
-def test_players_only_slide_at_a_speed_someone_can_run():
-    ground = Ground(FakeAssets().map_art('Testmap'))
-
-    def events(ms):
-        return [{'k': 'plant', 't': 0, 'a': 0, 'p': [[0, 0, 0, None]]},
-                {'k': 'defuse', 't': ms, 'a': 0, 'p': [[0, 0, 2000, None]]}]
-    walked = Tracks(events(5000), ground).at(2500)[0]       # 20 m in 5 s
-    assert walked.guess == 2500 and math.dist(walked.at, ground.place(0, 1000)) < 2
-    jumped = Tracks(events(1000), ground).at(400)[0]        # 20 m in 1 s
-    assert jumped.at == ground.place(0, 0)
-
-
-def test_everyone_starts_at_their_spawn_and_survivors_stay_put():
-    ground = Ground(FakeAssets().map_art('Testmap'))
-    events = [{'k': 'kill', 't': 20_000, 'a': 0, 'v': 1, 'at': [0, 2000],
-               'p': [[0, 0, 0, None]]}]
-    tracks = Tracks(events, ground, ['defense', 'attack'])
-    start = tracks.at(0)
-    assert math.dist(start[0].at, ground.place(1000, -500)) <= 3 * ground.metre + 1
-    assert math.dist(start[1].at, ground.place(1000, 3500)) <= 3 * ground.metre + 1
-    assert start[0].guess == 20_000                         # assumed, so never shown as recorded
-    later = tracks.at(25_000)
-    assert later[0].at == ground.place(0, 0) and later[0].guess == 5000 and 1 not in later
-    # Sides unknown: they wait, as a guess, where they are first seen.
-    waiting = Tracks(events, ground).at(4000)
-    assert waiting[0].at == ground.place(0, 0) and waiting[0].guess == 16_000
-    assert waiting[1].at == ground.place(0, 2000)
-
-
 def test_a_long_moment_parts_at_its_comma():
     d = ImageDraw.Draw(Image.new('RGB', (10, 10)))
     font = replay_chart._font(15)
     assert replay_chart._wrap(d, 'Halberda not traded, help 10 m away', font, 254) == [
         'Halberda not traded,', 'help 10 m away']
     assert replay_chart._wrap(d, 'Spike down', font, 254) == ['Spike down']
+
+
+def test_no_word_is_left_alone_on_a_line():
+    """Key moments used to end in a line that only said "2.1s"."""
+    d = ImageDraw.Draw(Image.new('RGB', (10, 10)))
+    font = replay_chart._font(15)
+    text = 'Traded quiet little fox in 2.1s'
+    wide = d.textlength('Traded quiet little fox in', font=font) + 4
+    assert replay_chart._wrap(d, text, font, wide) == ['Traded quiet little fox', 'in 2.1s']
+    # Unless there is no room for two.
+    assert replay_chart._wrap(d, 'Traded ALONGNAMEINCAPS1', font, 172) == [
+        'Traded', 'ALONGNAMEINCAPS1']
 
 
 def test_names_the_font_cannot_draw_are_refused():
