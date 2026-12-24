@@ -143,6 +143,35 @@ def saved_ids(db):
             conn.close()
 
 
+def ranked_on(db, name):
+    """The ids of the ranked matches on a map whose replay is saved, oldest first."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            return [row[0] for row in conn.execute("""
+                SELECT match_id FROM match_replays r WHERE version = ? AND EXISTS (
+                    SELECT 1 FROM player_match_light l WHERE l.match_id = r.match_id
+                        AND l.map = ? AND l.mode = 'competitive')
+                ORDER BY started_at""", (REPLAY_VERSION, name))]
+        finally:
+            conn.close()
+
+
+def maps_of(db, puuids):
+    """How many of those matches these accounts played on each map, most first."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            return dict(conn.execute(f"""
+                SELECT l.map, COUNT(DISTINCT l.match_id) FROM player_match_light l
+                JOIN match_replays r ON r.match_id = l.match_id AND r.version = ?
+                WHERE l.puuid IN ({','.join('?' * len(puuids))}) AND l.mode = 'competitive'
+                    AND l.map IS NOT NULL
+                GROUP BY l.map ORDER BY 2 DESC, l.map""", (REPLAY_VERSION, *puuids)).fetchall())
+        finally:
+            conn.close()
+
+
 # --- threads ----------------------------------------------------------------
 
 _THREADS = "SELECT match_id, guild_id, thread_id, posted, done FROM round_threads "

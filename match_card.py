@@ -47,7 +47,7 @@ SPACE = 9                       # between two words of the smallest size
 GOLD = (250, 199, 72)           # the best in the squad
 WORK = (236, 131, 60)           # something to work on
 APART, CLOSE, LEAST = 26, 18, 12    # between two columns: good, still good, for a very long name
-RECAP = Navy()                  # of a match recap's pictures, and only theirs
+RECAP = Navy()                  # of the recap, the year and the maps
 OUTCOME = {True: "VICTORY", False: "DEFEAT", None: "DRAW"}
 STACKS = {2: "Duo", 3: "Trio", 4: "4 stack", 5: "5 stack"}      # who queued together
 

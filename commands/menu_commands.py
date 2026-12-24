@@ -23,6 +23,7 @@ from database import database_manager
 from games_view import build_game
 from help_view import build_help
 from insight_view import _STATE_RE as INSIGHT_RE, InsightState, build_insight_message
+from maps_view import build_maps
 from menu import Place, menu_opener
 from player_view import VIEWS, board_builders, board_key, compare_builders, player_builders
 from session_view import build_list, build_night, nights
@@ -104,6 +105,8 @@ class MenuCommands(BaseCommandCog):
             if posted:
                 return lambda: build_review(state, me, guild, client, posted=True), None
             return lambda: build_game(state, me, guild, client), None
+        if place.page == 'maps':
+            return lambda: build_maps(state, me, guild, client, posted=posted), None
         if place.page == 'goal':
             return lambda: build_goal(me, guild, client, posted=posted), None
         if place.page == 'trends':
