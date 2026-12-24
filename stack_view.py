@@ -605,7 +605,7 @@ def _no_formation_rows(lines: List[str]) -> None:
 def _gate_note(rows, text: str, lines: List[str]) -> None:
     from position_insights import MIN_COVERAGE
     if any(not r['sufficient'] for r in rows):
-        lines.append(f"-# Gray rows: {text}, or under {MIN_COVERAGE:.0%} of team-rounds "
+        lines.append(f"-# Limited data: {text}, or under {MIN_COVERAGE:.0%} of team-rounds "
                      "classified. They show counts only, never a comparison.")
 
 

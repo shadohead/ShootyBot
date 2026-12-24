@@ -14,9 +14,10 @@ from typing import List, NamedTuple, Sequence, Tuple
 
 from award_icons import award_icon
 from award_rules import RULES, SQUAD_RULES
-from canvas import Canvas, Look, Navy, real, small
+from canvas import Canvas, Look, real, small
 from card_art import Art, head_of, without_edges
 from match_awards import LINE, ROOM, TITLE, Award
+from palette import GOLD
 from replay_chart import _fit, _font
 
 HEADING, TOP = 32, 62           # the middle of the heading, and where the tiles start
@@ -30,7 +31,7 @@ NAME, SIDE, ABOVE = (26, 22), 8, 20     # over the portrait, and how far from th
 NAME_ROOM, NAME_STEP = 138, 29  # for one line, and to the next one
 ZOOM, HEAD_AT = 2.7, 77         # how many tiles a portrait is tall, and where the head's middle is
 FADE = 70                       # how far the colour behind it goes on under the icons
-GOLD, PINK = (250, 199, 72), (255, 160, 204)    # the squad's accolades, and those that tease
+PINK = (255, 160, 204)          # the title of an accolade that teases
 SLASH, QUIET = (255, 70, 85), (205, 208, 206)   # before the heading, and the line under a title
 TEASING = {rule.key for rule in (*RULES, *SQUAD_RULES) if rule.tease}
 
@@ -188,7 +189,7 @@ def draw(canvas: Canvas, tiles: Sequence[Tile], art: Art) -> int:
 # A sheet to read off where the heads are
 # ---------------------------------------------------------------------------
 
-def sheet(art: Art, agents: Sequence[str], look: Look = Navy(), across: int = 5):
+def sheet(art: Art, agents: Sequence[str], look: Look = Look(), across: int = 5):
     """Every agent as on a tile, with two lines for a name, and next to that the upper half
     of their portrait: a line every tenth from left to right, and every twentieth down."""
     from PIL import Image, ImageDraw

@@ -9,13 +9,14 @@ about 390 pixels wide. Everything drawn is handed in and worked out already
 
 from functools import lru_cache
 from io import BytesIO
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from canvas import Canvas, small
+from canvas import Canvas, real, small
 from card_art import Art, face
-from match_card import GOLD, INNER, PAD, SMALL, WIDTH, hero, scenery
+from match_card import INNER, PAD, SMALL, WIDTH, hero, scenery
+from palette import BAD, CARD, EMPTY, FAINT, GOLD, GOOD, GROUND, INK, RULE, THEM, US, tint
 from player_facts import NOTABLE, RECENT, Arsenal, Group, Measure, Place, Standing, Streaks
-from replay_chart import BG, CHIP, DOWN, INK, INK2, THEM, TONES, US, _fit, _font, _mark, _tint
+from replay_chart import _fit, _font, _mark
 
 HEAD = 336
 TINY = SMALL - 2
@@ -67,8 +68,8 @@ class Sheet:
         self.d.text((x, y), words, font=font, fill=colour, anchor=anchor)
         return self.d.textlength(words, font=font)
 
-    def box(self, x0, y0, x1, y1, colour=CHIP, radius: int = 10) -> None:
-        self.d.rounded_rectangle((x0, y0, x1, y1), radius, fill=colour)
+    def box(self, x0, y0, x1, y1, colour=CARD, kind: str = "row") -> None:
+        self.image.look.box(self.d, (x0, y0, x1, y1), colour, kind)
 
     def paste(self, picture, x: float, y: float) -> None:
         self.image.paste(picture, (round(x), round(y)), picture)
@@ -77,7 +78,7 @@ class Sheet:
         self.y += 34
         wide = self.text(PAD, self.y, words, 32, bold=True)
         if note:
-            self.text(PAD + wide + 18, self.y + 2, note, TINY, INK2, width=INNER - wide - 18)
+            self.text(PAD + wide + 18, self.y + 2, note, TINY, FAINT, width=INNER - wide - 18)
         self.y += 34
 
     def finish(self) -> BytesIO:
@@ -94,7 +95,7 @@ def rank_badge(tier: str, size: int):
     """A shield in the colour of a rank, with a stripe for each division."""
     from PIL import Image, ImageDraw
     family, _, division = tier.partition(" ")
-    colour = TIERS.get(family, (110, 110, 108))
+    colour = TIERS.get(family, RULE)
     big = 4 * size
     image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     d = ImageDraw.Draw(image)
@@ -136,7 +137,8 @@ class Overview(NamedTuple):
 
 
 ROW = 96
-VALUE, TRACK = 640, (690, WIDTH - PAD - 10)     # the right end of a number; the track
+VALUE, TRACK = 640, (690, WIDTH - PAD - 26)     # the right end of a number; the track
+FORM = 72                       # how high the best game can be
 
 
 def _rank(sheet: Sheet, rank: Optional[Rank]) -> None:
@@ -152,33 +154,35 @@ def _rank(sheet: Sheet, rank: Optional[Rank]) -> None:
         _mark(sheet.d, x + 8, 236, tone)
         x += 26 + sheet.text(x + 26, 236, f"{abs(rank.change)} last game", 28) + 28
     if rank.peak:
-        sheet.text(x, 236, f"Best {rank.peak}", 28, INK2, width=700 - x)
+        sheet.text(x, 236, f"Best {rank.peak}", 28, FAINT, width=700 - x)
 
 
 def _last_games(sheet: Sheet, art: Art, last, streak: str) -> None:
     sheet.heading(f"Last {len(last)} games" if len(last) > 1 else "Last game", streak)
-    gap, forms = 8, any(form is not None for _, form in last)
-    wide, tall = (INNER - 9 * gap) / 10, 164 + 34 * forms
-    for k, (game, form) in enumerate(last):
+    gap, tall = 8, 164
+    wide = (INNER - 9 * gap) / 10
+    for k, (game, _) in enumerate(last):
         x, y = PAD + k * (wide + gap), sheet.y
         won = game.get("won")
-        ground, letter = ((CHIP, "D") if won is None else (_tint(US, .55), "W") if won
-                          else (_tint(THEM, .42), "L"))
+        ground, letter = ((CARD, "D") if won is None else (tint(US, .55), "W") if won
+                          else (tint(THEM, .42), "L"))
         sheet.box(x, y, x + wide, y + tall, ground)
         middle = x + wide / 2
         sheet.text(middle, y + 22, letter, SMALL, bold=True, anchor="mm")
         sheet.paste(face(art, game.get("agent") or "?", 76), middle - 38, y + 40)
         sheet.text(middle, y + 140, f"{game['kills']}/{game['deaths']}", SMALL, anchor="mm",
                    width=wide - 6)
-        if form is not None:
-            sheet.text(middle, y + 174, str(form), SMALL, GOLD, True, "mm")
     sheet.y += tall + 8
-    if forms:
-        sheet.y += 16
-        wide = sheet.text(PAD, sheet.y, "Form", TINY, GOLD, True)
-        sheet.text(PAD + wide + 10, sheet.y, "how many of their own last 100 games it beat, in %",
-                   TINY, INK2)
-        sheet.y += 12
+    if any(form is not None for _, form in last):
+        sheet.heading("Form")
+        foot = sheet.y + 30 + FORM
+        for k, (_, form) in enumerate(last):
+            x = PAD + k * (wide + gap)
+            if form is not None:
+                high = max(4, FORM * form / 100)
+                sheet.box(x, foot - high, x + wide, foot, US, "bar")
+                sheet.text(x + wide / 2, foot - high - 18, str(form), SMALL, bold=True, anchor="mm")
+        sheet.y = foot + 8
 
 
 def _track(sheet: Sheet, y: float, stat: Standing) -> None:
@@ -186,15 +190,15 @@ def _track(sheet: Sheet, y: float, stat: Standing) -> None:
     what luck alone does."""
     left, right = TRACK
     middle, reach = (left + right) / 2, (right - left) / 2 - 12
-    colour = {1: TONES["good"], -1: TONES["bad"], 0: INK2}[stat.notable]
-    sheet.box(left, y - 4, right, y + 4, DOWN, 4)
+    colour = {1: GOOD, -1: BAD, 0: FAINT}[stat.notable]
+    sheet.box(left, y - 4, right, y + 4, EMPTY, "bar")
     if stat.spreads is None:
         return
     unit = reach / (2 * NOTABLE)
-    sheet.box(middle - NOTABLE * unit, y - 4, middle + NOTABLE * unit, y + 4, (74, 74, 72), 4)
-    sheet.d.line((middle, y - 14, middle, y + 14), fill=INK2, width=3)
+    sheet.box(middle - NOTABLE * unit, y - 4, middle + NOTABLE * unit, y + 4, RULE, "bar")
+    sheet.d.line((middle, y - 14, middle, y + 14), fill=FAINT, width=3)
     x = middle + max(-reach, min(reach, stat.spreads * unit))
-    sheet.d.ellipse((x - 13, y - 13, x + 13, y + 13), fill=colour, outline=BG, width=3)
+    sheet.d.ellipse((x - 13, y - 13, x + 13, y + 13), fill=colour, outline=GROUND, width=3)
 
 
 def _stat(sheet: Sheet, stat: Standing, compared: bool) -> None:
@@ -207,21 +211,21 @@ def _stat(sheet: Sheet, stat: Standing, compared: bool) -> None:
         words = "up" if tone == "good" else "to work on"
         across = sheet.d.textlength(words, font=_font(TINY, True)) + 46
         x = left + wide + 16
-        sheet.box(x, first - 18, x + across, first + 18, _tint(TONES[tone], .35), 8)
+        sheet.box(x, first - 18, x + across, first + 18, tint(GOOD if tone == "good" else BAD, .35), "badge")
         _mark(sheet.d, x + 18, first, tone)
         sheet.text(x + 34, first, words, TINY, bold=True)
-    sheet.text(left, second, stat.note, TINY, INK2, width=490)
+    sheet.text(left, second, stat.note, TINY, FAINT, width=490)
     sheet.text(VALUE, y + 44, stat.measure.text(stat.value), 44, bold=True, anchor="rm")
     middle = sum(TRACK) / 2
     if stat.usual is not None:
         _track(sheet, first + 2, stat)
-        sheet.text(middle, second + 4, f"usually {stat.measure.text(stat.usual)}", TINY, INK2,
+        sheet.text(middle, second + 4, f"usually {stat.measure.text(stat.usual)}", TINY, FAINT,
                    anchor="mm")
     else:
         words = ("not known yet" if not stat.games else
                  f"from {stat.games} game{'s' * (stat.games != 1)}" if stat.games < RECENT else
                  "no usual yet" if compared else "")
-        sheet.text(middle, y + 44, words, TINY, INK2, anchor="mm")
+        sheet.text(middle, y + 44, words, TINY, FAINT, anchor="mm")
     sheet.y += ROW
 
 
@@ -233,19 +237,10 @@ def render_overview(card: Overview, art: Gallery) -> BytesIO:
     _rank(sheet, card.rank)
     sheet.y = HEAD - 52
     _last_games(sheet, art, card.last, _in_a_row(card.streaks.now))
-    sheet.heading(f"Last {card.recent} games")
-    if card.behind:
-        y, (left, right) = sheet.y - 32, TRACK
-        sheet.text(left, y, "worse", TINY, INK2)
-        sheet.text((left + right) / 2, y, "usual", TINY, INK2, True, "mm")
-        sheet.text(right, y, "better", TINY, INK2, anchor="rm")
+    sheet.heading(f"Last {card.recent} games",
+                  f"next to the last {card.behind}" if card.behind else "")
     for stat in card.stats:
         _stat(sheet, stat, bool(card.behind))
-    if card.behind:
-        sheet.y += 14
-        sheet.text(PAD, sheet.y, f"Usual: the last {card.behind} games. Inside the lighter "
-                   "band it can just be luck.", TINY, INK2)
-        sheet.y += 10
     return sheet.finish()
 
 
@@ -255,37 +250,38 @@ def render_overview(card: Overview, art: Gallery) -> BytesIO:
 
 SMALL_HEAD = 220
 LINE = 80
+THUMBNAIL = 116, LINE - 20
 MIDDLE, KD, ADR = 560, 850, 985         # where the bar starts, and the last columns
 
 
-def _group(sheet: Sheet, group: Group, picture, wide: int) -> None:
+def _group(sheet: Sheet, group: Group, picture: Callable, wide: int) -> None:
     y = sheet.y
     sheet.box(PAD, y, WIDTH - PAD, y + LINE - 8)
-    if picture is not None:
-        sheet.paste(picture, PAD + 10, y + (LINE - 8 - picture.height) / 2)
+    picture(group.name, (PAD + 10, y + 6))
     x, at = PAD + 10 + wide + 20, y + (LINE - 8) / 2
     sheet.text(x, at - 14, group.name, 30, bold=True, width=MIDDLE - x - 20)
-    sheet.text(x, at + 18, f"{group.games} game{'s' * (group.games > 1)}", TINY, INK2)
+    sheet.text(x, at + 18, f"{group.games} game{'s' * (group.games > 1)}", TINY, FAINT)
     left, right, rate = MIDDLE, MIDDLE + 200, group.record.rate
-    sheet.box(left, at + 10, right, at + 22, DOWN, 6)
+    sheet.box(left, at + 10, right, at + 22, EMPTY, "bar")
     if rate is not None:
         if rate:
             sheet.box(left, at + 10, max(left + 12, left + (right - left) * rate / 100), at + 22,
-                      US, 6)
+                      US, "bar")
         sheet.text(left, at - 14, f"{rate:.0f}%", 30, bold=True)
-    sheet.d.line(((left + right) / 2, at + 6, (left + right) / 2, at + 26), fill=INK2, width=3)
-    sheet.text(right, at - 14, str(group.record), TINY, INK2, anchor="rm")
+    sheet.d.line(((left + right) / 2, at + 6, (left + right) / 2, at + 26), fill=FAINT, width=3)
+    sheet.text(right, at - 14, str(group.record), TINY, FAINT, anchor="rm")
     for x, value, digits in ((KD, group.kd, 2), (ADR, group.adr, 0)):
         sheet.text(x, at, "-" if value is None else f"{value:.{digits}f}", 30, anchor="mm")
     sheet.y += LINE
 
 
-def _groups(sheet: Sheet, title: str, groups: Sequence[Group], pictures, wide: int) -> None:
+def _groups(sheet: Sheet, title: str, groups: Sequence[Group], picture: Callable, wide: int) -> None:
+    """``picture`` puts the one of a group, ``wide`` and ``LINE - 20`` high, at a place."""
     sheet.heading(title)
     for x, words, anchor in ((MIDDLE, "Won", "lm"), (KD, "K/D", "mm"), (ADR, "Damage", "mm")):
-        sheet.text(x, sheet.y - 30, words, TINY, INK2, True, anchor)
+        sheet.text(x, sheet.y - 30, words, TINY, FAINT, True, anchor)
     for group in groups:
-        _group(sheet, group, pictures(group.name), wide)
+        _group(sheet, group, picture, wide)
 
 
 def _view(title: str, under: str, main: Optional[str], art: Gallery) -> Sheet:
@@ -294,28 +290,26 @@ def _view(title: str, under: str, main: Optional[str], art: Gallery) -> Sheet:
     scenery(sheet.image, art.splash, SMALL_HEAD)
     hero(sheet.image, art.portraits.get(main), WIDTH - PAD - 120, SMALL_HEAD)
     sheet.text(PAD - 3, SMALL_HEAD / 2 - 22, title, 60, bold=True, width=620)
-    sheet.text(PAD, SMALL_HEAD / 2 + 38, under, 28, INK2, width=620)
+    sheet.text(PAD, SMALL_HEAD / 2 + 38, under, 28, FAINT, width=620)
     sheet.y = SMALL_HEAD - 20
     return sheet
 
 
 def render_places(name: str, main: str, games: int, agents: Sequence[Group],
                   maps: Sequence[Group], art: Gallery) -> BytesIO:
-    from PIL import Image, ImageDraw, ImageOps
     sheet = _view(name, f"Agents and maps, last {games} games", main, art)
 
-    def thumbnail(place):
-        size, splash = (116, LINE - 20), art.maps.get(place)
-        if splash is None:
-            return None
-        wide, tall = (3 * side for side in size)
-        picture = ImageOps.fit(splash.convert("RGBA"), (wide, tall), Image.LANCZOS)
-        mask = Image.new("L", (wide, tall), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, wide - 1, tall - 1), 24, fill=255)
-        picture.putalpha(mask)
-        return small(picture, size)
-    _groups(sheet, "Agents", agents, lambda agent: face(art, agent, LINE - 20), LINE - 20)
-    _groups(sheet, "Maps", maps, thumbnail, 116)
+    def portrait(agent, at):
+        sheet.paste(face(art, agent, LINE - 20), *at)
+
+    def painting(place, at):
+        from PIL import Image, ImageOps
+        splash = art.maps.get(place)
+        if splash is not None:
+            splash = ImageOps.fit(splash.convert("RGB"), real(THUMBNAIL), Image.LANCZOS)
+            sheet.image.cut_out(small(splash, THUMBNAIL), at, "round")
+    _groups(sheet, "Agents", agents, portrait, LINE - 20)
+    _groups(sheet, "Maps", maps, painting, THUMBNAIL[0])
     return sheet.finish()
 
 
@@ -330,10 +324,10 @@ def _tiles(sheet: Sheet, tiles: Sequence[Tuple[str, str, str]], tall: int = 124)
     for k, (label, big, under) in enumerate(tiles):
         x = PAD + k * (wide + gap)
         sheet.box(x, sheet.y, x + wide, sheet.y + tall)
-        sheet.text(x + wide / 2, sheet.y + 24, label, TINY, INK2, True, "mm", wide - 16)
+        sheet.text(x + wide / 2, sheet.y + 24, label, TINY, FAINT, True, "mm", wide - 16)
         sheet.text(x + wide / 2, sheet.y + (66 if under else 74), big, 42, bold=True, anchor="mm",
                    width=wide - 16)
-        sheet.text(x + wide / 2, sheet.y + 102, under, TINY, INK2, anchor="mm", width=wide - 16)
+        sheet.text(x + wide / 2, sheet.y + 102, under, TINY, FAINT, anchor="mm", width=wide - 16)
     sheet.y += tall + gap
 
 
@@ -352,11 +346,11 @@ def _guns(sheet: Sheet, arsenal: Arsenal, art: Gallery) -> None:
             icon = small(icon, (round(icon.width * scale), round(icon.height * scale)))
             sheet.paste(icon, PAD + 95 - icon.width / 2, middle - icon.height / 2)
         sheet.text(PAD + 190, middle, gun, 30, bold=True, width=left - PAD - 210)
-        sheet.box(left, middle - 7, right, middle + 7, DOWN, 7)
+        sheet.box(left, middle - 7, right, middle + 7, EMPTY, "bar")
         sheet.box(left, middle - 7, left + max(14, (right - left) * kills / arsenal.guns[0][1]),
-                  middle + 7, US, 7)
+                  middle + 7, US, "bar")
         sheet.text(920, middle, f"{kills:,}", 32, bold=True, anchor="rm")
-        sheet.text(WIDTH - PAD - 18, middle, f"{100 * kills / total:.0f}%", SMALL, INK2,
+        sheet.text(WIDTH - PAD - 18, middle, f"{100 * kills / total:.0f}%", SMALL, FAINT,
                    anchor="rm")
         sheet.y += 76
 
@@ -398,7 +392,7 @@ def render_arsenal(name: str, main: str, arsenal: Arsenal, runs: Streaks, played
             sheet.box(PAD, y, WIDTH - PAD, y + 64)
             wide = sheet.text(PAD + 20, middle, f"{times} x", 30, GOLD, True)
             wide += 20 + sheet.text(PAD + 36 + wide, middle, title, 30, bold=True, width=420)
-            sheet.text(PAD + 40 + wide, middle, text, SMALL, INK2, width=INNER - wide - 60)
+            sheet.text(PAD + 40 + wide, middle, text, SMALL, FAINT, width=INNER - wide - 60)
             sheet.y += 72
     return sheet.finish()
 
@@ -427,16 +421,16 @@ def render_board(measure: Measure, entries: Sequence[Entry], average: float,
         sheet.box(PAD, y, WIDTH - PAD, y + 88)
         medal = MEDALS[number - 1] if number <= 3 else None
         if medal:
-            sheet.d.ellipse((PAD + 16, middle - 24, PAD + 64, middle + 24), fill=medal)
-        sheet.text(PAD + 40, middle, str(number), 30, BG if medal else INK2, True, "mm")
+            sheet.box(PAD + 16, middle - 24, PAD + 64, middle + 24, medal, "round")
+        sheet.text(PAD + 40, middle, str(number), 30, GROUND if medal else FAINT, True, "mm")
         sheet.paste(face(art, entry.main, 68), PAD + 82, middle - 34)
         x = PAD + 172
         sheet.text(x, y + 30, entry.name, 32, bold=True, width=left - x - 20)
-        sheet.text(x, y + 63, entry.place.note, TINY, INK2, width=left - x - 20)
-        sheet.box(left, middle - 7, right, middle + 7, DOWN, 7)
+        sheet.text(x, y + 63, entry.place.note, TINY, FAINT, width=left - x - 20)
+        sheet.box(left, middle - 7, right, middle + 7, EMPTY, "bar")
         if best > 0 and entry.place.value > 0:
             sheet.box(left, middle - 7, left + max(14, (right - left) * entry.place.value / best),
-                      middle + 7, medal or US, 7)
+                      middle + 7, medal or US, "bar")
         sheet.text(WIDTH - PAD - 24, middle, measure.text(entry.place.value), 42, bold=True,
                    anchor="rm")
         sheet.y += 96

@@ -11,10 +11,9 @@ it fits in ``SHOWN``, and one taller than ``TALLEST`` would lose some of its wid
 None is: the rows move closer together when there is a lot to say (``_arranged``).
 A session's card can be longer and is cut into pictures like that (``panels``).
 
-They are drawn on a ``canvas``, with more pixels than they are laid out in and in
-the ``RECAP`` look. The other cards have the round replay's (``replay_chart``), and
-share the fonts, the team colours and most of the pieces here. No card explains its
-colours or marks.
+They are drawn on a ``canvas``, with more pixels than they are laid out in. The other
+cards share the look, the fonts and most of the pieces here. No card explains its colours
+or marks.
 
 Everything drawn is handed in, pictures included (``card_art.Art``), so drawing never
 waits for the network. Blocking all the same: run it on a worker thread.
@@ -26,15 +25,16 @@ from io import BytesIO
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import highlights
-from canvas import Canvas, Look, Navy, real, small
+from canvas import Canvas, Look, real, small
 from card_art import Art, face, without_edges
 from match_awards import Accolades
 from match_facts import Facts, Flow, Support, Together
-from replay_chart import INK, INK2, THEM, TONES, US, _fit, _font, drawable
+from palette import FAINT, GOLD, GOOD, INK, RULE, THEM, US, WORK
+from replay_chart import _fit, _font, drawable
 from round_strip import ENDINGS, halves
 
 WIDTH = 1080
-PAD = Look.margin              # of every card that isn't a recap's
+PAD = Look.margin
 INNER = WIDTH - 2 * PAD
 SMALL = 26                      # about 9.5 px on a phone
 HEAD = 336                      # the painting with the result on it
@@ -44,10 +44,7 @@ SHOWN = 600, 350                # the most room Discord gives one picture on a c
 TALLEST = WIDTH * SHOWN[1] // SHOWN[0]      # what still gets all of the width
 EDGE = 20                       # above and below what is on a panel
 SPACE = 9                       # between two words of the smallest size
-GOLD = (250, 199, 72)           # the best in the squad
-WORK = (236, 131, 60)           # something to work on
 APART, CLOSE, LEAST = 26, 18, 12    # between two columns: good, still good, for a very long name
-RECAP = Navy()                  # of the recap, the year and the maps
 OUTCOME = {True: "VICTORY", False: "DEFEAT", None: "DRAW"}
 STACKS = {2: "Duo", 3: "Trio", 4: "4 stack", 5: "5 stack"}      # who queued together
 
@@ -204,7 +201,7 @@ def head(image, d, splash, portrait, above: str, outcome: str, us: int, them: in
     scenery(image, splash, HEAD)
     hero(image, portrait, WIDTH - 190, HEAD)
     left = look.margin
-    x = left + look.heading(d, (left, 52), above.upper(), 34, look.faint) + 22
+    x = left + look.heading(d, (left, 52), above, 34, look.faint) + 22
     d.text((x, 54), beside, font=_font(SMALL), fill=look.ink, anchor="lm")
     look.heading(d, (left - 4, 122), outcome, 84, width=660, smallest=60)
     x = left - 2
@@ -311,7 +308,7 @@ class Table:
             if cell.moved:
                 x, tip = x - space + self.ARROW - 9, 8 * cell.moved
                 self.d.polygon([(x, y - tip), (x + 9, y + tip), (x - 9, y + tip)],
-                               fill=TONES["good"] if cell.moved > 0 else WORK)
+                               fill=GOOD if cell.moved > 0 else WORK)
 
 
 LINE = dict(kills=max, deaths=min, assists=max, acs=max, hs=max, kast=max)
@@ -339,16 +336,16 @@ def note_mark(mark: str, tone: str, played: float, reached: bool, size: int = 28
     if mark in ("up", "down"):
         tip, foot = (.12, .84) if mark == "up" else (.88, .16)
         d.polygon([(big * x, big * y) for x, y in ((.5, tip), (.9, foot), (.1, foot))],
-                  fill=TONES["good"] if mark == "up" else WORK)
+                  fill=GOOD if mark == "up" else WORK)
         return small(image, size)
-    colour = {"good": TONES["good"], "bad": WORK}.get(tone, US if played < 1 else INK2)
+    colour = {"good": GOOD, "bad": WORK}.get(tone, US if played < 1 else FAINT)
     box, width = (big * .06, big * .06, big * .94, big * .94), round(big * .17)
     if reached:
         d.ellipse(box, fill=colour)
         tick = glyph("tick", round(big * .56))
         image.alpha_composite(tick, ((big - tick.width) // 2, (big - tick.height) // 2))
     else:
-        d.ellipse(box, outline=(84, 84, 82), width=width)
+        d.ellipse(box, outline=RULE, width=width)
         d.arc(box, -90, -90 + 360 * played, fill=colour, width=width)
     return small(image, size)
 
@@ -385,7 +382,7 @@ def _note(image, d, left: float, y: float, note, spacing: Spacing) -> None:
     look, end = d.look, _notes_end(d.look)
     if note.cheer:
         top, tall = y - spacing.note // 2 + 3, spacing.of(note) - 8
-        look.box(d, (left - 12, top, end + 10, top + tall), look.tint(TONES["good"], .32))
+        look.box(d, (left - 12, top, end + 10, top + tall), look.tint(GOOD, .32))
         mark = note_mark(note.mark, note.tone, note.played, True, 48 if spacing.cheer else 26)
         image.paste(mark, (left - 2, top + (tall - mark.height) / 2), mark)
         left += mark.width + 12
@@ -402,7 +399,7 @@ def _note(image, d, left: float, y: float, note, spacing: Spacing) -> None:
     left, right = left + MARK, end
     if note.aside:
         ended = note.played >= 1
-        font, tone = _font(SMALL, ended), {"good": TONES["good"], "bad": WORK}.get(note.tone)
+        font, tone = _font(SMALL, ended), {"good": GOOD, "bad": WORK}.get(note.tone)
         d.text((right, y), note.aside, font=font, anchor="rm",
                fill=tone if ended and tone else look.faint)
         right -= d.textlength(note.aside, font=font) + 20
@@ -417,7 +414,7 @@ def _badge_width(d, words: str) -> float:
 def _promoted(d, x: float, y: float, words: str) -> None:
     """The badge of who ranked up with this match."""
     look = d.look
-    look.box(d, (x, y - 17, x + _badge_width(d, words), y + 17), look.tint(TONES["good"], .55), "badge")
+    look.box(d, (x, y - 17, x + _badge_width(d, words), y + 17), look.tint(GOOD, .55), "badge")
     d.polygon([(x + 12, y + 8), (x + 32, y + 8), (x + 22, y - 9)], fill=look.ink)
     d.text((x + 40, y), words, font=_font(SMALL, True), fill=look.ink, anchor="lm")
 
@@ -501,7 +498,7 @@ class Scene(NamedTuple):
 def _result(image, d, scene: Scene) -> int:
     replay, played, art = scene.facts.replay, scene.played, scene.art
     head(image, d, art.splash, art.portraits.get(scene.facts.agent[scene.squad[0]]),
-         str(replay["map"] or "Unknown map"), OUTCOME[played.won], played.us, played.them,
+         str(replay["map"] or "Unknown map").upper(), OUTCOME[played.won], played.us, played.them,
          played.story, scene.kind)
     # As much air below as there is on both sides.
     return halves(image, d, replay, played, HEAD + 8, WIDTH - d.look.margin) + d.look.margin - EDGE
@@ -656,7 +653,7 @@ def render_card(scene: Scene) -> List[Panel]:
     """The pictures of a match."""
     cut: List[Panel] = []
     for draw, _ in SECTIONS:
-        canvas = Canvas(WIDTH, TALLEST, RECAP)
+        canvas = Canvas(WIDTH, TALLEST)
         bottom = draw(canvas, canvas.d, scene)
         if bottom:
             cut.append(Panel(_saved(canvas.crop((0, 0, WIDTH, bottom + EDGE))),

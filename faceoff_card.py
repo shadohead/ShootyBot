@@ -16,7 +16,8 @@ from canvas import Canvas, real, small
 from card_art import Art, head_of, without_edges
 from faceoff import STATS, Bout, places, winner, wins
 from highlights import SLASH, _ramp
-from match_card import GOLD, RECAP, SMALL, TALLEST, WIDTH, _saved, scenery
+from match_card import SMALL, TALLEST, WIDTH, _saved, scenery
+from palette import GOLD
 from replay_chart import _fit, _font
 
 MIDDLE = WIDTH / 2
@@ -306,7 +307,7 @@ def _podium(canvas: Canvas, card: Card, art: Art) -> None:
 
 
 def render(card: Card, art: Art) -> bytes:
-    canvas = Canvas(WIDTH, TALLEST, RECAP)
+    canvas = Canvas(WIDTH, TALLEST)
     (_duel if len(card.players) == 2 else _podium)(canvas, card, art)
     _last_word(canvas, card.verdict)
     return _saved(canvas.image)

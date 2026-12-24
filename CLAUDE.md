@@ -28,7 +28,8 @@ The bot follows a clean, modular architecture:
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / round_strip.py / highlights.py / card_art.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **win_chance.py**: How likely a team is to win a round at every moment, and the play of the match (see "Match Recap and Match Page" and docs/win-chance.md)
-- **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
+- **palette.py**: The colours of every picture, chart and video (see "Match Recap and Match Page")
+- **canvas.py**: What every card is drawn on, with more pixels than it is laid out in, and the corners and headings they share (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page and the leaderboard (see "Player Card and Leaderboard")
 - **faceoff.py / faceoff_lines.py / faceoff_card.py / faceoff_view.py**: Two to five players against each other, by every stat or by one (see "Face-Off")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
@@ -701,7 +702,7 @@ It has five views, switched with a select on the card:
 The layering mirrors trends:
 
 - **`insights.py`** - pure maths, one function per view, no Discord or matplotlib.
-- **`insight_chart.py`** - one renderer per view, sharing the trend chart's palette.
+- **`insight_chart.py`** - one renderer per view, in the colours of the cards (`palette`).
 - **`insight_view.py`** - the card, its state (`InsightState`) and controls.
   It reuses `trend_view.load_player_data()`, `missing_history_text()` and `show()`.
 
@@ -738,11 +739,11 @@ Rules that are easy to break:
   Positions are stamped from the full history in every mode (`insights.annotate_session_positions`) before the range trims it, so the range edge never relabels a session's second game as its first.
 - **Chart titles state the finding, not the axes** ("Observed win rate: 60% after warm-up, 45% without").
   `insight_view` writes the title from the same numbers as the body text; the subtitle carries player, mode, range and sample size.
-- **Every insights bar chart is the same list**: name on the left, thin bar rounded at the data end (`insight_chart._bar`), value at the tip, supporting numbers in aligned columns, no value axis to read.
+- **Every insights bar chart is the same list**: a card for each row (`insight_chart._row_axes`) with a name on the left, a thin bar, the value at its tip and supporting numbers in aligned columns, and no value axis to read.
   Blue is the measured thing, gray is context (the cold comparison, or a group with too few games), and blue/red is only for higher in wins / higher in losses.
-  A colour key appears only when a chart uses more than one colour.
+  None has a colour key: what a bar is stands next to it ("warm", "without"), the two directions are named under the axis, and a row with too few games is gray as a whole and says "only 2".
   Green and red text mark a change as good or bad and always come with an arrow and a signed number.
-- The scatter's trend line is orange only when the link is at least weak (`|r| >= 0.2`); otherwise it is gray and labelled "no clear trend".
+- The scatter's trend line is white only when the link is at least weak (`|r| >= 0.2`); otherwise it is gray and labelled "no clear trend".
 - State lives in custom ids (`shooty:ins:<control>:<player>:<view>:<range>:<mode>:<stat>:<x mode>:<x stat>:<dimension>`), with the same append-only mode indexes as trends.
   `stat`/`mode` are the subject of every view; `x_stat`/`x_mode` are only the horizontal axis of `link`.
 - A select that has a value shows that option's label and not its placeholder, so every option label names what it sets ("Mode: Competitive", "Horizontal: Headshot %").
@@ -769,7 +770,7 @@ It has eight views, switched with a select on the card (the two formation views 
 The layering mirrors insights:
 
 - **`stack_insights.py`** - pure maths, one function per view, no Discord or matplotlib.
-- **`stack_chart.py`** - one renderer per view, built on `insight_chart`'s helpers and palette.
+- **`stack_chart.py`** - one renderer per view, built on `insight_chart`'s helpers.
 - **`stack_view.py`** - the card, its state (`StackState`) and controls.
   It loads every member with `trend_view.load_player_data()` and reuses `trend_view.show()`.
 
@@ -868,6 +869,7 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`round_strip.py`** - every round as a tile with a mark for how it ended, one line per half on a recap (`halves`) and two rows on the match page (`two_rows`).
 - **`highlights.py`** - draws the third picture, and the sheet to read off where an agent's head is.
 - **`card_art.py`** - the game's pictures for one drawing (`Art`), and where in a portrait the head is (`HEADS`).
+- **`palette.py`** - the colours of every picture, chart and video, and nothing else.
 - **`canvas.py`** - what every card is drawn on, used like Pillow's own `Image` and `ImageDraw`.
 - **`match_page.py`** - draws the page's views.
 - **`win_chance.py`** - pure: the chance to win a round after every kill, plant and defuse (`courses`), what that did to the match, and the plays that moved it most (`plays`).
@@ -934,8 +936,11 @@ Rules that are easy to break:
 - **Cards are laid out 1080 wide and drawn 1.5 times as large** (`canvas.SCALE`), because a sharp screen shows them 1200 pixels wide.
   Write places and sizes in the layout's numbers, and make a small picture with `canvas.small` so that it keeps its pixels.
   Only a test or a saved picture sees the real size (`canvas.real`).
-- **The look of a recap is in one place**: the colours of the ground and the rows, the corners (`box`) and the headings (`heading`) come from the canvas's `Look`, and `match_card.RECAP` is the one for recaps, and for the maps of where a player keeps dying.
-  Pieces that several cards share are drawn in the look of the canvas they go on.
+- **Everything the bot posts has one look, and it is in one place.**
+  The colours are `palette`'s, for cards, matplotlib charts (`palette.css`) and round videos alike, and no other file has a ground, a text colour or a team's colour of its own.
+  The corners (`box`, and `Canvas.cut_out` for a picture) and the headings (`heading`) come from the canvas's `Look`.
+  A team's colour is too dark for small words on a row, so those are `palette.lighter`.
+  Words are in sentence case, and only the map's name, VICTORY and DEFEAT are in capitals.
 - **A rank-up can arrive minutes later**, and is a badge in the picture.
   `rank_ups.follow_up` has the card drawn again from the same `Scene` and swaps the pictures of the posted recap, or its words where it went out in words.
   The buttons stay as they are by then, because the link to the rounds can arrive in the meantime.
@@ -951,7 +956,7 @@ The stats page is one picture with three views on buttons: Overview, Agents and 
 The leaderboard ranks the server, with a select for the stat and one for the gun.
 
 - **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, and the ranking.
-- **`player_card.py`** - draws all of it with Pillow, in the match card's look and with its pieces.
+- **`player_card.py`** - draws all of it with Pillow, with the match card's pieces.
 - **`player_view.py`** - loads the rows, fetches the art, and has the messages, their buttons and selects.
 
 Rules that are easy to break:
@@ -977,7 +982,7 @@ Two players look at each other with the stats between them, or with one stat as 
 
 - **`faceoff.py`** - pure: the stats (`STATS`), what each player has in one (`bout`), who won it and who won the most.
 - **`faceoff_lines.py`** - pure: the cheeky line at the bottom.
-- **`faceoff_card.py`** - draws it, in the look of the recap (`match_card.RECAP`).
+- **`faceoff_card.py`** - draws it.
 - **`faceoff_view.py`** - finds the games, and has the message, its selects, and the question behind the button.
 
 Rules that are easy to break:
@@ -1062,7 +1067,7 @@ Rules that are easy to break:
   It goes away with its recap when they play on.
 - **A recap can be replaced while its reel is still being made.**
   `Reels.follow` drops that one, and a reel only ever goes to the messages it was made for, never to whatever recap a night has by then.
-- **`worth` is the only place that ranks**, on the scale of `RECAP_WEIGHT`.
+- **`worth` is the only place that ranks**, on the scale of the tags' weights in `round_replay`.
   What a moment is comes first: an ace, then a clutch by its size, then four kills, then three.
   Within that, `win_chance.plays` says how much it turned the round, so kills against a team that was beaten anyway aren't shown, and neither are those of a round they lost.
   Don't rank by the win chance alone: it puts three kills from behind above a 1v3, and nobody wants to see that.
@@ -1087,7 +1092,7 @@ Its one button, **My year**, answers whoever presses it in private, and both are
 There it is the running year, but in January the one before (`year_view.current`).
 
 - **`year.py`** - pure: `look_back` makes a `Year` from the saved rows of the linked players and the replays of their matches.
-- **`year_card.py`** - draws it with the recap's look, and has the same in words.
+- **`year_card.py`** - draws it, and has the same in words.
 - **`year_view.py`** - the messages and the `YearButton`, and keeps the last year of each server until somebody plays again, because making one takes a few seconds.
 - **`handlers/year_recaps.py`** - when and where it is posted.
 

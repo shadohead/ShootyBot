@@ -12,7 +12,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from award_icons import award_icon
 from canvas import Look, small
-from replay_chart import INK, _font
+from palette import INK
+from replay_chart import _font
 
 AT_ONCE = 8                     # pictures to load at the same time
 Colour = Tuple[int, int, int]

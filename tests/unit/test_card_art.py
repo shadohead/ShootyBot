@@ -6,7 +6,6 @@ import pytest
 from PIL import Image
 
 import card_art
-from canvas import Look, Navy
 from card_art import HEADS, NOBODYS, Art, face, head_of, strongest
 from tests.matches import FakeArt
 
@@ -104,15 +103,13 @@ def test_every_head_is_in_the_upper_part_of_a_portrait():
     assert head_of("KAY/O") == HEADS["kay/o"]
 
 
-def test_a_face_has_the_shape_and_the_ground_of_the_look():
+def test_a_face_is_square_without_a_corner_and_on_its_agents_colour():
     art = Art()
     art.icons["Jett"] = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
     art.portraits["Jett"] = figure((30, 60, 200))
-    round_, square = (face(art, "Jett", 50, look).large for look in (Look(), Navy()))
-    assert round_.getpixel((0, 0))[3] == 0 and square.getpixel((0, 0))[3] == 255
-    assert square.getpixel((149, 149))[3] == 0          # its corner is cut off
-    assert round_.getpixel((75, 75)) == (*Look.rule, 255)
-    blue = square.getpixel((75, 75))
+    shown = face(art, "Jett", 50).large
+    assert shown.getpixel((0, 0))[3] == 255 and shown.getpixel((149, 149))[3] == 0
+    blue = shown.getpixel((75, 75))
     assert blue[2] > 100 > blue[0]
 
 
@@ -120,7 +117,7 @@ def test_a_face_nobody_could_load_is_an_initial():
     plain, letter = Art(), Art()
     plain.icons["Jett"] = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
     assert face(letter, "Jett", 50).tobytes() != face(plain, "Jett", 50).tobytes()
-    assert face(letter, "Jett", 50, Navy()).size == (50, 50)
+    assert face(letter, "Jett", 50).size == (50, 50)
 
 
 def test_drawing_never_loads_anything_itself():

@@ -2,10 +2,10 @@
 
 import pytest
 
-from reel_moments import (AGAIN, CLIPS, GREAT, LEAD_MS, LIVELY, LONGEST_MS, OVER_MS, TITLE_MS,
-                          WAIT_MS, choose, find, in_words, length, parts, said, worth)
+from reel_moments import (AGAIN, CLIPS, GREAT, LEAD_MS, LEAST, LIVELY, LONGEST_MS, OVER_MS,
+                          TITLE_MS, WAIT_MS, choose, find, in_words, length, parts, said, worth)
 from replay_pace import Pace
-from round_replay import RECAP_WEIGHT, Cast, build
+from round_replay import Cast, build
 from tests.replays import raw_match
 
 SQUAD = {'red0': 'Nova', 'red1': 'Mika'}
@@ -49,7 +49,7 @@ def told(*rounds, match='m1', squad=SQUAD, **options):
 def test_what_is_a_moment(rnd, words):
     moment, = told(rnd)
     assert in_words(moment, 'Ascent') == words
-    assert worth(moment) >= RECAP_WEIGHT
+    assert worth(moment) >= LEAST
 
 
 @pytest.mark.parametrize('rnd', [
@@ -91,7 +91,7 @@ def of(*rnd):
 def test_the_better_the_more_it_is_worth():
     four, three = (of('red', *kills('red0', *range(10, 10 + n)), *kills(
         'red2', *range(20, 25 - n), first=n)) for n in (4, 3))
-    assert of(*ACE) > of(*CLUTCH) >= GREAT > four > three > RECAP_WEIGHT
+    assert of(*ACE) > of(*CLUTCH) >= GREAT > four > three > LEAST
     assert of(*ACE) > of('red', *kills('red0', 10, 30, 50, 70, 90)) >= GREAT    # not as fast
     # In a round they lost it turned nothing.
     assert told(('blue', *kills('red0', 10, 11, 12, 13), *kills('blue4', 20, 30, 40, 50, 60))) == []
@@ -101,7 +101,7 @@ def test_the_same_kills_are_worth_more_from_behind():
     three = kills('red0', 40, 42, 44, first=2)
     behind = of('red', *[(t, 'blue2', f'red{n}') for t, n in ((10, 2), (11, 3), (12, 4))],
                 (20, 'red1', 'blue0'), (21, 'red1', 'blue1'), *three)
-    assert behind > RECAP_WEIGHT + 5
+    assert behind > LEAST + 5
     assert told(('red', (20, 'red2', 'blue0'), (21, 'red2', 'blue1'), *three)) == []
 
 

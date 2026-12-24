@@ -16,15 +16,16 @@ from datetime import date, timedelta
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from award_icons import award_icon
-from canvas import Canvas, real, small
+from canvas import Canvas, Look, real, small
 from card_art import head_of, without_edges
-from highlights import GOLD, PINK, QUIET, SLASH, TOP, _ramp, heading, in_lines
-from match_card import RECAP, SMALL, TALLEST, WIDTH, Panel, _saved, hero, scenery
+from highlights import PINK, QUIET, SLASH, TOP, _ramp, heading, in_lines
+from match_card import SMALL, TALLEST, WIDTH, Panel, _saved, hero, scenery
 from player_card import Gallery
-from replay_chart import THEM, US, _fit, _font
+from palette import GOLD, THEM, US
+from replay_chart import _fit, _font
 from year import Fact, Fun, Person, Squad, Title, Year
 
-MARGIN = RECAP.margin
+MARGIN = Look.margin
 INNER = WIDTH - 2 * MARGIN
 GAP = 8                             # between two tiles
 FOOT = 16                           # below the last one
@@ -69,7 +70,7 @@ def _agent(art: Gallery, agent: str, size: Size, middle: float, zoom: float = 2.
     says. ``middle`` is where the head is, from left to right."""
     from PIL import Image
     wide, tall = real(size)
-    picture = Image.new("RGB", (wide, tall), RECAP.tint(art.colour(agent), .9))
+    picture = Image.new("RGB", (wide, tall), Look.tint(art.colour(agent), .9))
     found = _body(art, agent, tall * zoom, mirrored)
     if found:
         body, across, crown = found
@@ -84,13 +85,13 @@ def _painting(art: Gallery, name: str, size: Size):
     from PIL import Image, ImageOps
     splash = art.maps.get(name)
     if splash is None:
-        return small(Image.new("RGB", real(size), RECAP.rule), size)
+        return small(Image.new("RGB", real(size), Look.rule), size)
     return small(ImageOps.fit(splash.convert("RGB"), real(size), Image.LANCZOS), size)
 
 
 def _gun(art: Gallery, name: str, size: Size):
     from PIL import Image, ImageOps
-    picture, gun = Image.new("RGB", real(size), RECAP.rule), art.guns.get(name)
+    picture, gun = Image.new("RGB", real(size), Look.rule), art.guns.get(name)
     if gun:
         gun = ImageOps.contain(without_edges(gun), real((ART - 24, TILE - 24)), Image.LANCZOS)
         picture.paste(gun, ((real(ART) - gun.width) // 2, (real(TILE) - gun.height) // 2), gun)
@@ -105,15 +106,6 @@ def _shaded(picture, colour, *stops: Tuple[float, float], down: bool = False):
     large.paste(colour, (0, 0, *large.size),
                 _ramp(large.size, [(at * long, much) for at, much in stops], down))
     return small(large, picture.size)
-
-
-def _in_shape(canvas: Canvas, picture, x: int, y: int) -> None:
-    """Paste a picture with the corners everything has."""
-    wide, tall = picture.size
-    shape = Canvas(wide, tall, canvas.look)
-    shape.image.paste((0, 0, 0), (0, 0, *shape.image.size))
-    canvas.look.box(shape.d, (0, 0, wide, tall), (255, 255, 255), "tile")
-    canvas.paste(picture, (x, y), small(shape.image.convert("L"), picture.size))
 
 
 def _icon(canvas: Canvas, art: Gallery, key: str, x: int, y: int, size: int = ICON) -> None:
@@ -143,7 +135,7 @@ def _places(count: int, most: int, tall: int, top: int = TOP) -> List[Place]:
 
 def _page(title: str, places: Sequence[Place], tall: int) -> Canvas:
     """An empty picture with a heading, for tiles that are so ``tall``."""
-    canvas = Canvas(WIDTH, places[-1][1] + tall + FOOT, RECAP)
+    canvas = Canvas(WIDTH, places[-1][1] + tall + FOOT)
     heading(canvas, title)
     return canvas
 
@@ -232,7 +224,7 @@ def _rack(art: Gallery, size: Size):
     """More guns than anybody needs, row over row."""
     from PIL import Image, ImageOps
     wide, tall = real(size)
-    rack, gun, row = Image.new("RGB", (wide, tall), RECAP.card), art.guns.get(BOUGHT), tall / RACK
+    rack, gun, row = Image.new("RGB", (wide, tall), Look.card), art.guns.get(BOUGHT), tall / RACK
     if gun:
         gun = without_edges(gun)
         gun = ImageOps.contain(gun, (wide, round(row * .78)), Image.LANCZOS)
@@ -246,7 +238,7 @@ def _rack(art: Gallery, size: Size):
 def _nobody_asked(fun: Fun, spent: str, art: Gallery, names: Names) -> Canvas:
     canvas = _facts(NOBODY, _jokes(fun), art, names, TOP + TILE + GAP)
     d, look, left = canvas.d, canvas.look, MARGIN + 20
-    _in_shape(canvas, _shaded(_rack(art, (INNER, TILE)), look.card, (0, 1), (.5, 1), (1, .1)), MARGIN, TOP)
+    canvas.cut_out(_shaded(_rack(art, (INNER, TILE)), look.card, (0, 1), (.5, 1), (1, .1)), (MARGIN, TOP))
     title, credits, vandals = _bill(fun, spent)
     look.heading(d, (left, TOP + 24), title, 28, GOLD)
     wide = look.heading(d, (left, TOP + 87), credits, 58, anchor="ls")
@@ -307,7 +299,7 @@ def _totals(squad: Squad) -> List[Tuple[str, str]]:
 
 
 def _cover(year: Year, art: Gallery) -> Canvas:
-    canvas = Canvas(WIDTH, TALLEST, RECAP)
+    canvas = Canvas(WIDTH, TALLEST)
     _lineup(canvas, str(year.number), [year.people[user].agent for user in year.squad.members[:CROWD]], art)
     _numbers(canvas, LINEUP + 8, _totals(year.squad))
     _calendar(canvas, LINEUP + 94, year.number, year.squad.days)
@@ -320,8 +312,8 @@ def _maps(squad: Squad, art: Gallery) -> Canvas:
     canvas = _page(MAPS, places, MAP)
     d, look = canvas.d, canvas.look
     for (x, y, wide), one in zip(places, squad.maps):
-        _in_shape(canvas, _shaded(_painting(art, one.name, (wide, MAP)), look.ground, (0, .1), (.35, .2),
-                                  (1, .92), down=True), x, y)
+        canvas.cut_out(_shaded(_painting(art, one.name, (wide, MAP)), look.ground, (0, .1), (.35, .2),
+                               (1, .92), down=True), (x, y))
         look.heading(d, (x + 14, y + 112), one.name, 28, width=wide - 28)
         left = x + 14
         for words, colour in ((str(one.record.won), US), ("-", look.faint), (str(one.record.lost), THEM)):
@@ -338,7 +330,7 @@ def _closest(canvas: Canvas, year: Year, art: Gallery, names: Names) -> None:
         picture = _shaded(picture, look.ground, (0, 0), (.55, 0), (1, .9), down=True)
         fade = ((0, 1), (.55, 0), (1, 0)) if k else ((0, 0), (.45, 0), (1, 1))
         band.paste(_shaded(picture, look.card, *fade), (k * half, 0))
-    _in_shape(canvas, small(band.image, (INNER, DUO)), MARGIN, TOP)
+    canvas.cut_out(small(band.image, (INNER, DUO)), (MARGIN, TOP))
     look.heading(d, (WIDTH / 2, TOP + 92), f"{year.squad.closest.matches:,}", 110, anchor="mm")
     look.heading(d, (WIDTH / 2, TOP + 166), "matches together", 32, GOLD, anchor="mm")
     for user, x, anchor in zip(year.squad.closest.users, (MARGIN + 18, WIDTH - MARGIN - 30), ("lm", "rm")):
@@ -461,7 +453,7 @@ def _counted(person: Person) -> List[Tuple[str, str]]:
 def _front(year: int, person: Person, name: str, art: Gallery) -> Canvas:
     """A player's agent in front of the map they had most, with their titles, their numbers
     and all of their agents."""
-    canvas = Canvas(WIDTH, TALLEST, RECAP)
+    canvas = Canvas(WIDTH, TALLEST)
     d, look = canvas.d, canvas.look
     scenery(canvas, art.maps.get(person.maps[0].name) if person.maps else None, HERO)
     hero(canvas, art.portraits.get(person.agent), WIDTH - 200, HERO)
@@ -475,8 +467,8 @@ def _front(year: int, person: Person, name: str, art: Gallery) -> Canvas:
     _numbers(canvas, HERO + 42, _counted(person))
     agents = person.agents[:AGENTS]
     for (x, y, wide), one in zip(_places(len(agents), AGENTS, AGENT, TALLEST - FOOT - AGENT), agents):
-        _in_shape(canvas, _shaded(_agent(art, one.name, (wide, AGENT), 1 - 60 / wide, 2.5), look.ground,
-                                  (0, .8), (.4, .6), (.72, 0), (1, 0)), x, y)
+        canvas.cut_out(_shaded(_agent(art, one.name, (wide, AGENT), 1 - 60 / wide, 2.5), look.ground,
+                               (0, .8), (.4, .6), (.72, 0), (1, 0)), (x, y))
         look.heading(d, (x + 14, y + 34), one.name, 28, width=150)
         look.heading(d, (x + 14, y + 80), f"{one.games:,}", 48)
         d.text((x + 14, y + 122), "matches" if one.games > 1 else "match", font=_font(SMALL),

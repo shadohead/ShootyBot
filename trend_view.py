@@ -177,7 +177,9 @@ async def build_trend_message(state: TrendState, guild: Optional[discord.Guild],
     gran_label = trends.GRANULARITIES[state.granularity]
     chart = None
     if any(s.points for s in series):
-        subtitle = f"{gran_label}  ·  {range_label}  ·  {len(rows)} games"
+        shown = (f"Average of {trends.ROLLING_WINDOW} games" if state.granularity == 'game'
+                 else gran_label)
+        subtitle = f"{shown}  ·  {range_label}  ·  {len(rows)} games"
         try:
             key = chart_cache_key('trend', state, data, now, tz, rows)
             chart = await chart_runtime.render_cached(
