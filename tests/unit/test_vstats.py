@@ -189,6 +189,32 @@ def test_a_file_that_is_gone_is_not_asked_for_again_that_day(web, clock, caplog)
     assert everyone.refresh(maps.ACT, EVERYTHING) == 1 and everyone.agents(maps.CODE, 'mid')
 
 
+def test_a_map_that_is_no_longer_played_keeps_nobody_waiting(web, clock, caplog):
+    everyone = web.everyone()
+    both = [*GENERAL, *about('Gone', 'mid', maps.art), *about(maps.CODE, 'mid', maps.art)]
+    with caplog.at_level(logging.WARNING):
+        assert everyone.refresh(maps.ACT, both) == 12
+    assert everyone.plants(maps.CODE, 'mid') and not caplog.records
+    assert not any('Gone' in path for path in web.asked)
+
+
+def test_another_act_has_its_own_list_of_maps(web, clock):
+    everyone = web.everyone()
+    everyone.refresh(maps.ACT, EVERYTHING)
+    del web.asked[:]
+    clock[0] += DAY
+    web.files = {path.replace(maps.ACT, 'act-2').replace(maps.CODE, 'Newer'): data
+                 for path, data in maps.site().items()}
+    web.files['/statistics/act-2/ALL/maps.json.gz'] = maps.rows(
+        {'r': 13, 'm': '/Game/Maps/Newer/Newer', 'ro': 50_000, 'a_wr': 52})
+    everyone.refresh('act-2', [*EVERYTHING, *about('Newer', 'mid', maps.art)])
+    assert web.asked[0] == '/statistics/act-2/ALL/maps.json.gz' and len(web.asked) == 7
+    assert everyone.plants('Newer', 'mid') and everyone.plants(maps.CODE, 'mid')    # as it was
+    clock[0] += FRESH + DAY
+    everyone.refresh('act-2', EVERYTHING)
+    assert not any(f'/{maps.CODE}/' in path for path in web.asked)
+
+
 @pytest.mark.parametrize('problem', [HTTPError('/', 403, 'no', {}, None), HTTPError('/', 429, 'slow', {}, None),
                                      HTTPError('/', 503, 'down', {}, None), OSError('no network'),
                                      TimeoutError()])

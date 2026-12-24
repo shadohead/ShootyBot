@@ -1415,6 +1415,7 @@ The page **Our maps** says for each side of a map where to plant, where to fight
 - **The site is a guest's house.**
   It has no public API, so `vstats.Everyone` asks for few files, one at a time, a second apart, and only about maps the squad plays: 48 on the first day, and then about ten a day at most, because a file is good for a week (`FRESH`) and at most `RENEWED` things are read anew in a go.
   What fails isn't asked for again that day, a refusal or `GIVE_UP` failures in a row leave the whole site alone for a day, and all of that is one line in the log.
+  A map that isn't on the site's own list for the act is not asked about, or its missing files would use up those failures every day.
   Nothing we send says who we are.
 - **Everything works without it.**
   The brief and the pages then speak of the squad's own games, and "vstats.gg" is only on a picture that uses its numbers.

@@ -288,6 +288,7 @@ class Wanted(NamedTuple):
     paths are within an act, or else start with a slash."""
     key: str
     ask: Callable[[Callable[[str], bytes]], Any]
+    code: Optional[str] = None      # the map it is about
 
 
 def about(code: str, tier: str, art: Callable[[], Any]) -> List[Wanted]:
@@ -299,10 +300,11 @@ def about(code: str, tier: str, art: Callable[[], Any]) -> List[Wanted]:
                 raise ValueError("no minimap to read it with")
             return read(get(f"{code}/heatmaps/kills_10_{SIDES[side]}_{tier}_{kind}.webp"), ground)
         return ask
-    return [Wanted(f"plants:{code}", lambda get: read_plants(get(f"{code}/map.json.gz"))),
-            *(Wanted(f"holds:{code}:{side}:{tier}", heat(side, "KD", read_holds)) for side in SIDES),
-            *(Wanted(f"falls:{code}:{side}:{tier}", heat(side, "Deaths", read_falls)) for side in SIDES),
-            Wanted(f"agents:{code}", lambda get: read_agents(get(f"{code}/agent.json.gz")))]
+    asks = {f"plants:{code}": lambda get: read_plants(get(f"{code}/map.json.gz")),
+            **{f"holds:{code}:{side}:{tier}": heat(side, "KD", read_holds) for side in SIDES},
+            **{f"falls:{code}:{side}:{tier}": heat(side, "Deaths", read_falls) for side in SIDES},
+            f"agents:{code}": lambda get: read_agents(get(f"{code}/agent.json.gz"))}
+    return [Wanted(key, ask, code) for key, ask in asks.items()]
 
 
 GENERAL = [Wanted("spots", find_spots),
@@ -325,9 +327,10 @@ class Everyone:
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.path = Path(path or Path(config.DATA_DIR) / "vstats.json")
         self._get, self._sleep, self._lock = get, sleep, threading.Lock()
-        # [when, value] by what it is, when what didn't come was asked for, and
-        # until when the site is left alone.
-        self._kept: Dict[str, Any] = {"version": VERSION, "known": {}, "asked": {}, "rest": 0}
+        # The act it is about, [when, value] by what it is, when what didn't come was
+        # asked for, and until when the site is left alone.
+        self._kept: Dict[str, Any] = {"version": VERSION, "act": None, "known": {}, "asked": {},
+                                      "rest": 0}
         try:
             kept = json.loads(self.path.read_text())
             if kept["version"] == VERSION and set(kept) == set(self._kept):
@@ -349,6 +352,12 @@ class Everyone:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)
 
+    def _there(self, thing: Wanted) -> bool:
+        """Whether the site has it: nothing on a map that isn't played in this act.
+        As long as there is no list of those, it may have."""
+        read, played = self._kept["known"].get("maps", [0, {}])
+        return not (thing.code and read) or any(thing.code in maps for maps in played.values())
+
     def due(self, things: List[Wanted], renew: bool = True) -> List[Wanted]:
         """What to ask for now: what is missing, and with ``renew`` the oldest of what
         is old."""
@@ -356,7 +365,7 @@ class Everyone:
         if not config.VSTATS or now < kept["rest"]:
             return []
         read = {w.key: kept["known"].get(w.key, [0])[0] for w in things}
-        ask = [w for w in things if now - read[w.key] > FRESH
+        ask = [w for w in things if self._there(w) and now - read[w.key] > FRESH
                and now - kept["asked"].get(w.key, 0) > DAY]
         old = sorted((w for w in ask if read[w.key]), key=lambda w: read[w.key])
         return [w for w in ask if not read[w.key]] + (old[:RENEWED] if renew else [])
@@ -373,7 +382,12 @@ class Everyone:
                     self._sleep(PAUSE)
                 files += 1
                 return self._get(path if path.startswith("/") else f"/statistics/{act}/ALL/{path}")
+            if act != kept["act"]:              # with other maps
+                kept["act"] = act
+                kept["known"].get("maps", [0])[0] = 0
             for thing in self.due(things, renew):
+                if not self._there(thing):      # says the list that has just come
+                    continue
                 try:
                     kept["known"][thing.key] = [time.time(), thing.ask(get)]
                     kept["asked"].pop(thing.key, None)
