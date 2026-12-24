@@ -1118,6 +1118,11 @@ The measurements behind the rules are in `docs/coaching-design.md`.
 - `player_goals` is emptied from the public site state (`site_export._STATE_DROP`).
 - `coach.finding` names one condition that goes with the goal's stat, and only if it beats 95% of shuffles of the same games.
   Say "goes with", never "because of".
+- **A round plays inside the review** (`coach_view.WatchButton`), under the words about it, and one at a time.
+  Never open another message for it.
+  The review is not built again for that: `_as_it_is` sends its message back the way it is, with one more part (`PLAYING`).
+  Its picture stays the same upload, which Discord only does when the edit lists it by id *and* file name and the gallery names it as `attachment://`; a new upload would make it load again.
+  A posted review belongs to everyone, so a press there brings a private copy with the round in it.
 - `coach_moments` reads the saved replay (`round_replay`), says what happened and asks one question.
   It can't see aim or utility, so it never judges them.
 - The practice cues are `coach_view.CUES`, one line per goal stat.

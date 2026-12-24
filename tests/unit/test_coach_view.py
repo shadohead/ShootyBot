@@ -641,21 +641,42 @@ async def test_the_goal_buttons(db):
     assert coach_store.latest(db, ME).goal.stat == 'hs'
 
 
-async def test_a_round_opens_beside_the_review(db, monkeypatch):
-    build_replay = AsyncMock(return_value=(discord.ui.LayoutView(), []))
-    monkeypatch.setattr('replay_view.build_replay_message', build_replay)
+async def test_a_round_that_cannot_be_looked_up_leaves_the_review(db, monkeypatch):
+    play(db, 60)
+    rewatchable(db)
+    monkeypatch.setattr(coach_view.replay_video, 'available', lambda: False)
+    view, files = await coach_view.build_review('m59', ME, GUILD, CLIENT)
+    monkeypatch.setattr(coach_view, '_as_it_is', lambda message: (view, files))
+    db.client.get_replay.side_effect = RuntimeError('no luck')
     press = pressed()
-    await WatchButton('m59', 7).callback(press)
-    state = build_replay.await_args.args[0]
-    assert state == ('m59', 7)
-    assert press.followup.send.await_args.kwargs['ephemeral'] is True
+    await WatchButton('m59', 2).callback(press)
+    press.edit_original_response.assert_awaited_once_with(view=view, attachments=files)
+    parts = view.children[0].children
+    at = next(n for n, part in enumerate(parts) if part.id == coach_view.PLAYING)
+    assert "couldn't be made" in parts[at].content and 'Round 2' in parts[at - 1].children[0].content
+    assert 'Hide' not in labels(view)
+
+
+def test_a_round_the_review_no_longer_tells_of_goes_below_the_others(db):
+    """A posted review was made with the goal of that day."""
+    play(db, 60)
+    rewatchable(db)
+    view = review('m59')
+    for number in (1, 9):
+        coach_view._put_round(view, coach_view.ReplayState('m59', number),
+                              discord.ui.TextDisplay('the video'), hide=True)
+        assert labels(view).count('Hide') == (number == 1)
+    parts = view.children[0].children
+    assert [n for n, part in enumerate(parts) if part.id == coach_view.PLAYING] == [
+        max(n for n, part in enumerate(parts) if isinstance(part, discord.ui.Section)) + 1]
 
 
 MATCH_ID = '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f'
 
 
 @pytest.mark.parametrize('item', [
-    ReviewButton(MATCH_ID), WatchButton(MATCH_ID, 24), CoachButton('open', ME),
+    ReviewButton(MATCH_ID), WatchButton(MATCH_ID, 24), WatchButton(MATCH_ID, 24, hide=True),
+    CoachButton('open', ME),
     CoachButton('start', ME, 'mk2'), CoachButton('extend', ME, '12345'),
     GoalSelect(ME)],
     ids=lambda item: item.custom_id)
@@ -670,7 +691,8 @@ async def test_controls_come_back_after_a_restart(item):
 async def test_a_button_from_before_leads_to_the_same_round():
     """It had the moment in the round as well."""
     match = WatchButton.__discord_ui_compiled_template__.fullmatch(f'shooty:coach:watch:{MATCH_ID}:24:113')
-    assert (await WatchButton.from_custom_id(None, None, match)).state == (MATCH_ID, 24)
+    button = await WatchButton.from_custom_id(None, None, match)
+    assert button.state == (MATCH_ID, 24) and not button.hide
 
 
 # --- The pictures ------------------------------------------------------------
