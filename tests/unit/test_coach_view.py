@@ -356,6 +356,18 @@ def test_a_review_shows_form_and_what_stood_out(db):
     assert f'shooty:coach:go:work:{ME}:fdr' in controls(view)
 
 
+def test_a_review_has_a_line_about_unused_abilities(db, monkeypatch):
+    play(db, 30)
+    asked = MagicMock(return_value="-# **Omen's abilities:** 1.3 used a round")
+    monkeypatch.setattr(coach_view.ability_use, 'line', asked)
+    view = review('m29')
+    assert "**Omen's abilities:** 1.3 used" in shown(view)
+    (puuids, games, game), _ = asked.call_args
+    assert (puuids, len(games), game['match_id']) == (['mine'], 30, 'm29')
+    asked.side_effect = OSError('disk')                 # and does without it
+    assert "abilities" not in shown(review('m29')) and len(db.drawn) == 2
+
+
 def test_a_review_says_how_far_off_form_is(db):
     play(db, 200, analysed=False)
     play(db, 30, first=200, seed=2)

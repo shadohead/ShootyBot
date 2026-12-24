@@ -131,9 +131,10 @@ def _map(canvas: Canvas, ground: Ground, sheet: Sheet) -> None:
         scene.lines(mark.falls, colour)
     for name, at in sheet.sites:
         scene.letter(at, name)
+    for _, mark, colour in about:
+        scene.marks([at for _, at in mark.falls], colour, cross, _CROSS)
     names, taken = [], []
     for line, mark, colour in about:
-        scene.marks([at for _, at in mark.falls], colour, cross, _CROSS)
         if line.at:
             size, draw = (_SPIKE, _spike) if line.kind == PLANT else (_SIGHT, sight)
             scene.marks([line.at], colour, draw, size)
@@ -259,7 +260,7 @@ def _site(canvas: Canvas, site: Site, y: float) -> None:
 def render_match(match: Match, ground: Ground) -> bytes:
     """Where the spike went down in a match and what came of it, next to where we died
     early."""
-    canvas = Canvas(WIDE, TALL)
+    canvas = Canvas(WIDE, TALL, RECAP)
     look, d = canvas.look, canvas.d
     scene = Scene(ground, look, _SEEN, _whole(ground))
     scene.lines(match.falls, THEM)

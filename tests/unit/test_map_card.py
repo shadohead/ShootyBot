@@ -52,6 +52,17 @@ def test_each_thing_is_on_the_map_in_the_colour_of_its_line(ground):
         assert not any(has(picture, other, whole) for other in others)
 
 
+def test_the_crosses_of_one_place_dont_cover_the_mark_of_another(ground):
+    at = place(*maps.PLACES['Mid Top'])
+    hold = Sheet('Testmap', '', LINES[2:], MARKS[2:], SITES)
+    alone = opened(render(hold, ground))
+    both = opened(render(hold._replace(lines=hold.lines + LINES[1:2],
+                                       marks=hold.marks + (Mark(falls=((at, at),) * 3),)), ground))
+    x, y = map_card.Scene(ground, map_card.RECAP, 630, map_card._whole(ground)).at(at)
+    around = (x - 20, y - 20, x + 20, y + 20)
+    assert has(alone, OWN, around, 900) and has(both, OWN, around, 900)
+
+
 def test_the_source_stands_on_what_uses_its_numbers(ground):
     corner = (0, 580, 200, 630)
     for line, mark, credited in zip(LINES, MARKS, (True, False, True)):
