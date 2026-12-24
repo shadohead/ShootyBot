@@ -13,6 +13,7 @@ from threading import RLock
 import coach_store
 import match_failures
 import position_store
+import presence_notes
 import replay_store
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
 from round_replay import played_rounds
@@ -93,6 +94,7 @@ class DatabaseManager:
                 replay_store.init_schema(conn)
                 match_failures.init_schema(conn)
                 coach_store.init_schema(conn)
+                presence_notes.init_schema(conn)
 
                 # Users table
                 conn.execute("""
