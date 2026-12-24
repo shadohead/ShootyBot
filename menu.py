@@ -33,6 +33,7 @@ OWN: Dict[str, Page] = {
     'map': Page("Our maps", "🧭", "What to do on each map, and what everybody else does"),
     'board': Page("Leaderboard", "🥇", "This server, by any stat or gun"),
     'sessions': Page("Sessions", "📅", "Every time you played together, and how it went"),
+    'year': Page("My year", "🎆", "Your numbers, your titles and your partner in crime"),
     'accounts': Page("My accounts", "🔗", "Add or remove a Riot account"),
     'help': Page("How it works", "❓", "What the bot posts by itself, and the few commands"),
 }
