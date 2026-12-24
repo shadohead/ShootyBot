@@ -851,9 +851,9 @@ Rules that are easy to break:
   Each goes to whoever stands out most in it, and a player's two are about different things (`ALIKE`).
   Two players only share one when there is nothing else left to say of them (`ANYBODY`).
 - **To add an accolade, add a `Rule` to `award_rules` rather than branching.**
-  Measure its `usual` and `great` over real matches, so that it doesn't turn up every time, and draw its icon in `award_icons` under the same key.
+  Measure its `usual` and `great` over real matches, so that it doesn't turn up every time, and draw its icon in `award_icons` under the same key (`ALL_AWARD_KEYS` has every one there is).
   A key stays when its title changes, because the icon hangs on it.
-- **The title is the joke and the line under it the proof**, and both have to fit the card (`match_awards.ROOM`, about 19 letters).
+- **The title is the joke and the line under it the proof**, and both have to fit the card (`match_awards.ROOM`, about 20 letters).
   Where a name may not fit, give the words twice, the second time without it, and `_fitting` picks.
   `test_match_awards.py` measures every rule over random matches, and fails when one of them can't happen there.
 - **The squad's accolades tell of one round, one run or the match as a joke**, like a round won from three players down.

@@ -25,11 +25,11 @@ def test_a_heist_for_one_team_is_a_robbery_for_the_other():
     for rnd, (ours, theirs) in zip(replay['rounds'], ((1000, 2000), (800, 4000), (500, 5000))):
         rnd['buy'] = [(ours, 0)] * 5 + [(theirs, 0)] * 5
     red, blue = (Squad(Facts(replay), team, str) for team in ('red', 'blue'))
-    assert finds.heist(red) == (16_000, 'won one 16k poorer')
-    assert finds.robbed(blue) == (16_000, 'lost one 16k richer')
+    assert finds.heist(red) == (16_000, 'beat 16k more gear')
+    assert finds.robbed(blue) == (16_000, 'lost to 16k less gear')
     assert finds.heist(blue) is None                # they had more in the round they won
     replay['rounds'][1]['buy'] = None
-    assert finds.heist(red) == (5000, 'won one 5k poorer')
+    assert finds.heist(red) == (5000, 'beat 5k more gear')
 
 
 def test_pistol_rounds_flawless_rounds_and_runs():
@@ -39,7 +39,7 @@ def test_pistol_rounds_flawless_rounds_and_runs():
     assert finds.sweep(red) == (1, 'won both pistols') and finds.no_pistols(red)[0] == 0
     assert finds.no_pistols(blue) == (1, 'lost both pistols') and finds.sweep(blue)[0] == 0
     assert finds.untouched(red) == (4, '4 flawless rounds')
-    assert finds.run(blue) == (9, 'won 9 in a row') and finds.nap(red) == (9, 'lost 9 in a row')
+    assert finds.run(blue) == (9, '9-round win streak') and finds.nap(red) == (9, '9-round loss streak')
     assert finds.sweep(squad(game('r' * 12))) is None       # there was only one
 
 
@@ -67,15 +67,15 @@ def test_nobody_left_on_a_side_is_no_lead():
 
 def test_the_enemy_with_the_most_kills():
     raw = rounds(('blue', (5, 'blue2', 'red0'), (6, 'blue2', 'red1'), (7, 'red0', 'blue1')))
-    assert finds.reported(squad(raw)) == (2, ('their Sova got 2', 'their best got 2'))
+    assert finds.reported(squad(raw)) == (2, ('their 2-kill Sova', '2 kills by their best'))
 
 
 def test_a_whole_team_falls():
     raw = rounds(('red', *wipe('blue')),
                  ('blue', *((5 + k / 2, f'blue{k}', f'red{k}') for k in range(5))))
-    assert finds.strike(squad(raw)) == (0, '5 enemies in 20.0s')
+    assert finds.strike(squad(raw)) == (0, 'killed all 5 in 20.0s')
     assert finds.dominoes(squad(raw)) == (18, 'all 5 died in 2.0s')
-    assert finds.strike(squad(raw, 'blue')) == (18, '5 enemies in 2.0s')
+    assert finds.strike(squad(raw, 'blue')) == (18, 'killed all 5 in 2.0s')
 
 
 def test_the_explosion_is_no_strike():

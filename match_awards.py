@@ -17,15 +17,17 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 from award_player import Found, Player, Words
-from award_rules import ANYBODY, KIND, PERSONAL, RULES, SQUAD_RULES, Rule
-from award_squad import Squad, effort
+from award_rules import ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES, SQUAD_RULES, Rule
+from award_squad import Squad
 from match_facts import Facts
 from replay_chart import _font
 
 LEAD_BONUS = 0.25               # for being the only one with the best number
 EACH = 2                        # accolades for a player, and for the whole squad
-ROOM = 312                      # pixels the card has for a title, and for the line under it
-TITLE, LINE = (33, True), (30, False)   # their size, and whether they are bold
+# What the card has for an accolade: how wide a title and a line may be in pixels,
+# and the size of each and whether it is bold.
+ROOM = 282
+TITLE, LINE = (25, True), (27, False)
 
 
 class Award(NamedTuple):
@@ -35,16 +37,14 @@ class Award(NamedTuple):
     mark: str = "🏅"            # for a recap without a picture
 
 
-def _fitting(words: Words, font: Tuple[int, bool]) -> str:
-    """The first wording there is room for, or else the shortest."""
+def _fitting(words: Words) -> str:
+    """The first wording of a line there is room for, or else the last."""
     options = (words,) if isinstance(words, str) else words
-    return next((text for text in options if _font(*font).getlength(text) <= ROOM), options[-1])
+    return next((text for text in options if _font(*LINE).getlength(text) <= ROOM), options[-1])
 
 
 def _award(rule: Rule, words: Words, agent: str = "") -> Award:
-    titles = (rule.title,) if isinstance(rule.title, str) else rule.title
-    return Award(rule.key, _fitting(tuple(title.format(agent=agent) for title in titles), TITLE),
-                 _fitting(words, LINE), rule.mark)
+    return Award(rule.key, rule.title.format(agent=agent), _fitting(words), rule.mark)
 
 
 def _counted(facts: Facts, rules: Iterable[Rule], who: Dict[Any, Any]
@@ -88,7 +88,7 @@ def _personal(players: Dict[int, Player]) -> List[Offer]:
     offers = []
     for rank, (key, title, find, least) in enumerate(PERSONAL):
         found = {i: find(p) for i, p in players.items()}
-        offers.append(Offer(False, [(.4 - .05 * rank, i, Award(key, title, _fitting(words, LINE)))
+        offers.append(Offer(False, [(.4 - .05 * rank, i, Award(key, title, _fitting(words)))
                                     for i, (value, words) in found.items() if value >= least]))
     return offers
 
@@ -155,5 +155,5 @@ def _of_the_squad(squad: Squad) -> Tuple[Award, ...]:
     first = next((one for one in ranked if not one[1].tease), None)
     given = [_award(rule, words) for _, rule, words in ([first] if first else [])
              + [one for one in ranked if one is not first]]
-    together = Award("team:effort", "Team effort", effort(squad)[1], "💪")
+    together = _award(ANY_SQUAD, ANY_SQUAD.find(squad)[1])
     return tuple(given + [together] if first else [together] + given)[:EACH]

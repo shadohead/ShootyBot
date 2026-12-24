@@ -8,7 +8,8 @@ import pytest
 
 import match_awards
 from award_player import Player
-from award_rules import ALIKE, KIND, PERSONAL, RULES, SQUAD_RULES
+from award_rules import (ALIKE, ALL_AWARD_KEYS, ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES,
+                         SQUAD_RULES)
 from award_squad import Squad
 from match_awards import (EACH, LINE, ROOM, TITLE, _award, _fitting, _of_the_squad,
                           accolades)
@@ -326,27 +327,26 @@ def test_every_accolade_can_happen(told):
 def test_there_is_room_for_every_line(told):
     """However long a name is: then there are words without it, never half a name."""
     for key, words in told:
-        text = _fitting(words, LINE)
+        text = _fitting(words)
         assert wide(text, LINE) <= ROOM, (key, text)
         assert '{' not in text and '  ' not in text and WIDEST not in text
 
 
 def test_there_is_room_for_every_title():
-    for rule in (*RULES, *SQUAD_RULES):
+    for rule in (*RULES, *ANYBODY, *SQUAD_RULES, ANY_SQUAD):
         for agent in ALL_AGENTS:
             title = _award(rule, 'words', agent).title
             assert wide(title, TITLE) <= ROOM and '{' not in title, title
     assert all(wide(title, TITLE) <= ROOM for _, title, *_ in PERSONAL)
     real = next(rule for rule in RULES if rule.key == 'real_agent')
-    assert [_award(real, '', agent).title for agent in ('Omen', 'Brimstone')] == [
-        'The real Omen', 'Real Brimstone']
+    assert _award(real, '', 'Brimstone').title == 'The real Brimstone'
 
 
 def test_a_name_is_used_when_there_is_room():
     words = ('12 kills on Bo', '12 kills on one foe')
-    assert _fitting(words, LINE) == words[0]
-    assert _fitting((f'12 kills on {WIDEST}', words[1]), LINE) == words[1]
-    assert _fitting('only one way to say it', LINE) == 'only one way to say it'
+    assert _fitting(words) == words[0]
+    assert _fitting((f'12 kills on {WIDEST}', words[1])) == words[1]
+    assert _fitting('only one way to say it') == 'only one way to say it'
 
 
 def test_a_number_never_follows_a_name(told):
@@ -358,7 +358,7 @@ def test_a_number_never_follows_a_name(told):
 
 def test_one_is_never_many(told):
     for _, words in told:
-        text = _fitting(words, LINE)
+        text = _fitting(words)
         assert not re.search(r'(?<![\d.,-])1 ([a-z-]+ )?(kills|rounds|times|deaths|assists|enemies|'
                              r'hits|credits|guns|heads|points|trades|abilities|buys)\b', text), text
 
@@ -369,15 +369,18 @@ def test_keys_and_titles_are_all_different():
     titles = [rule.title for rule in rules] + [title for _, title, *_ in PERSONAL]
     assert len(set(keys)) == len(keys) and len(set(titles)) == len(titles)
     assert {key for alike in ALIKE for key in alike} <= {*keys}
+    assert ALL_AWARD_KEYS == {*keys, 'support', 'team:effort'}
     assert all(rule.great > rule.usual and rule.mark for rule in rules)
 
 
 @pytest.mark.parametrize('seed', range(12))
 def test_everyone_gets_two_in_any_match(seed):
+    """And nothing that icons don't know of, because they go by these keys."""
     facts = Facts(build(lively(seed)))
     for team, squad in (('red', RED), ('blue', [5, 7])):
         given = accolades(facts, team, squad, named)
         assert {len(theirs) for theirs in given.values()} == {EACH}
+        assert {award.key for theirs in given.values() for award in theirs} <= ALL_AWARD_KEYS
         assert not TEASES & {given[i][0].key for i in squad}
         assert given[None][0].key not in SQUAD_TEASES
         assert all(set(AGENTS) & set(a.title.split()) for i in squad for a in given[i]
