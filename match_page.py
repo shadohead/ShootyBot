@@ -15,7 +15,7 @@ from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional
 
 from match_card import (GOLD, PAD, SMALL, STRIP, WIDTH, Art, Columns, face, rounds_strip)
-from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesis, support)
+from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesis, support, together)
 from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tint)
 from round_replay import KEY_WEIGHT, SWING_LEAD, Story, key_rounds
 
@@ -341,27 +341,20 @@ _SUPPORT = (("Openings", "won - lost", 580), ("Trades", "made", 760), ("Deaths",
 
 def _team(page: Page) -> BytesIO:
     sheet, facts = _Sheet(), page.facts
-    helped = {i: support(facts, i) for i in page.ours + page.theirs}
-    known = facts.complete or bool(facts.kills)
+    helped = {i: support(facts, i) for i in page.ours}
+    known = facts.kills_known
+    ours, theirs = (together(facts, facts.team[players[0]] if players else None)
+                    for players in (page.ours, page.theirs))
 
-    def total(players, field) -> int:
-        return sum(getattr(helped[i], field) for i in players)
-
-    def traded(players) -> Optional[float]:
-        chances_to = total(players, "deaths_traded") + total(players, "deaths_left")
-        return 100 * total(players, "deaths_traded") / chances_to if known and chances_to else None
-
-    def assists(players) -> Optional[int]:
-        values = [facts.lines[i].assists for i in players]
-        return None if None in values else sum(values)
+    def share(traded) -> Optional[float]:
+        return 100 * traded.won / traded.of if traded and traded.of else None
     sheet.text(PAD, sheet.y + 18, "Us", 32, True, US)
     sheet.text(WIDTH - PAD, sheet.y + 18, "Them", 32, True, THEM, "rm")
     sheet.y += 36
-    _versus(sheet, "Opening duels won", *(total(p, "openings_won") if known else None
-                                          for p in (page.ours, page.theirs)))
-    _versus(sheet, "Deaths a teammate traded", traded(page.ours), traded(page.theirs),
+    _versus(sheet, "Opening duels won", ours.openings, theirs.openings)
+    _versus(sheet, "Deaths a teammate traded", share(ours.traded), share(theirs.traded),
             lambda v: f"{v:.0f}%")
-    _versus(sheet, "Assists", assists(page.ours), assists(page.theirs))
+    _versus(sheet, "Assists", ours.assists, theirs.assists)
     sheet.y += 16
 
     for first, second, x in _SUPPORT:

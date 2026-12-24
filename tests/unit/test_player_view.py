@@ -17,7 +17,7 @@ import trend_view
 from commands.menu_commands import MenuCommands
 from config import VALORANT_WEAPONS
 from database import DatabaseManager
-from match_awards import awards
+from match_awards import accolades
 from match_facts import Facts
 from menu import Place
 from player_card import Rank
@@ -230,8 +230,9 @@ async def test_awards_are_those_of_the_match_cards(db):
     raw = game("rrbrrbrrrrbrrrrr")
     replay = build(raw)
     match = Facts(replay)
-    given = awards(match, match.ranked("red"), match.agent.__getitem__)
-    who, won = next((i, a) for i, a in given.items() if a.key != "support")
+    given = accolades(match, "red", match.ranked("red"), match.agent.__getitem__)
+    who, won = next((i, both) for i, both in given.items() if i is not None and len(both) == 2
+                    and "support" not in {award.key for award in both})
     puuid = replay["players"][who][0]
     play(db, 3, puuid=puuid, guns={"Vandal": 5})
     db.client.get_all_linked_accounts.side_effect = lambda user: [
@@ -239,11 +240,11 @@ async def test_awards_are_those_of_the_match_cards(db):
     for match_id in ("m0", "m1"):
         replay_store.record(db, match_id, raw)
     await card("arsenal")
-    assert db.drawn[0][1][-2] == [(won.title, 2, won.text)]
+    assert db.drawn[0][1][-2] == [(award.title, 2, award.text) for award in won]
     # The third game has no replay yet, and is looked for again once it has.
     replay_store.record(db, "m2", raw)
     await card("arsenal")
-    assert db.drawn[1][1][-2] == [(won.title, 3, won.text)]
+    assert db.drawn[1][1][-2] == [(award.title, 3, award.text) for award in won]
 
 
 # ---------------------------------------------------------------------------

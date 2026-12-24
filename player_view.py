@@ -27,7 +27,7 @@ import trends
 from config import VALORANT_WEAPONS
 from data_manager import data_manager
 from database import database_manager
-from match_awards import Award, awards
+from match_awards import Award, accolades
 from match_card import printable
 from match_facts import Facts
 from menu import Place
@@ -181,16 +181,17 @@ def _backdrop(player: Player) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=512)
-def _awards_of(match_id: str) -> Dict[str, Award]:
-    """Blocking. The awards of a match's card, by PUUID. Raises LookupError
+def _awards_of(match_id: str) -> Dict[str, Tuple[Award, ...]]:
+    """Blocking. What was on a match's card about everyone, by PUUID. Raises LookupError
     without a saved replay, so that one is looked for again next time."""
     replay = replay_store.load(database_manager, match_id)
     if replay is None:
         raise LookupError(match_id)
     match, given = Facts(replay), {}
     for team in set(match.team):
-        for i, award in awards(match, match.ranked(team), match.agent.__getitem__).items():
-            given[replay["players"][i][0]] = award
+        for i, theirs in accolades(match, team, match.ranked(team), match.agent.__getitem__).items():
+            if i is not None:
+                given[replay["players"][i][0]] = theirs
     return given
 
 
@@ -200,12 +201,13 @@ def _tally(games: Sequence[dict]) -> List[Tuple[str, int, str]]:
     last = {}
     for game in games:
         try:
-            award = _awards_of(game["match_id"]).get(game["puuid"])
+            theirs = _awards_of(game["match_id"]).get(game["puuid"], ())
         except LookupError:
             continue
-        if award and award.key != "support":        # everyone else's leftovers
-            times[award.title] += 1
-            last[award.title] = award.text
+        for award in theirs:
+            if award.key != "support":              # everyone else's leftovers
+                times[award.title] += 1
+                last[award.title] = award.text
     return [(title, n, last[title]) for title, n in times.most_common(AWARDS)]
 
 

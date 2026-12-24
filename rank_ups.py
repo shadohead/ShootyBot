@@ -2,19 +2,18 @@
 
 Henrik publishes everyone's rank history on its own, often minutes apart, and
 a recap goes out as soon as the first of the squad has the match in theirs.
-Whoever doesn't is asked about again, and joins the posted recap if the match
-turns out to have promoted them.
+Whoever doesn't is asked about again, and gets their badge on the posted recap
+if the match turns out to have promoted them.
 """
 
 import asyncio
 import logging
-from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 
 import discord
 
 import recap_message
-from match_squad import called
+from match_squad import called, puuid_of
 from utils import SEND_ERRORS, log_error
 from valorant_client import get_player_rank, rank_emoji, valorant_client
 
@@ -83,6 +82,11 @@ async def check(squad: List[Dict[str, Any]],
     return promoted, pending
 
 
+def by_puuid(squad: List[Dict[str, Any]], promoted: Ranks) -> Dict[str, Optional[str]]:
+    """The same ranks by who has them in the match."""
+    return {puuid_of(dm): promoted[dm['member'].id] for dm in squad if dm['member'].id in promoted}
+
+
 def told(squad: List[Dict[str, Any]], promoted: Ranks) -> str:
     """Who ranked up, and from where to where."""
     lines = []
@@ -93,25 +97,33 @@ def told(squad: List[Dict[str, Any]], promoted: Ranks) -> str:
             ranks = " → ".join(filter(None, (
                 before, after and f"{rank_emoji(after)} **{after}**")))
             lines.append(f"**{called(dm)}**" + (f": {ranks}" if after else ""))
-    return recap_message.section(TITLE, "\n".join(lines))
+    return "\n".join(lines)
 
 
-async def follow_up(messages: List[discord.Message], squad: List[Dict[str, Any]], match_id: str,
-                    promoted: Ranks, pending: List[Dict[str, Any]]) -> None:
-    """Ask again about whoever's history didn't have the match when the recap
-    was posted, and add the rank-ups that turn up to it."""
-    promoted = dict(promoted)
+async def follow_up(messages: List[discord.Message], recap) -> None:
+    """Ask again about whoever's history didn't have the match when the ``recap``
+    (``match_recap.Recap``) was posted, and show the rank-ups that turn up on it."""
+    promoted, pending = dict(recap.rank_ups), recap.pending
+    match_id, untold = recap.match_id, False
     try:
         for _ in range(RETRIES):
             await asyncio.sleep(RETRY_SECONDS)
-            found, pending = await check(pending, match_id)
-            if found:
-                promoted.update(found)
-                logging.info(f"{len(found)} late rank-up(s) for match {match_id}")
+            if pending:
+                found, pending = await check(pending, match_id)
+                if found:
+                    logging.info(f"{len(found)} late rank-up(s) for match {match_id}")
+                    promoted.update(found)
+                    untold = True
+            if untold:
+                try:
+                    now = await recap.promoting(promoted)
+                except Exception as e:      # it is drawn again next time
+                    log_error(f"drawing the rank-ups of match {match_id}", e)
+                    continue
+                untold = False
                 for message in messages:
                     try:
-                        await recap_message.change(message, partial(
-                            recap_message.put_rank_ups, text=told(squad, promoted)))
+                        await recap_message.change(message, now.put_on)
                     except SEND_ERRORS as e:
                         log_error(f"adding rank-ups to a recap of match {match_id}", e)
             if not pending:

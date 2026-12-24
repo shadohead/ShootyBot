@@ -1,8 +1,10 @@
 """The pictures of a match recap: the whole match at a glance.
 
-The map and the result, who won every round and how, and the squad with the
-numbers people look for and an award each. They are made to be read on a phone,
-where they are about 390 pixels wide, so nothing here is smaller than ``SMALL``.
+The map and the result, who won every round and how, the squad with the numbers
+people look for and what the coach says, and the wall: what everyone did well.
+Each of these is a section of its own (``SECTIONS``). They are made to be read on
+a phone, where they are about 390 pixels wide, so nothing here is smaller than
+``SMALL``, but for a few labels.
 
 On a computer Discord shrinks a picture until it fits in ``SHOWN``. A tall card
 would come out a third of its size there, so it is cut into wide ones that go
@@ -18,10 +20,11 @@ import math
 import unicodedata
 from functools import lru_cache
 from io import BytesIO
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from match_awards import Award
-from match_facts import Facts, Flow
+from award_icons import award_icon
+from match_awards import Accolades, Award
+from match_facts import Facts, Flow, Support, Together
 from replay_chart import (BG, CHIP, INK, INK2, THEM, TONES, US, _fit, _font, _tint, drawable)
 
 WIDTH = 1080
@@ -29,11 +32,17 @@ PAD = 40
 INNER = WIDTH - 2 * PAD
 SMALL = 26                      # about 9.5 px on a phone
 HEAD = 336                      # the painting with the result on it
-FACE = 84
-ROW, NOTE, GAP = 104, 38, 8     # a player's row, a coach's line in it, between two rows
+FACE, ROW = 84, 104             # a player's portrait and row, with a second line
+LOW_FACE, LOW_ROW = 50, 62      # and without one
+NOTE, GAP = 38, 8               # a coach's line in a row, between two rows
+REACHED = 2 * NOTE + 14         # and what a goal that was reached takes
 SHOWN = 600, 350                # the most room Discord gives one picture on a computer
 TALLEST = WIDTH * SHOWN[1] // SHOWN[0]      # what still gets all of the width
 EDGE = 20                       # above and below what is on a panel
+# The wall: a tile's head, an accolade, below the last one, between two tiles
+TILE_HEAD, ACCOLADE, TILE_FOOT, TILE_GAP = 54, 64, 8, 10
+ICON = 52
+LONG_WORD = 12                  # letters
 GOLD = (250, 199, 72)           # the best in the squad
 WORK = (236, 131, 60)           # something to work on
 # The columns: name, and where it is centred
@@ -126,11 +135,12 @@ def _spread(blocks: Sequence[Block]) -> List[Tuple[int, int]]:
         top = blocks[first][0]
         return blocks[end - 1][1] - top + (2 * EDGE if top else EDGE)
 
-    # From the last block up: how many panels, the tallest of them, and the slices.
+    # From the last block up: how many panels, how uneven they are, and the slices.
+    # The squares of the heights, as one tall panel says nothing of the others.
     best: Dict[int, Tuple[int, int, tuple]] = {len(blocks): (0, 0, ())}
     for first in reversed(range(len(blocks))):
         best[first] = min(
-            (best[end][0] + 1, max(best[end][1], tall(first, end)), ((first, end), *best[end][2]))
+            (best[end][0] + 1, best[end][1] + tall(first, end) ** 2, ((first, end), *best[end][2]))
             for end in range(first + 1, len(blocks) + 1)
             if end == first + 1 or tall(first, end) <= TALLEST)
     return list(best[0][2])
@@ -300,11 +310,14 @@ def hero(image, portrait, middle: float, tall: int, mirrored: bool = False) -> N
 
 
 def head(image, d, splash, portrait, above: str, outcome: str, us: int, them: int,
-         below: str) -> None:
-    """The top of a card: how it ended, over the map and the best player's agent."""
+         below: str, beside: str = "") -> None:
+    """The top of a card: how it ended, over the map and the best player's agent.
+    ``beside`` goes in small letters behind what is ``above``."""
     scenery(image, splash, HEAD)
     hero(image, portrait, WIDTH - PAD - 150, HEAD)
     d.text((PAD, 52), above.upper(), font=_font(34, True), fill=INK2, anchor="lm")
+    d.text((PAD + d.textlength(above.upper(), font=_font(34, True)) + 22, 54), beside,
+           font=_font(SMALL), fill=INK, anchor="lm")
     words, font = _fit(d, outcome, 84, 660, True, 60)
     d.text((PAD - 4, 122), words, font=font, fill=INK, anchor="lm")
     x = PAD - 2
@@ -388,11 +401,32 @@ def note_mark(mark: str, tone: str, played: float, reached: bool, size: int = 28
     return image.resize((size, size), Image.LANCZOS)
 
 
+def _tall(note) -> int:
+    """How much of a row a coach's note takes."""
+    return REACHED if note.cheer else NOTE
+
+
 def _note(image, d, left: int, y: int, note) -> None:
-    """One line from the coach (``coach_recap.Note``)."""
-    mark = note_mark(note.mark, note.tone, note.played, bool(note.cheer))
+    """One note from the coach (``coach_recap.Note``), its first line around ``y``.
+    A goal that was reached is something to celebrate."""
+    right = WIDTH - PAD - 20
+    mark = note_mark(note.mark, note.tone, note.played, bool(note.cheer), 48 if note.cheer else 28)
+    if note.cheer:
+        top = y - NOTE // 2 + 5
+        d.rounded_rectangle((left - 14, top, right + 8, top + REACHED - 10), 10,
+                            fill=_tint(TONES["good"], .32))
+        y = top + 22
+        image.paste(mark, (left - 2, top + (REACHED - 10 - mark.height) // 2), mark)
+        left += 62
+        d.text((left, y), "Goal reached!", font=_font(28, True), fill=INK, anchor="lm")
+        beside = left + d.textlength("Goal reached!", font=_font(28, True)) + 16
+        for x, below, text in ((beside, 0, note.text),
+                               (left, NOTE - 2, note.cheer[0].upper() + note.cheer[1:])):
+            text, font = _fit(d, text, SMALL, right - x, False, SMALL)
+            d.text((x, y + below), text, font=font, fill=INK, anchor="lm")
+        return
     image.paste(mark, (left - 4, y - mark.height // 2), mark)
-    left, right = left + 34, WIDTH - PAD - 20
+    left += 34
     if note.aside:
         ended = note.played >= 1
         font = _font(SMALL, ended)
@@ -403,67 +437,238 @@ def _note(image, d, left: int, y: int, note) -> None:
     d.text((left, y), text, font=font, fill=INK, anchor="lm")
 
 
-def _award(d, award: Award, left: float, y: float) -> None:
-    title = _font(SMALL, True)
-    wide = d.textlength(award.title, font=title) + 28
-    d.rounded_rectangle((left, y - 20, left + wide, y + 20), 8, fill=_tint(US, .5))
-    d.text((left + 14, y), award.title, font=title, fill=INK, anchor="lm")
-    text, font = _fit(d, award.text, 28, WIDTH - PAD - 20 - left - wide - 16, False, SMALL)
-    d.text((left + wide + 16, y), text, font=font, fill=INK, anchor="lm")
+def _badge_width(d, words: str) -> float:
+    return d.textlength(words, font=_font(SMALL - 2, True)) + 52
 
 
-def row(image, d, y: int, name: str, agent: str, line, best, under: Callable[[float, float], None],
-        notes: Sequence, art: Art, usual=None, aside: str = "") -> int:
-    """A player: their numbers, what ``under`` draws from a point on below their
-    name, their ``usual`` numbers next to that and the coach's lines. ``aside``
-    goes behind the name. Returns where the next one goes."""
-    tall = ROW + NOTE * len(notes)
+def _promoted(d, x: float, y: float, words: str) -> None:
+    """The badge of who ranked up with this match."""
+    d.rounded_rectangle((x, y - 20, x + _badge_width(d, words), y + 20), 8,
+                        fill=_tint(TONES["good"], .55))
+    d.polygon([(x + 12, y + 8), (x + 32, y + 8), (x + 22, y - 9)], fill=INK)
+    d.text((x + 40, y), words, font=_font(SMALL - 2, True), fill=INK, anchor="lm")
+
+
+def row(image, d, y: int, name: str, agent: str, line, best, notes: Sequence, art: Art,
+        under: Optional[Callable[[float, float], None]] = None, usual=None, aside: str = "",
+        promoted: str = "") -> int:
+    """A player: their numbers and the coach's lines. ``under`` draws something from a
+    point on below their name, and next to that go their ``usual`` numbers. Without
+    it the row is a low one. ``aside`` goes behind the name, or the rank they were
+    just ``promoted`` to. Returns where the next one goes."""
+    high, size = (ROW, FACE) if under else (LOW_ROW, LOW_FACE)
+    tall = high + sum(map(_tall, notes))
     d.rounded_rectangle((PAD, y, WIDTH - PAD, y + tall), 10, fill=CHIP)
     d.rounded_rectangle((PAD, y, PAD + 8, y + tall), 4, fill=US)
-    portrait = face(art, agent, FACE)
-    image.paste(portrait, (PAD + 22, y + (ROW - FACE) // 2), portrait)
-    left = PAD + 22 + FACE + 22
-    first, second = y + 32, y + 75
+    portrait = face(art, agent, size)
+    image.paste(portrait, (PAD + 22, y + (high - size) // 2), portrait)
+    left = PAD + 22 + size + 22
+    first = y + (32 if under else high // 2)
     small = _font(SMALL - 2)
-    room = NAME_END - left - (d.textlength(aside, font=small) + 12 if aside else 0)
+    room = NAME_END - left
+    if promoted or aside:
+        room -= 12 + (_badge_width(d, promoted) if promoted else d.textlength(aside, font=small))
     text, font = _fit(d, name, 34, room, True, SMALL)
     d.text((left, first), text, font=font, fill=INK, anchor="lm")
-    d.text((left + d.textlength(text, font=font) + 12, first + 2), aside, font=small, fill=INK2,
-           anchor="lm")
+    behind = left + d.textlength(text, font=font) + 12
+    if promoted:
+        _promoted(d, behind, first, promoted)
+    else:
+        d.text((behind, first + 2), aside, font=small, fill=INK2, anchor="lm")
     _numbers(d, first, line, best)
     if usual:
-        _numbers(d, second, usual, {}, SMALL, INK2)
-    under(left, second)
-    for k, note in enumerate(notes):
-        _note(image, d, left, y + ROW + 12 + k * NOTE, note)
+        _numbers(d, y + 75, usual, {}, SMALL, INK2)
+    if under:
+        under(left, y + 75)
+    at = y + high + 12
+    for note in notes:
+        _note(image, d, left, at, note)
+        at += _tall(note)
     return y + tall + GAP
 
 
-def render_card(facts: Facts, played: Flow, squad: List[int], names: Dict[int, str],
-                given: Dict[int, Award], notes: Dict[int, Sequence], art: Art) -> List[Panel]:
-    """The panels of a match. Their first block is how it went, and then there is
-    one for each of ``squad``: the players to show, best first, by index in the
-    replay. ``notes`` are the coach's lines (``coach_recap.Note``), for whoever
-    has some."""
-    from PIL import Image, ImageDraw
-    image = Image.new("RGB", (WIDTH, 5000), BG)     # cut to what was used
-    d = ImageDraw.Draw(image)
-    head(image, d, art.splash, art.portrait, str(facts.replay["map"] or "Unknown map"),
-         OUTCOME[played.won], played.us, played.them, played.story)
-    rounds_strip(image, d, facts.replay, played, HEAD + 6, Columns(played))
-    y = HEAD + 6 + STRIP
-    blocks = [(0, y)]
+# ---------------------------------------------------------------------------
+# The wall
+# ---------------------------------------------------------------------------
 
-    lines = {i: facts.lines[i] for i in squad}
-    best = best_of(lines.values())
+class Tile(NamedTuple):
+    name: str
+    agents: Sequence[str]       # one, or a whole squad's
+    accolades: Sequence[Award]
+    everyone: bool = False      # what the squad did together
+
+
+def _shortened(d, text: str, width: float):
+    """The text and font that fit ``width``: a little smaller first, then with fewer
+    words. Only a very long one, which is somebody's name, is cut itself."""
+    fitting, font = _fit(d, text, SMALL, width, False, SMALL - 2)
+    if fitting != text:
+        whole = fitting[:-1].rsplit(" ", 1)[0]
+        if len(text[len(whole):].split()[0]) <= LONG_WORD:
+            fitting = whole + "…"
+    return fitting, font
+
+
+def _tile(image, d, x: int, y: int, wide: int, tall: int, tile: Tile, art: Art) -> None:
+    """What one player did well, or everyone together: below each other, or next to
+    each other on a tile as ``wide`` as the wall."""
+    squad = tile.everyone
+    d.rounded_rectangle((x, y, x + wide, y + tall), 14,
+                        fill=_tint(GOLD, .34) if squad else _tint(US, .32))
+    left, size = x + 14, 40
+    for agent in tile.agents:
+        portrait = face(art, agent, size)
+        image.paste(portrait, (left, y + 9), portrait)
+        left += 26 if squad else size
+    left += 26 if squad else 12
+    text, font = _fit(d, tile.name, 28, x + wide - 14 - left, True, SMALL - 2)
+    d.text((left, y + 29), text, font=font, fill=INK, anchor="lm")
+    across = (wide + TILE_GAP) // 2 if wide == INNER else 0     # the second one below a tile
+    for k, award in enumerate(tile.accolades):
+        left = x + 14 + k * across
+        top = y + TILE_HEAD + (0 if across else k * ACCOLADE)
+        icon = award_icon(award.key, ICON)
+        image.paste(icon, (left, top + 4), icon)
+        room = (across - TILE_GAP if across else wide) - 14 - ICON - 14 - 14
+        left += ICON + 14
+        text, font = _fit(d, award.title, 30, room, True, SMALL)
+        d.text((left, top + 15), text, font=font, fill=INK if squad else GOLD, anchor="lm")
+        text, font = _shortened(d, award.text, room)
+        d.text((left, top + 45), text, font=font, fill=INK, anchor="lm")
+
+
+def wall(image, d, y: int, tiles: Sequence[Tile], art: Art) -> int:
+    """Two tiles next to each other, and one that is left over as wide as both.
+    Returns where the wall ends."""
+    half = (INNER - TILE_GAP) // 2
+    for k in range(0, len(tiles), 2):
+        pair = tiles[k:k + 2]
+        most = max(len(tile.accolades) for tile in pair) if len(pair) == 2 else 1
+        tall = TILE_HEAD + ACCOLADE * most + TILE_FOOT
+        for n, tile in enumerate(pair):
+            _tile(image, d, PAD + n * (half + TILE_GAP), y, half if len(pair) == 2 else INNER,
+                  tall, tile, art)
+        y += tall + TILE_GAP
+    return y - TILE_GAP
+
+
+# ---------------------------------------------------------------------------
+# The card, section by section
+# ---------------------------------------------------------------------------
+
+class Scene(NamedTuple):
+    """Everything a card shows. Players are indexes in the replay."""
+    facts: Facts
+    played: Flow
+    squad: List[int]                    # whom to show, best first
+    names: Dict[int, str]
+    accolades: Accolades
+    notes: Mapping[int, Sequence]       # the coach's lines (``coach_recap.Note``)
+    art: Art
+    support: Mapping[int, Support]      # opening duels and trades, empty when unknown
+    us: Together                        # the whole team in numbers, and the other one
+    them: Together
+    kind: str = ""                      # the mode, and how long it took
+    promoted: Mapping[int, Optional[str]] = {}      # who ranked up, and to what if it is known
+
+    def tiles(self) -> List[Tile]:
+        """The wall, the squad's own tile last."""
+        agent = self.facts.agent
+        everyone = [Tile(self.names[i], [agent[i]], self.accolades.get(i, ())) for i in self.squad]
+        everyone.append(Tile("The whole squad", [agent[i] for i in self.squad],
+                             self.accolades.get(None, ()), True))
+        return [tile for tile in everyone if tile.accolades]
+
+
+def _result(image, d, y: int, scene: Scene) -> List[Block]:
+    replay, played, art = scene.facts.replay, scene.played, scene.art
+    head(image, d, art.splash, art.portrait, str(replay["map"] or "Unknown map"),
+         OUTCOME[played.won], played.us, played.them, played.story, scene.kind)
+    rounds_strip(image, d, replay, played, HEAD + 6, Columns(played))
+    return [(y, HEAD + 6 + STRIP)]
+
+
+def _result_in_words(scene: Scene) -> List[str]:
+    replay, played = scene.facts.replay, scene.played
+    lines = [f"{OUTCOME[played.won].capitalize()} {played.us}-{played.them} on "
+             f"{replay['map'] or 'an unknown map'}" + (f", {scene.kind}" if scene.kind else ""),
+             played.story]
+    ended = dict(ENDINGS)
+    for part in played.parts:
+        rounds = zip(played.results[part.first - 1:part.last], replay["rounds"][part.first - 1:])
+        lines.append(f"{part.name or 'Rounds'} {part.us}-{part.them}: " + ", ".join(
+            {True: "won", False: "lost", None: "drawn"}[won]
+            + (f" ({ended[rnd['end']].lower()})" if rnd["end"] in ended else "")
+            for won, rnd in rounds))
+    return ["\n".join(filter(None, lines))]
+
+
+def _scoreboard(image, d, y: int, scene: Scene) -> List[Block]:
+    """A block for each player."""
+    facts, blocks = scene.facts, []
+    best = best_of([facts.lines[i] for i in scene.squad])
     top = y + EDGE
     table_head(d, top + 14)
     y = top + 36
-    for i in squad:
-        def under(left: float, at: float, award: Optional[Award] = given.get(i)) -> None:
-            if award:
-                _award(d, award, left, at)
-        y = row(image, d, y, names[i], facts.agent[i], lines[i], best, under, notes.get(i, ()), art)
+    for i in scene.squad:
+        y = row(image, d, y, scene.names[i], facts.agent[i], facts.lines[i], best,
+                scene.notes.get(i, ()), scene.art,
+                promoted=(scene.promoted[i] or "Rank up") if i in scene.promoted else "")
         blocks.append((top, y - GAP))
         top = y
+    return blocks
+
+
+def _scoreboard_in_words(scene: Scene) -> List[str]:
+    words = []
+    for i in scene.squad:
+        line = scene.facts.lines[i]
+        numbers = ["/".join("-" if n is None else str(n)
+                            for n in (line.kills, line.deaths, line.assists))]
+        numbers += [text.format(n) for n, text in (
+            (line.acs, "{} ACS"), (line.hs, "{}% headshots"), (line.kast, "{}% KAST"))
+            if n is not None]
+        if i in scene.promoted:
+            rank = scene.promoted[i]
+            numbers.append(f"ranked up to {rank}" if rank else "ranked up")
+        words.append("\n".join((
+            f"{scene.names[i]} ({scene.facts.agent[i]}): {', '.join(numbers)}",
+            *(note.words() + (f": {note.cheer}" if note.cheer else "")
+              for note in scene.notes.get(i, ())))))
+    return words
+
+
+def _praise(image, d, y: int, scene: Scene) -> List[Block]:
+    tiles = scene.tiles()
+    return [(y + EDGE, wall(image, d, y + EDGE, tiles, scene.art))] if tiles else []
+
+
+def _praise_in_words(scene: Scene) -> List[str]:
+    lines = [f"{tile.name}: " + ". ".join(f"{award.title}, {award.text}" for award in tile.accolades)
+             for tile in scene.tiles()]
+    return ["\n".join(lines)] if lines else []
+
+
+# From top to bottom. Each draws from a height on and returns its blocks, and says
+# the same in words, with a text for each block.
+SECTIONS: Tuple[Tuple[Callable[..., List[Block]], Callable[[Scene], List[str]]], ...] = (
+    (_result, _result_in_words),
+    (_scoreboard, _scoreboard_in_words),
+    (_praise, _praise_in_words),
+)
+
+
+def render_card(scene: Scene) -> List[Panel]:
+    """The panels of a match."""
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (WIDTH, 5000), BG)     # cut to what was used
+    d = ImageDraw.Draw(image)
+    blocks: List[Block] = []
+    for draw, _ in SECTIONS:
+        blocks += draw(image, d, blocks[-1][1] if blocks else 0, scene)
     return panels(image, blocks)
+
+
+def in_words(scene: Scene) -> List[str]:
+    """What a card shows, with a text for each block of its panels."""
+    return [text for _, say in SECTIONS for text in say(scene)]

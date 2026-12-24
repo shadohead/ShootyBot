@@ -133,8 +133,8 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
         name = names[m.puuid]
         y = round(sheet.y)
         sheet.y = row(sheet.image, sheet.d, y, name, m.agent, m.line, best,
-                      lambda left, at, m=m: _climb(sheet, m.climb, left, at),
-                      notes.get(m.puuid, ()), art, m.usual,
+                      notes.get(m.puuid, ()), art,
+                      lambda left, at, m=m: _climb(sheet, m.climb, left, at), m.usual,
                       f"{m.games} game{'s' * (m.games != 1)}" if m.games < len(night.games) else "")
         if m is mvp and squad:
             _crown(sheet, y)

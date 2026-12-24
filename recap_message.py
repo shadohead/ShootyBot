@@ -1,23 +1,24 @@
 """A posted recap as Discord has it, and how to change it.
 
-A recap is one layout (Components V2): a headline, the pictures of its card,
-some words and its buttons. Discord only takes a layout as a whole, and more
-than one thing changes a recap after it was posted: the link to its rounds, and
-ranks that were not known yet. So a change starts from the recap as it is by
-then, and changes to the same one take turns.
+A recap is one layout (Components V2): a headline, the pictures of its card and
+its buttons. Discord only takes a layout as a whole, and more than one thing
+changes a recap after it was posted: the link to its rounds, and ranks that were
+not known yet. So a change starts from the recap as it is by then, and changes to
+the same one take turns.
 """
 
 import asyncio
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Callable, List, Sequence, Set, Tuple, Union
+from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import unquote, urlsplit
 from weakref import WeakValueDictionary
 
 import discord
 
-# The ids of the parts that are looked for later. Discord numbers the others from 1.
-WORDS, RANK_UPS, BUTTONS = 1001, 1002, 1003
+# The id of the row of buttons, which is looked for later. Discord numbers the
+# other parts from 1.
+BUTTONS = 1003
 
 _turns: 'WeakValueDictionary[int, asyncio.Lock]' = WeakValueDictionary()
 
@@ -60,27 +61,19 @@ def _as_posted(message: discord.Message) -> discord.ui.LayoutView:
     return layout
 
 
-async def change(message: Union[discord.Message, discord.PartialMessage],
-                 edit: Callable[[discord.ui.LayoutView], None]) -> None:
-    """Edit a posted recap: ``edit`` gets its layout and changes what it wants to."""
+Edit = Callable[[discord.ui.LayoutView], Optional[List[discord.File]]]
+
+
+async def change(message: Union[discord.Message, discord.PartialMessage], edit: Edit) -> None:
+    """Edit a posted recap: ``edit`` gets its layout and changes what it wants to.
+    If it returns pictures, those take the place of the ones there were."""
     async with _turns.setdefault(message.id, asyncio.Lock()):
         layout = _as_posted(await message.fetch())
-        edit(layout)
+        files = edit(layout)
         # Its buttons are found by their custom ids, so nothing waits for a click on this one.
         layout.stop()
-        await message.edit(view=layout, allowed_mentions=discord.AllowedMentions.none())
-
-
-def put_rank_ups(layout: discord.ui.LayoutView, text: str) -> None:
-    """Show who ranked up above all the other words."""
-    there, words = layout.find_item(RANK_UPS), layout.find_item(WORDS)
-    if there is not None:
-        there.content = text
-    elif words is not None:
-        others = list(words.children)
-        words.clear_items()
-        for item in (discord.ui.TextDisplay(text, id=RANK_UPS), *others):
-            words.add_item(item)
+        await message.edit(view=layout, allowed_mentions=discord.AllowedMentions.none(),
+                           **({'attachments': files} if files else {}))
 
 
 def put_buttons(layout: discord.ui.LayoutView, buttons: list) -> None:
@@ -89,3 +82,11 @@ def put_buttons(layout: discord.ui.LayoutView, buttons: list) -> None:
         row.clear_items()
         for button in buttons:
             row.add_item(button)
+
+
+def put_parts(layout: discord.ui.LayoutView, parts: Sequence[discord.ui.Item]) -> None:
+    """Say something else above the buttons, which stay as they are by now."""
+    row = layout.find_item(BUTTONS)
+    layout.clear_items()
+    for part in (*parts, *([row] if row is not None else ())):
+        layout.add_item(part)

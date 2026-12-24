@@ -103,7 +103,7 @@ async def test_all_rounds_are_posted_in_the_recaps_thread(server, long_match, vi
         for message in (card, recap):
             assert rounds_button(message)['url'].endswith(link_to(recap))
         # The recap is as it was but for that button, with the pictures it was posted with.
-        assert [c['type'] for c in recap['components']] == [10, 12, 12, 17, 1]
+        assert [c['type'] for c in recap['components']] == [10, 12, 12, 1]
         assert is_recap(recap) and list(server.uploads[int(recap['id'])]) == ['match-1.jpg', 'match-2.jpg']
         for picture in ('match-1.jpg', 'match-2.jpg'):
             assert f'cdn.discordapp.com/attachments/{CHANNEL}/' in media(recap) and picture in media(recap)

@@ -149,7 +149,7 @@ def post(monkeypatch):
         posts = recap_posts.RecapPosts('the bot')
         done = await posts.post(MagicMock(spec=discord.Guild), match, [
             {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
-             'player_data': match['players']['all_players'][0]}], game_number=2)
+             'player_data': match['players']['all_players'][0]}])
         await asyncio.gather(*posts._background_tasks)
         return done
     return _post
@@ -165,9 +165,9 @@ async def test_what_follows_a_recap_knows_every_message_of_it(post):
     one, two = make_channel(1, 'one'), make_channel(2, 'two')
     await post(one, two)
     messages = [one.send.return_value, two.send.return_value]
-    told, squad, match_id, promoted, pending = rank_ups.follow_up.await_args.args
-    assert (told, match_id, promoted, pending) == (messages, 'm1', {}, squad[:1])
-    assert len(squad) == 5
+    told, recap = rank_ups.follow_up.await_args.args
+    assert (told, recap.match_id, recap.rank_ups) == (messages, 'm1', {})
+    assert recap.pending == recap.squad[:1] and len(recap.squad) == 5
     args = recap_posts.replay_posts.follow.await_args.args
     assert args[:2] == (messages, 'm1') and args[3] == 'the bot'
 
@@ -201,12 +201,13 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, e
     said = words.send.await_args.kwargs
     assert 'files' not in said
     text = shown(said['view'])
-    assert text.startswith("🏆 **Victory 13-0** on Testmap\n**📈 Against their usual**\n"
-                           "**Ming** ▲ 38% headshots, usually 24%\n**👥 Squad**\n")
-    assert '**riot-red1**' in text
+    assert text.startswith("🏆 **Victory 13-0** on Testmap\n**👥 Squad**\n")
+    assert '**📈 Against their usual**\n**Ming** ▲ 38% headshots, usually 24%\n' in text
+    assert '**riot-red1**' in text and text.count(' · ') > 10 and 'Tracker.gg' in str(
+        said['view'].to_components())
     whole = whole.send.await_args.kwargs
     assert whole['files'][0].filename == 'match-1.jpg' and len(whole['files']) > 1
-    assert 'Squad' not in shown(whole['view']) and 'GG' in shown(whole['view'])
+    assert shown(whole['view']) == "🏆 **Victory 13-0** on Testmap"
     (posted, *_), _ = recap_posts.replay_posts.follow.await_args
     assert len(posted) == 2         # the rounds follow where there is a recap
 

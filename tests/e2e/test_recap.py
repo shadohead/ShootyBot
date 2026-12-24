@@ -24,17 +24,19 @@ RENDER = chart_runtime.render
 @pytest.fixture
 def recap(played, monkeypatch):  # noqa: F811
     """The bot running, with a function that posts a match as the tracker does."""
-    async def post(client, match):
+    async def post(client, match, check=None):
         monkeypatch.setattr(chart_runtime, 'render', RENDER)
         monkeypatch.setattr(match_view, 'assets', FakeArt())
         monkeypatch.setattr(recap_posts, 'RECAP_ROUNDS', False)
-        monkeypatch.setattr(rank_ups, 'check', AsyncMock(return_value=({}, [])))
+        monkeypatch.setattr(rank_ups, 'check', check or AsyncMock(return_value=({}, [])))
         valorant_client.record_match_stats_for_players(match, ['red0', 'red1'])
         guild = client.get_channel(CHANNEL).guild
         everyone = match['players']['all_players']
-        await recap_posts.RecapPosts(client).post(guild, match, [
+        posts = recap_posts.RecapPosts(client)
+        await posts.post(guild, match, [
             {'member': guild.get_member(uid), 'account': {'puuid': p['puuid']}, 'player_data': p}
             for uid, p in zip((MING, ALEX), everyone)])
+        return posts
     return post
 
 
@@ -47,12 +49,13 @@ async def test_a_match_ends_and_everyone_can_look_into_it(server, played, recap)
     async with played() as client:
         await recap(client, game('rrbrrbrrrrbrrrrr', match_id='match-9'))
         post = server.visible()[-1]
-        assert text_of(post).startswith("🏆 **Victory 13-3** on Testmap\n") and not server.pings[-1]
+        assert text_of(post) == "🏆 **Victory 13-3** on Testmap" and not server.pings[-1]
         # One picture below the other, as wide as Discord shows them.
-        assert [c['type'] for c in post['components']] == [10, 12, 12, 17, 1]
-        assert list(server.uploads[int(post['id'])]) == ['match-1.jpg', 'match-2.jpg']
-        assert [c['label'] for c in walk(post['components']) if c['type'] == 2] == [
-            'Match stats', 'My review', 'All rounds']
+        uploads = list(server.uploads[int(post['id'])])
+        assert uploads == [f'match-{n + 1}.jpg' for n in range(len(uploads))]
+        assert [c['type'] for c in post['components']] == [10, *[12] * len(uploads), 1]
+        assert list(views(post)) == ['Match stats', 'My review', 'All rounds', 'Tracker.gg']
+        assert 'https://tracker.gg/valorant/match/match-9' in str(post['components'][-1])
         before = str(post)
 
         # Two people look at different things at once, and the channel sees none of it.
@@ -103,7 +106,8 @@ async def test_who_can_still_link_an_account_is_asked_to(server, played, recap):
             await server.until(lambda: f'**{count}/5**' in lines(queue), "joined")
         await recap(client, game('rrb', match_id='match-9'))
         post = server.visible()[-1]
-        assert list(views(post)) == ['Match stats', 'My review', 'All rounds', 'Link my Riot account']
+        assert list(views(post)) == ['Match stats', 'My review', 'All rounds', 'Tracker.gg',
+                                     'Link my Riot account']
         message = await client.get_channel(CHANNEL).fetch_message(int(post['id']))
         await _lead_there(message, 'match-9', 'https://discord.com/channels/1/2')
         await server.until(lambda: 'https://discord.com/channels/1/2' in str(post), "the link")
@@ -111,35 +115,66 @@ async def test_who_can_still_link_an_account_is_asked_to(server, played, recap):
         await settled(client)
 
 
+def late(monkeypatch):
+    """Two rank-ups that Henrik only knows of once the recap is there, one after
+    the other."""
+    monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
+    asked = []
+
+    async def check(squad, match_id):
+        asked.append(len(squad))
+        found = {MING: 'Gold 2'} if len(asked) == 2 else {ALEX: 'Gold 3'} if len(asked) == 3 else {}
+        return found, squad[:3 - len(asked)] if len(asked) < 3 else []
+    return check
+
+
 async def test_whatever_comes_later_joins_the_recap(server, played, recap, monkeypatch):  # noqa: F811
     """The link to the rounds and a rank that wasn't known yet can come at the
     same moment, and Discord only takes a recap as a whole."""
     from replay_posts import _lead_there
     async with played() as client:
-        await recap(client, game('r' * 13, match_id='match-9'))
+        posts = await recap(client, game('r' * 13, match_id='match-9'), check=late(monkeypatch))
         post = server.visible()[-1]
-        before, uploads = text_of(post), dict(server.uploads[int(post['id'])])
-        message = await client.get_channel(CHANNEL).fetch_message(int(post['id']))
-        ours = [{'member': message.guild.get_member(uid), 'account': {'puuid': puuid},
-                 'player_data': {'currenttier_patched': 'Gold 1', 'puuid': puuid}}
-                for uid, puuid in ((MING, 'red0'), (ALEX, 'red1'))]
-        monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
-        monkeypatch.setattr(rank_ups, 'check', AsyncMock(side_effect=[
-            ({MING: 'Gold 2'}, ours[1:]), ({ALEX: 'Gold 3'}, [])]))
+        number, before = int(post['id']), dict(server.uploads[int(post['id'])])
+        assert 'ranked up' not in str(post['components'])
+        message = await client.get_channel(CHANNEL).fetch_message(number)
         link = 'https://discord.com/channels/1/2'
-        await asyncio.gather(rank_ups.follow_up([message], ours, 'match-9', {}, ours),
-                             _lead_there(message, 'match-9', link))
-        text = text_of(post)
-        assert text.count(rank_ups.TITLE) == 1 and link in str(post['components'])
-        assert text.index('**Gold 2**') < text.index('**Gold 3**') < text.index('GG')
-        # Nothing else is different, and the pictures are the ones that came with it.
-        assert all(line in text for line in before.split('\n'))
-        assert [c['type'] for c in post['components']] == [10, 12, 12, 17, 1]
-        assert server.uploads[int(post['id'])] == uploads and 'attachment_id' in str(post['components'])
+        await asyncio.gather(*posts._background_tasks, _lead_there(message, 'match-9', link))
+        # The pictures are other ones, with both badges, and there are no more of them.
+        after = server.uploads[number]
+        assert list(after) == list(before) and after != before
+        assert after['match-1.jpg'] == before['match-1.jpg']            # nothing new on that one
+        said = str(post['components'])
+        assert 'ranked up to Gold 2' in said and 'ranked up to Gold 3' in said
+        # Everything else is as it was, but for the link that came meanwhile.
+        assert text_of(post) == "🏆 **Victory 13-0** on Testmap" and link in said
+        assert [c['type'] for c in post['components']] == [10, *[12] * len(after), 1]
+        assert list(views(post)) == ['Match stats', 'My review', 'All rounds', 'Tracker.gg']
         assert not any(server.pings)
         # Its buttons still work.
         state = await server.click(SAM, post, 'advstats')
         await server.until(lambda: state['followups'], "the page")
+
+
+async def test_a_recap_goes_out_in_words_where_files_are_not_allowed(server, played, recap,  # noqa: F811
+                                                                     monkeypatch):
+    """All of it, with its buttons, and a late rank-up is put in words too."""
+    async with played() as client:
+        server.fail_next.append(('POST', 403))
+        posts = await recap(client, game('r' * 13, match_id='match-9'), check=late(monkeypatch))
+        post = server.visible()[-1]
+        assert [c['type'] for c in post['components']] == [10, 17, 1]
+        before = text_of(post)
+        for part in ('Victory 13-0', '👥 Squad', '🎆 What stood out', 'Competitive · 22 min'):
+            assert part in before
+        assert rank_ups.TITLE not in before and not server.uploads.get(int(post['id']))
+        assert list(views(post)) == ['Match stats', 'My review', 'All rounds', 'Tracker.gg']
+        await asyncio.gather(*posts._background_tasks)
+        text = text_of(post)
+        assert text.count(rank_ups.TITLE) == 1 and not server.uploads.get(int(post['id']))
+        assert text.index('**Gold 2**') < text.index('**Gold 3**') < text.index('👥 Squad')
+        assert all(line in text for line in before.split('\n'))
+        assert [c['type'] for c in post['components']] == [10, 17, 1]
 
 
 # --- when Discord doesn't answer ----------------------------------------------
@@ -167,7 +202,7 @@ async def test_a_recap_discord_did_not_take_comes_later(server, tracked):  # noq
         assert await check() is False and server.visible() == before
         assert await check() is True
         *others, post = server.visible()
-        assert others == before and text_of(post).startswith("💀 **Defeat 1-2** on Testmap\n")
+        assert others == before and text_of(post) == "💀 **Defeat 1-2** on Testmap"
 
 
 @pytest.mark.parametrize('lost', [1, 2], ids=['the card', 'and the words'])

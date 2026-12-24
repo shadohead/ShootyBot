@@ -39,6 +39,7 @@ from valorant_view import LinkButton
 
 PAGE_BYTES = replay_video.MAX_BYTES     # Discord takes 10 MB, and counts more than the videos
 PAGE_ROUNDS = 10                # files in one message; also far below 40 components
+TRACKER = "https://tracker.gg/valorant/match/{}"
 LONGEST = 150                   # letters of a headline
 AGAIN_SECONDS = 30              # before a second try with the rounds to watch
 GIVE_UP = timedelta(days=1)     # how old a thread may get before a failed try is the last
@@ -108,10 +109,12 @@ def rounds_button(match_id: str, link: Optional[str], label: str = "All rounds"
 def recap_buttons(match_id: Optional[str], link: Optional[str] = None,
                   invite: bool = False) -> List[discord.ui.Item]:
     """What is under a recap, nothing without a match id. ``link`` is where its
-    rounds are. An ``invite`` adds a button to link a Riot account."""
+    rounds are. An ``invite`` adds a button to link a Riot account, and then the
+    row is full."""
     if not match_id:
         return []
-    buttons = [AdvancedStatsButton(match_id), ReviewButton(match_id), rounds_button(match_id, link)]
+    buttons = [AdvancedStatsButton(match_id), ReviewButton(match_id), rounds_button(match_id, link),
+               discord.ui.Button(label="Tracker.gg", url=TRACKER.format(match_id))]
     return buttons + [LinkButton(discord.ButtonStyle.secondary)] * invite
 
 

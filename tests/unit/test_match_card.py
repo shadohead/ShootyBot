@@ -9,10 +9,10 @@ from PIL import Image
 
 import match_card
 import match_page
-from match_awards import awards
+from match_awards import accolades
 from coach_recap import Note
-from match_card import SHOWN, TALLEST, Art, Columns, panels, printable, render_card
-from match_facts import Facts, flow
+from match_card import SHOWN, TALLEST, Art, Columns, Scene, in_words, panels, printable, render_card
+from match_facts import Facts, flow, support, together
 from match_page import VIEWS, Page, render_view
 from replay_chart import BG
 from round_replay import Cast, build, stories
@@ -36,13 +36,23 @@ def telling(raw, art=True):
                 names, stories(replay, cast), pictures)
 
 
-def card(page, notes=None):
-    given = awards(page.facts, page.ours, page.names.get)
-    return render_card(page.facts, page.played, page.ours, page.names, given, notes or {}, page.art)
+def scene(page, notes=None, promoted=None):
+    facts = page.facts
+    return Scene(facts, page.played, page.ours, page.names,
+                 accolades(facts, "red", page.ours, page.names.get), notes or {}, page.art,
+                 {i: support(facts, i) for i in page.ours}, together(facts, "red"),
+                 together(facts, "blue"), "Competitive · 27 min", promoted or {})
+
+
+def card(page, notes=None, promoted=None):
+    return render_card(scene(page, notes, promoted))
 
 
 def pictures(page, notes=None):
     return [Image.open(BytesIO(panel.picture)) for panel in card(page, notes)]
+
+
+REACHED = Note('goal', "ADR: 120 → 140", "Goal reached", 'good', 1.0, "about 400 more damage a game")
 
 
 def odd_names(raw):
@@ -83,7 +93,7 @@ MATCHES = {
 def test_every_match_can_be_drawn(name, art):
     page = telling(MATCHES[name](), art)
     cut = card(page)
-    assert [list(panel.blocks) for panel in cut] == [[0], [1, 2, 3, 4, 5]]
+    assert [list(panel.blocks) for panel in cut] == [[0], [1, 2, 3, 4, 5], [6]]
     for panel, image in zip(cut, pictures(page)):
         assert image.width == match_card.WIDTH and 400 < image.height <= TALLEST
         assert len(panel.picture) < 400_000
@@ -94,29 +104,29 @@ def test_every_match_can_be_drawn(name, art):
 
 def test_a_coachs_lines_make_room_for_themselves():
     page = telling(game("rrbrr"))
-    plain = sum(image.height for image in pictures(page))
+    _, plain, _ = pictures(page)
     up, down = Note('up', "38% headshots, usually 24%"), Note('down', "To work on: 0.4 K/D")
-    more = pictures(page, {page.ours[1]: (up, down), page.ours[3]: (down,)})
-    # One more panel, so an edge above and below it in place of the gap between two rows.
-    assert sum(image.height for image in more) == (
-        plain + 3 * match_card.NOTE + 2 * match_card.EDGE - match_card.GAP)
+    _, more, _ = pictures(page, {page.ours[1]: (up, down), page.ours[3]: (REACHED,)})
+    assert more.height == plain.height + 2 * match_card.NOTE + match_card.REACHED
 
 
 def test_a_card_is_never_too_tall_to_be_shown_at_full_width():
     """Discord shrinks a taller picture, and a whole card came out a third of its width."""
     page = telling(game("rb" * 12))
-    lines = (Note('up', "a"), Note('down', "b"), Note('goal', "c"))
+    lines = (Note('up', "a"), Note('down', "b"), REACHED)
     for loud in range(32):
         notes = {page.ours[k]: lines for k in range(5) if loud >> k & 1}
         cut = card(page, notes)
         heights = [Image.open(BytesIO(panel.picture)).height for panel in cut]
         assert all(match_card.WIDTH / tall >= SHOWN[0] / SHOWN[1] for tall in heights), loud
-        assert [b for panel in cut for b in panel.blocks] == list(range(6)) and len(cut) <= 4
+        assert [b for panel in cut for b in panel.blocks] == list(range(7)) and len(cut) <= 5
 
 
 @pytest.mark.parametrize("blocks, expected", [
     ([(0, 100)], [[0]]), ([(0, 500), (500, 1000)], [[0], [1]]),
     ([(0, 300), (300, 500), (500, 600), (600, 700), (700, 800)], [[0, 1], [2, 3, 4]]),    # even
+    ([(0, 500), (520, 700), (700, 900), (900, 1000), (1000, 1180), (1200, 1790)],
+     [[0], [1, 2], [3, 4], [5]]),                               # also next to a tall one
     ([(0, 2000), (2010, 2100), (2110, 2200)], [[0], [1, 2]])])                  # nothing helps the first
 def test_as_few_panels_as_can_be(blocks, expected):
     image = Image.new("RGB", (match_card.WIDTH, blocks[-1][1]))
@@ -192,10 +202,69 @@ def test_no_words_overlap_or_leave_the_picture(monkeypatch, name):
         Note('goal', "Assists per round: 0.34 so far, goal 0.35", "12 of 40 games", played=.3)),
         page.ours[1]: (Note('goal', "2+ kill rounds %: 17.7% → 21.3%", "No clear change", 'plain', 1),),
         page.ours[2]: (Note('goal', "First death %: 14.5% → 10.2%", "Goal reached", 'good', 1, "x"),)}
-    drawings = {"card": lambda: card(page, notes),
+    drawings = {"card": lambda: card(page, notes, {page.ours[0]: "Ascendant 3", page.ours[3]: None}),
                 **{view: lambda view=view: render_view(view, page) for view in VIEWS}}
     for draw in drawings.values():
         check_words(monkeypatch, draw)
+
+
+@pytest.mark.parametrize("squad", range(1, 6))
+def test_a_squad_of_any_size_has_a_wall(monkeypatch, squad):
+    page = telling(game("rrbrrbrrrrbrrrrr"))
+    small = page._replace(ours=page.ours[:squad])
+    check_words(monkeypatch, lambda: card(small))
+    drawn = [words for words, _ in words_of(monkeypatch, lambda: card(small))]
+    given = scene(small).accolades
+    assert sorted(i for i in given if i is not None) == sorted(small.ours)
+    for theirs in given.values():
+        assert len(theirs) == 2 and all(award.title in drawn for award in theirs)
+    assert drawn.count("The whole squad") == 1
+
+
+def test_a_card_does_without_accolades():
+    page = telling(game("rrb"))
+    bare = scene(page)._replace(accolades={})
+    cut = render_card(bare)
+    assert [b for panel in cut for b in panel.blocks] == list(range(6)) and len(in_words(bare)) == 6
+
+
+def test_a_long_text_is_shortened_by_whole_words(monkeypatch):
+    """Only a very long word is cut itself, and that is somebody's name."""
+    page = telling(game("rrb"))
+    who = page.ours[0]
+
+    def shown(text):
+        award = scene(page).accolades[who][0]._replace(text=text)
+        with_it = scene(page)._replace(accolades={who: (award,), page.ours[1]: (award,)})
+        words = [w for w, _ in words_of(monkeypatch, lambda: render_card(with_it))]
+        return next(w for w in words if w.startswith(text[:8]))
+    assert shown("9 kills with abilities") == "9 kills with abilities"
+    assert re.fullmatch(r"died with 7,300( credits( of( gear( in)?)?)?)?…",
+                        shown("died with 7,300 credits of gear in round 23"))
+    assert re.fullmatch(r"set up 6 kills for W+…", shown("set up 6 kills for " + "W" * 32))
+
+
+@pytest.mark.parametrize("name", MATCHES)
+def test_the_words_say_everything_the_card_does(name):
+    """For who can't see it. There is a text for each block."""
+    page = telling(MATCHES[name]())
+    down = Note('down', "To work on: 0.4 K/D", "of late")
+    told = scene(page, {page.ours[1]: (down, REACHED)}, {page.ours[0]: "Gold 2", page.ours[2]: None})
+    words, cut = in_words(told), render_card(told)
+    assert [b for panel in cut for b in panel.blocks] == list(range(len(words)))
+    played = page.played
+    assert words[0].startswith(("Victory", "Defeat", "Draw")) and "27 min" in words[0]
+    assert f"{played.us}-{played.them} on Testmap" in words[0] and played.story in words[0]
+    for i, text in zip(page.ours, words[1:6]):
+        line = page.facts.lines[i]
+        assert page.names[i] in text and ("None" in text) is False
+        assert line.acs is None or f"{line.acs} ACS" in text
+    assert "ranked up to Gold 2" in words[1] and words[3].count("ranked up") == 1
+    assert "To work on: 0.4 K/D (of late)" in words[2] and "400 more damage" in words[2]
+    for theirs in told.accolades.values():
+        assert all(f"{award.title}, {award.text}" in words[6] for award in theirs)
+    # Discord takes 1,024 characters with a picture.
+    assert all(len("\n".join(words[b] for b in panel.blocks)) <= 1024 for panel in cut)
 
 
 def test_what_is_not_known_is_a_dash(monkeypatch):

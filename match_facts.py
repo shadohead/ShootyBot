@@ -97,6 +97,11 @@ class Facts:
         return sorted((i for i, t in enumerate(self.team) if (t == team) is ours),
                       key=lambda i: (-(self.lines[i].acs or 0), -(self.lines[i].kills or 0), i))
 
+    @property
+    def kills_known(self) -> bool:
+        """Whether there is anything to count duels and trades by."""
+        return self.complete or bool(self.kills)
+
     def loadout(self, number: int, team: str) -> Optional[int]:
         """What a team's gear was worth at the start of a round, or None when
         that isn't known for everyone in it."""
@@ -252,12 +257,12 @@ def backing(facts: Facts) -> Dict[Tuple[int, int], Tuple[int, int]]:
 
 
 class Chance(NamedTuple):
-    """How many rounds of a kind were won."""
+    """How many of a kind went well, like the rounds with better gear."""
     won: int
     of: int
 
 
-def chances(facts: Facts, team: str) -> Dict[str, Chance]:
+def chances(facts: Facts, team: Optional[str]) -> Dict[str, Chance]:
     """What ``team`` made of its rounds: after the first kill was theirs
     (``first``) or not (``second``), with clearly better gear (``richer``) and
     once ``SWING_LEAD`` players up (``ahead``)."""
@@ -281,6 +286,26 @@ def chances(facts: Facts, team: str) -> Dict[str, Chance]:
             of[kind] += 1
             won[kind] += rnd["win"] == team
     return {kind: Chance(won[kind], of[kind]) for kind in ("first", "second", "richer", "ahead")}
+
+
+class Together(NamedTuple):
+    """A whole team in the numbers it is compared by. None is unknown."""
+    openings: Optional[int]         # opening duels won
+    traded: Optional[Chance]        # deaths a teammate traded, of those one could have
+    assists: Optional[int]
+    after_first: Optional[Chance]   # rounds won after the first kill was theirs
+
+
+def together(facts: Facts, team: Optional[str]) -> Together:
+    players = [i for i, side in enumerate(facts.team) if side == team]
+    helped = [support(facts, i) for i in players]
+    assists = [facts.lines[i].assists for i in players]
+    traded = sum(s.deaths_traded for s in helped)
+    return Together(
+        sum(s.openings_won for s in helped) if facts.kills_known else None,
+        Chance(traded, traded + sum(s.deaths_left for s in helped)) if facts.kills_known else None,
+        None if None in assists else sum(assists),
+        chances(facts, team)["first"] if facts.kills_known else None)
 
 
 # ---------------------------------------------------------------------------

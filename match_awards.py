@@ -1,14 +1,14 @@
-"""One award per squad member, always true, and always flattering or funny, and
-the highlights: what else stood out that no award was left for (``more``).
+"""What everyone in a squad did well, and what they did together: two accolades
+each, always true, and flattering or funny (``accolades``).
 
-Every rule counts one thing. Whoever in the squad did it most may get the
-award, never anyone else, so "Door kicker" is always the one with the most
-first kills. Rules are compared by how unusual the number is for a squad's
-best, measured over real matches, and the set of awards that stands out most
-as a whole wins (``awards``). That way they change from match to match, and a
-quiet game still ends in something that player really did.
+Every rule counts one thing. Only whoever in the squad did it most may get the
+accolade, so "Door kicker" is always the one with the most first kills. Rules
+are compared by how unusual the number is for a squad's best, measured over real
+matches, and the set of accolades that stands out most as a whole wins. That way
+they change from match to match, and a quiet game still ends in something that
+player really did.
 
-Nobody gets an award for something bad. The highlights do tease (``tease``).
+The first one is never about something bad. The second may tease (``tease``).
 There is no rule for what the match card already shows in its columns (kills,
 ACS, headshots, KAST).
 
@@ -16,9 +16,11 @@ No Discord, network, database or drawing here.
 """
 
 from collections import Counter
-from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from itertools import groupby
+from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 from match_facts import MULTIKILL, Facts, Kill
+from match_facts import RICHER as POORER
 
 SIDEARMS = frozenset({"Classic", "Shorty", "Frenzy", "Ghost", "Sheriff", "Bandit"})
 # Guns with a title of their own. Rifles are left out: everyone gets rifle kills.
@@ -32,17 +34,21 @@ GUNS = {
 RICHER = 1_500                  # credits of gear more than you counts as richer
 PER = 20                        # counts are compared as if every match had this many rounds
 LEAD_BONUS = 0.25               # for being the only one with the best number
-HIGHLIGHTS = 6                  # in one match, and how many of them can be about
-EACH = 2                        # one player, or the whole team
+EACH = 2                        # accolades for a player, and for the whole team
 # Rules that say much the same thing about a player, who gets one of them.
-ALIKE = (("ace", "army", "multikills", "doubles"), ("first_kills", "openings"),
-         ("victim", "giant"), ("starter", "closer", "second_wind"), ("attack", "defense"),
-         ("clutch", "last_alive"))
+ALIKE = (("ace", "army", "multikills", "doubles", "hat_trick", "double"),
+         ("first_kills", "openings"), ("victim", "giant", "rival"),
+         ("starter", "closer", "second_wind"), ("attack", "defense"), ("clutch", "last_alive"),
+         ("survived", "steady"))
 _KIND = {key: keys[0] for keys in ALIKE for key in keys}
-# What a whole team can be told of, with a bar and great like a rule's.
+# What a whole team can be told of, with a usual and a great like a rule's.
 HEIST = 9_000, 14_400           # credits of gear less, in a round that was won
 ROBBED = 9_000, 14_050          # and more, in one that was lost
 UNTOUCHED = .7, 1.9             # rounds nobody died in, per ``PER``
+ROLL = 4, 7                     # rounds won in a row
+FIRST = 4, 8                    # first kills in a row that won the round
+ODDS = 2, 3.2                   # players down in a round that was won
+TRADED = 2, 3.2                 # teammates traded in one round
 BOTH_PISTOLS = .6               # happens in every fifth match, so it is this unusual
 
 
@@ -50,12 +56,7 @@ class Award(NamedTuple):
     key: str
     title: str
     text: str
-
-
-class Highlight(NamedTuple):
-    player: Optional[int]       # by index in the replay, or None for the whole team
-    mark: str
-    award: Award
+    mark: str = "🏅"            # for a recap without a picture
 
 
 Found = Tuple[float, str]       # the number, and the words for it
@@ -71,10 +72,10 @@ class Rule(NamedTuple):
     and beyond ``most`` times as far above usual as great is, it stops counting
     for more, so that one odd number can't push out everything else. A ``rare``
     one is worth telling of whoever did it, not only of who did it most. One to
-    ``tease`` with is never an award.
+    ``tease`` with takes at least a usual number, and is never someone's first.
     """
     key: str
-    mark: str                   # an emoji for the highlights
+    mark: str                   # an emoji for a recap without a picture
     title: str
     find: Callable[["_Player"], Optional[Found]]
     usual: float
@@ -381,52 +382,106 @@ def _counted(facts: Facts, players: Dict[int, _Player]
                          if f and f[0] >= rule.least and f[0] > 0}
 
 
-def awards(facts: Facts, squad: List[int], who: Callable[[int], str]) -> Dict[int, Award]:
-    """One award for each of ``squad``, no two the same. ``who`` names a player.
-    When not every kill is known, only for whom the scoreboard has one."""
-    squad = squad[:8]
-    if not facts.rounds:
-        return {}
+class Offer(NamedTuple):
+    """One accolade, and what giving it to each of these players is worth."""
+    tease: bool
+    to: List[Tuple[float, int, Award]]
+
+
+def _offers(facts: Facts, squad: List[int], who: Callable[[int], str]) -> List[Offer]:
+    """Everything somebody in the squad can be given."""
     players = {i: _Player(facts, i, who) for i in squad}
-    offers: List[List[Tuple[float, int, Award]]] = []       # per award: score, player, award
+    offers = []
     for rule, found in _counted(facts, players):
-        if rule.tease or not found:
-            continue
-        best = max(value for value, _ in found.values())
+        best = max((value for value, _ in found.values()), default=0)
         leaders = [i for i, (value, _) in found.items() if value == best]
-        # Within reach of a squad's usual best is worth something, more is worth more.
-        score = 1.5 + min(max(_strength(rule, best, facts.rounds), -1), rule.most)
-        score += LEAD_BONUS * (len(leaders) == 1)
-        offers.append([(score, i, Award(rule.key, rule.title, found[i][1])) for i in leaders])
+        to = []
+        for i in found if rule.rare else leaders:
+            value, text = found[i]
+            strength = _strength(rule, value, facts.rounds)
+            if strength >= 0 or not rule.tease:
+                # Within reach of a squad's usual best is worth something, more is worth more.
+                to.append((1.5 + min(max(strength, -1), rule.most) + LEAD_BONUS * (leaders == [i]),
+                           i, Award(rule.key, rule.title, text, rule.mark)))
+        offers.append(Offer(rule.tease, to))
     for rank, (key, title, find, least) in enumerate(PERSONAL if facts.complete else ()):
         found = {i: find(p) for i, p in players.items()}
-        offers.append([(.4 - .05 * rank, i, Award(key, title, f[1]))
-                       for i, f in found.items() if f and f[0] >= least])
-    for i in squad:     # nobody goes home empty-handed
-        offers.append([(0, i, Award("support", "Moral support",
-                                    f"{facts.rounds} rounds of good vibes"))])
+        offers.append(Offer(False, [(.4 - .05 * rank, i, Award(key, title, f[1]))
+                                    for i, f in found.items() if f and f[0] >= least]))
+    return offers
 
-    # The best way to hand them out: after each award, the best total for every
-    # set of players who have one.
-    best_for: Dict[frozenset, Tuple[float, Dict[int, Award]]] = {frozenset(): (0, {})}
+
+def _hand_out(offers: Iterable[List[Tuple[float, int, Award]]]) -> Dict[int, Award]:
+    """At most one of them for each player: for as many players as can be, and then
+    the ones that are worth most together."""
+    # After each offer, the best total for every set of players who have one.
+    best: Dict[frozenset, Tuple[float, Dict[int, Award]]] = {frozenset(): (0, {})}
     for offer in offers:
-        for have, (total, given) in list(best_for.items()):
+        for have, (total, given) in list(best.items()):
             for score, i, award in offer:
                 now = have | {i}
-                if i not in have and total + score > best_for.get(now, (-1, None))[0]:
-                    best_for[now] = total + score, {**given, i: award}
-    given = best_for[frozenset(squad)][1]
-    return given if facts.complete else {
-        i: award for i, award in given.items() if award.key != "support"}
+                if i not in have and total + score > best.get(now, (-1, None))[0]:
+                    best[now] = total + score, {**given, i: award}
+    return max(best.items(), key=lambda one: (len(one[0]), one[1][0]))[1][1]
 
 
-def _of_the_team(facts: Facts, team: str) -> Iterator[Tuple[float, Highlight]]:
-    """What the whole team did, with how unusual it is."""
-    def told(strength: float, mark: str, key: str, title: str, text: str):
-        return strength, Highlight(None, mark, Award(key, title, text))
+Accolades = Dict[Optional[int], Tuple[Award, ...]]
 
-    def how(value: float, usual: float, great: float) -> float:
-        return (value - usual) / (great - usual)
+
+def accolades(facts: Facts, team: str, squad: List[int], who: Callable[[int], str]) -> Accolades:
+    """Up to ``EACH`` for each of ``squad``, by index in the replay, and under None for
+    the whole ``team``. No two are the same, and one player's are about different
+    things. ``who`` names a player. Everybody gets something, unless there were no
+    rounds. When not every kill is known, only the scoreboard has something to say.
+    """
+    if not facts.rounds:
+        return {}
+    squad = squad[:8]
+    offers = _offers(facts, squad, who)
+    # Nobody goes home empty-handed, even if it is with the same as somebody else.
+    vibes = [(0.0, i, Award("support", "Moral support", f"{facts.rounds} rounds of good vibes"))
+             for i in squad]
+    first = _hand_out([*(offer.to for offer in offers if not offer.tease), *([one] for one in vibes)])
+    gone = {award.key for award in first.values()}
+
+    def another(i: int, award: Award) -> bool:
+        had = first[i]
+        return (award.key not in gone and award.text != had.text
+                and _KIND.get(award.key, award.key) != _KIND.get(had.key, had.key))
+    second = _hand_out([one for one in to if another(*one[1:])]
+                       for to in (*(offer.to for offer in offers), vibes))
+    return {None: _of_the_team(facts, team),
+            **{i: (first[i], second[i]) if i in second else (first[i],) for i in squad}}
+
+
+def _longest(won: Iterable[bool]) -> int:
+    """How many in a row, at best."""
+    return max((sum(1 for _ in same) for yes, same in groupby(won) if yes), default=0)
+
+
+class Moment(NamedTuple):
+    """Something about the whole team."""
+    strength: float             # like a rule's: usual is 0, great is 1
+    award: Award
+    tease: bool = False
+
+
+def _of_the_team(facts: Facts, team: str) -> Tuple[Award, ...]:
+    """What stands out most about the whole team. Like a player's, the first one is
+    never about something bad."""
+    found = sorted(_moments(facts, team), key=lambda m: m.strength, reverse=True)
+    first = next((m for m in found if not m.tease), None)
+    if first is None:
+        kills = sum(facts.lines[i].kills or 0 for i, t in enumerate(facts.team) if t == team)
+        first = Moment(0, Award("team:effort", "Team effort", f"{kills} kills together", "💪"))
+    return tuple(m.award for m in [first, *(m for m in found if m is not first)][:EACH])
+
+
+def _moments(facts: Facts, team: str) -> List[Moment]:
+    found: List[Moment] = []
+
+    def told(value: float, bar: Tuple[float, float], *award: str, tease: bool = False) -> None:
+        found.append(Moment((value - bar[0]) / (bar[1] - bar[0]), Award(*award), tease))
 
     rounds, foe = facts.replay["rounds"], next((t for t in facts.team if t != team), None)
     behind = {True: (0, 0), False: (0, 0)}      # by won: how much less gear the winner had, when
@@ -436,56 +491,47 @@ def _of_the_team(facts: Facts, team: str) -> Iterator[Tuple[float, Highlight]]:
             won = rnd["win"] == team
             behind[won] = max(behind[won], (theirs - ours if won else ours - theirs, number))
     gap, number = behind[True]
-    yield told(how(gap, *HEIST), "💰", "heist", "Heist",
-               f"won round {number} with {gap:,} credits less gear")
+    if gap >= POORER:
+        told(gap, HEIST, "team:heist", "Heist",
+             f"won round {number}, {gap / 1000:.0f}k poorer", "💰")
     gap, number = behind[False]
-    yield told(how(gap, *ROBBED), "😱", "robbed", "Robbed",
-               f"lost round {number} with {gap:,} credits more gear")
+    if gap >= ROBBED[0]:
+        told(gap, ROBBED, "team:robbed", "Robbed",
+             f"lost round {number}, {gap / 1000:.0f}k richer", "😱", tease=True)
+    run = _longest(rnd["win"] == team for rnd in rounds)
+    if run >= 3:
+        told(run, ROLL, "team:run", "On a roll", f"won {run} rounds in a row", "🎳")
 
-    if not facts.complete:
-        return
-    fell = {d.round for d in facts.deaths if facts.team[d.victim] == team}
-    clean = sum(rnd["win"] == team and n not in fell for n, rnd in enumerate(rounds, 1))
-    if clean >= 2:
-        yield told(how(clean * PER / facts.rounds, *UNTOUCHED), "✨", "untouched", "Untouchable",
-                   f"won {clean} rounds without losing anyone")
+    if facts.complete:
+        fell = {d.round for d in facts.deaths if facts.team[d.victim] == team}
+        clean = sum(rnd["win"] == team and n not in fell for n, rnd in enumerate(rounds, 1))
+        if clean >= 2:
+            told(clean * PER / facts.rounds, UNTOUCHED, "team:untouched", "Untouchable",
+                 f"won {clean} rounds without a death", "✨")
+        # Moments of opening duels and trades. The match page has how many there were.
+        paid = _longest(rounds[k.round - 1]["win"] == team for k in facts.kills
+                        if k.opening and facts.team[k.killer] == team)
+        if paid >= 3:
+            told(paid, FIRST, "team:first", "First blood pays",
+                 f"{paid} first kills in a row paid off", "🩸")
+        down, number = max((facts.ahead.get(n, {}).get(foe, 0), n)
+                           for n, rnd in enumerate(rounds, 1) if rnd["win"] == team) if run else (0, 0)
+        if down >= 2:
+            told(down, ODDS, "team:odds", "Against the odds",
+                 f"{down} players down, won round {number}", "🎲")
+        traded = Counter(k.round for k in facts.kills
+                         if k.avenged is not None and facts.team[k.killer] == team)
+        most, number = max(((n, number) for number, n in traded.items()), default=(0, 0))
+        if most >= 2:
+            told(most, TRADED, "team:traded", "Got your back",
+                 f"traded {most} teammates in round {number}", "🤝")
     half = facts.replay.get("half")
     if half and facts.rounds > half:
         pistols = {rounds[0]["win"], rounds[half]["win"]}
         if pistols == {team}:
-            yield told(BOTH_PISTOLS, "🔫", "sweep", "Pistol sweep", "won both pistol rounds")
+            found.append(Moment(BOTH_PISTOLS, Award("team:sweep", "Pistol sweep",
+                                                    "won both pistol rounds", "🔫")))
         elif pistols == {foe}:
-            yield told(BOTH_PISTOLS, "😬", "no_pistols", "Pistol problems", "lost both pistol rounds")
-
-
-def highlights(facts: Facts, team: str, squad: List[int], who: Callable[[int], str],
-               given: Dict[int, Award]) -> List[Highlight]:
-    """What stood out as well as the awards that were ``given``, most of all
-    first: at least what the best of a squad usually does. For each rule it is
-    about whoever did it most, or everyone who managed a ``rare`` one."""
-    if not facts.rounds:
-        return []
-    told = {(i, award.text) for i, award in given.items()}
-    keys = {award.key for award in given.values()}
-    found = [(strength, h) for strength, h in _of_the_team(facts, team) if strength >= 0]
-    for rule, numbers in _counted(facts, {i: _Player(facts, i, who) for i in squad[:8]}):
-        best = max((value for value, _ in numbers.values()), default=0)
-        for i, (value, text) in numbers.items():
-            strength = _strength(rule, value, facts.rounds)
-            if (strength >= 0 and (i, text) not in told
-                    and (rule.rare or (value == best and rule.key not in keys))):
-                found.append((min(strength, rule.most),
-                              Highlight(i, rule.mark, Award(rule.key, rule.title, text))))
-    found.sort(key=lambda f: -f[0])
-
-    kinds = {(i, _KIND.get(award.key, award.key)) for i, award in given.items()}
-    about: Counter = Counter()
-    picked: List[Highlight] = []
-    for _, h in found:
-        kind = h.player, _KIND.get(h.award.key, h.award.key)
-        if (len(picked) < HIGHLIGHTS and about[h.player] < EACH and kind not in kinds
-                and all(h.award.key != other.award.key for other in picked)):
-            picked.append(h)
-            about[h.player] += 1
-            kinds.add(kind)
-    return picked
+            found.append(Moment(BOTH_PISTOLS, Award("team:no_pistols", "Pistol problems",
+                                                    "lost both pistol rounds", "😬"), True))
+    return found

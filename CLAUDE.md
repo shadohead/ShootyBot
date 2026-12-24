@@ -22,10 +22,10 @@ The bot follows a clean, modular architecture:
 - **setup_view.py / valorant_view.py**: The `/shootysetup` panel and the account link form
 - **valorant_client.py**: Henrik API integration, account linking, and the stat line of each player in a match
 - **match_tracker.py**: Asks about the queues' players and finds their finished matches
-- **match_squad.py / match_recap.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's words, where it goes, and who ranked up (see "Match Recap and Match Page")
+- **match_squad.py / match_recap.py / recap_message.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's message, where it goes, and who ranked up (see "Match Recap and Match Page")
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
-- **match_facts.py / match_awards.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **match_facts.py / match_awards.py / award_icons.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
@@ -568,7 +568,7 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   Henrik publishes each player's row independently (minutes apart), so at recap
   time those can still describe the *previous* game and re-report an old promotion.
   Players whose row hasn't landed are re-checked by `rank_ups.follow_up`, which
-  edits the posted recap in place.
+  puts their badge on the posted recap.
 
 ### Stat Trends
 
@@ -814,18 +814,22 @@ Rules that are easy to break:
 
 ### Match Recap and Match Page
 
-A match recap is a headline, a picture of the whole match, the few things the picture doesn't say, and buttons.
+A match recap is a headline, a picture of the whole match and one row of buttons.
+Everything worth saying is in the picture: the result, every round, the squad with their numbers, rank-ups and the coach's lines, and a wall with two accolades for everyone and two for the whole squad.
 Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
 
 - **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
-- **`match_awards.py`** - pure: one award for each squad member, and up to three other things that stood out (`more`).
-- **`match_card.py`** - draws the recap's picture with Pillow, and holds the pieces other pictures share (`Art`, `head`, `row`, `table_head`, `Columns`, `rounds_strip`).
+- **`match_awards.py`** - pure: the accolades, two for each squad member and two for the squad together (`accolades`).
+- **`award_icons.py`** - draws the icon of every accolade, found by its key; one it doesn't know gets a general one.
+- **`match_card.py`** - draws the recap's picture with Pillow: a `Scene` goes in, and pictures (`render_card`) and the same in words (`in_words`) come out.
+  It decides nothing about the match, and it holds the pieces other pictures share (`Art`, `head`, `row`, `table_head`, `Columns`, `rounds_strip`).
 - **`match_page.py`** - draws the page's views.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`match_squad.py`** - who of the match is linked in this server, and who else was on their team.
-- **`match_recap.py`** - the headline, the words under the card, and the recap in words only.
+- **`match_recap.py`** - the headline, and the recap in words only.
   `build` puts the recap together for every way to post one, and `Recap.message()` gives fresh arguments for each send.
+- **`recap_message.py`** - the parts of a posted recap, and changing them (`change`).
 - **`rank_ups.py`** - who ranked up, also when Henrik tells us minutes later.
 - **`recap_posts.py`** - which channels get a recap, sending it, and what follows it (rank-ups and rounds).
 
@@ -834,10 +838,14 @@ Rules that are easy to break:
 - **Every number comes from `match_facts.Facts`**, so the card, the page and the words can't disagree.
   Kills, deaths, assists, score and damage are the scoreboard's own (`totals` in the replay); the rest is counted from the rounds.
 - **A number that can't be known is None and drawn as `-`.**
-  With any untimed kill or missing round, trades, openings, KAST and the awards that count rounds are left out for the whole match.
-- **An award is always true and never a put-down.**
-  Each goes to whoever stands out most in it, and nobody shares one.
-  Add a `Rule` to `match_awards.RULES` rather than branching, and check it against real matches so that one award doesn't turn up every time.
+  With any untimed kill or missing round, trades, openings, KAST and the accolades that count rounds are left out for the whole match.
+- **An accolade is always true, and a player's first one is never a put-down.**
+  The second one may tease (`Rule.tease`), but only about something unusual.
+  Each goes to whoever stands out most in it, nobody shares one, and a player's two are about different things (`ALIKE`).
+  Add a `Rule` to `match_awards.RULES` rather than branching, and check it against real matches so that one accolade doesn't turn up every time.
+  Its text has room for about 30 letters, and a longer one is cut.
+- **The squad's accolades tell of one round or one run**, like a round won from three players down.
+  How many opening duels and trades there were in all are numbers for `match_facts.together`, not accolades.
 - **The recap never waits long for its picture.**
   `ART_SECONDS` limits the wait for art, which keeps loading for next time, and `CARD_SECONDS` limits the whole card.
   When anything goes wrong with it, or a channel refuses pictures, that channel gets the recap in words (`Recap.in_words`), so keep that path working.
@@ -845,10 +853,15 @@ Rules that are easy to break:
   One that no channel took is tried again with every check while the match is new, unless the bot isn't allowed to post there.
   `posted_recaps` keeps what each server has had across restarts, and `utils.once` stops Discord from posting it twice when only the answer to it was lost.
 - **Say a thing once.**
-  Text under the card leaves out what the card shows, awards included: `match_awards.more` only gets what no award was left for.
-- **A rank-up can arrive minutes later**, so it stays text that `rank_ups.follow_up` edits in, and is never drawn on the card.
+  With a picture the only text is the headline, which is also what a notification shows.
+- **What is new in the picture goes in its words too.**
+  Each section of the card (`match_card.SECTIONS`) draws its blocks and has a text for every one of them, for who can't see it.
+- **A rank-up can arrive minutes later**, and is a badge in the picture.
+  `rank_ups.follow_up` has the card drawn again from the same `Scene` and swaps the pictures of the posted recap, or its words where it went out in words.
+  The buttons stay as they are by then, because the link to the rounds can arrive in the meantime.
+- **A row holds five buttons, and with "Link my Riot account" it is full** (`replay_posts.recap_buttons`).
 - **Names are drawn through `match_card.printable`**, which drops what the font can't draw and falls back to the agent.
-  A name inside an award goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
+  A name inside an accolade goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
 - **The coach's lines in a player's row** (far above usual, far below, how the goal stands) come from `coach_recap.notes` (see "Coaching"); the card goes out without them when that is slow or fails.
 

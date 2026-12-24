@@ -649,9 +649,9 @@ def finish(monkeypatch):
 
 def recap_goes_to(monkeypatch, client, match_id):
     """Post from this bot's queues and settings, with a recap that is made already."""
-    card = MatchCard([(b'the rounds', 'Won'), (b'the squad', 'Everyone')], None, None, {}, [], [])
+    card = MatchCard([(b'the rounds', 'Won'), (b'the squad', 'Everyone')], None, [])
     monkeypatch.setattr(match_recap, 'build', AsyncMock(return_value=match_recap.Recap(
-        match_id, 'We won', True, [], {}, [], {}, comment='GG', card=card)))
+        match_id, 'We won', True, [], {}, [], {}, card=card)))
 
 
 def is_recap(message):

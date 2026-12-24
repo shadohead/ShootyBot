@@ -18,9 +18,9 @@ import discord
 
 import chart_runtime
 from coach_recap import Note
-from match_awards import Award, Highlight, awards, highlights
-from match_card import Art, described, printable, render_card
-from match_facts import Facts, Flow, flow
+from match_awards import accolades
+from match_card import Art, Scene, described, in_words, printable, render_card
+from match_facts import Facts, Flow, flow, support, together
 from match_page import VIEWS, Page, render_view
 from replay_assets import assets
 from replay_view import _card, _plain, _tell
@@ -49,13 +49,24 @@ async def _collect(art: Art) -> Art:
 # The card
 # ---------------------------------------------------------------------------
 
+Ranks = Dict[str, Optional[str]]        # who ranked up, by PUUID, and to what if it is known
+
+
 class MatchCard(NamedTuple):
     panels: List[Tuple[bytes, str]]     # its pictures, and each in words for who can't see it
-    facts: Facts
-    played: Flow
-    given: Dict[int, Award]     # by index in the replay
-    highlights: List[Highlight]     # what else stood out, which isn't in the pictures
-    puuids: List[str]           # whom each index is
+    scene: Scene                        # what is on them
+    puuids: List[str]                   # whom each index is
+
+    async def promoting(self, ranks: Ranks) -> "MatchCard":
+        """The same card with everyone who ranked up by now."""
+        return await _drawn(self.scene, self.puuids, ranks)
+
+
+async def _drawn(scene: Scene, puuids: List[str], ranks: Ranks) -> MatchCard:
+    scene = scene._replace(promoted={
+        i: ranks[puuid] for i, puuid in enumerate(puuids) if puuid in ranks})
+    panels = await chart_runtime.render(render_card, scene)
+    return MatchCard(described(panels, in_words(scene)), scene, puuids)
 
 
 def result(played: Flow) -> str:
@@ -67,52 +78,49 @@ def headline(played: Flow, map_name: str) -> str:
     return f"{_OUTCOME[played.won][0]} **{result(played)}** on {_plain(map_name)}"
 
 
+def kind(metadata: Dict[str, Any]) -> str:
+    """The mode of a match, and how long it took."""
+    minutes = round((metadata.get("game_length") or 0) / 60)
+    return " · ".join(filter(None, (metadata.get("mode"), f"{minutes} min" if minutes else "")))
+
+
 def _look_up(match: Dict[str, Any]) -> Optional[Tuple[dict, Facts]]:
     replay = build(match, valorant_client._attacking_team_by_round)
     return (replay, Facts(replay)) if replay and replay["players"] else None
 
 
 async def _make_card(match: Dict[str, Any], names: Dict[str, str],
-                     notes: Dict[str, Sequence[Note]]) -> Optional[MatchCard]:
+                     notes: Dict[str, Sequence[Note]], ranks: Ranks) -> Optional[MatchCard]:
     found = await asyncio.to_thread(_look_up, match)
     if found is None:
         return None
     replay, facts = found
     puuids = [p[0] for p in replay["players"]]
-    team = next((facts.team[i] for i, puuid in enumerate(puuids) if puuid in names), None)
+    # The first one's team, as in ``match_squad.teammates``: they can be on both.
+    team = next((facts.team[puuids.index(puuid)] for puuid in names if puuid in puuids), None)
     if team is None:
         return None
     squad = facts.ranked(team)
     called = {i: printable(names.get(puuid)) or printable(replay["players"][i][3])
               or facts.agent[i] for i, puuid in enumerate(puuids)}
-    played = flow(replay, team)
-    given = awards(facts, squad, called.get)
     art = await _collect(Art(replay["map"], facts.agent[squad[0]],
                              [facts.agent[i] for i in squad]))
-    panels = await chart_runtime.render(
-        render_card, facts, played, squad, called, given,
-        {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art)
-    words = [f"{result(played)} on {replay['map']}. {played.story}".strip()]
-    for i in squad:
-        line = facts.lines[i]
-        numbers = "/".join("-" if n is None else str(n)
-                           for n in (line.kills, line.deaths, line.assists))
-        words.append("\n".join((
-            f"{called[i]} ({facts.agent[i]}): {numbers}"
-            + (f", {given[i].title}: {given[i].text}" if i in given else ""),
-            *(note.words() for note in notes.get(puuids[i], ())))))
-    return MatchCard(described(panels, words), facts, played, given,
-                     highlights(facts, team, squad, called.get, given), puuids)
+    return await _drawn(Scene(
+        facts, flow(replay, team), squad, called, accolades(facts, team, squad, called.get),
+        {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art,
+        {i: support(facts, i) for i in squad} if facts.kills_known else {},
+        together(facts, team), together(facts, next((t for t in facts.team if t != team), None)),
+        kind(match.get("metadata") or {})), puuids, ranks)
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],
-                     notes: Optional[Dict[str, Sequence[Note]]] = None) -> Optional[MatchCard]:
+                     notes: Dict[str, Sequence[Note]], ranks: Ranks) -> Optional[MatchCard]:
     """The card for a match that just ended, or None when it can't be made.
 
     ``names`` are the squad's linked players, PUUID to name. Everyone else on
-    their team is on it too. ``notes`` are the coach's lines, by PUUID."""
+    the first one's team is on it too. ``notes`` are the coach's lines, by PUUID."""
     try:
-        return await asyncio.wait_for(_make_card(match, names, notes or {}), CARD_SECONDS)
+        return await asyncio.wait_for(_make_card(match, names, notes, ranks), CARD_SECONDS)
     except asyncio.TimeoutError:
         logging.warning("The match card took too long; posting the recap without it")
     except Exception as e:
