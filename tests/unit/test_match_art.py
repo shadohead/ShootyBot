@@ -2,6 +2,7 @@
 
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
@@ -64,3 +65,24 @@ def test_an_index_saved_before_there_were_paintings_is_replaced(tmp_path):
         'version': 2, 'maps': {'sunset': dict(SCALE, uuid=UUID, url=HOST + 'i.png')},
         'agents': {}, 'weapons': {}, 'armour': {}}))
     assert Assets(tmp_path, api([])).map_splash('Sunset')
+
+
+def test_a_portrait_is_kept_without_the_empty_part_around_it(tmp_path):
+    """So that all of its pixels are the agent's, however much room Riot left."""
+    figure = Image.new('RGBA', (1000, 2000), (0, 0, 0, 0))
+    figure.paste((9, 9, 9, 255), (400, 1000, 600, 2000))
+    out = io.BytesIO()
+    figure.save(out, 'PNG')
+    plain = api([])
+    art = Assets(tmp_path, lambda url, limit: out.getvalue() if 'full' in url else plain(url, limit))
+    kept = art.agent_portrait('KAY/O')
+    assert kept.size == (180, 900) and kept.getchannel('A').getextrema()[0] == 255
+
+
+def test_many_pictures_at_once_ask_for_the_index_once(tmp_path):
+    calls = []
+    art = Assets(tmp_path, api(calls))
+    with ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(lambda load: load('KAY/O'), [art.agent_portrait, art.agent_icon] * 4))
+    assert all(found) and len([url for url in calls if '/v1/' in url]) == len(
+        {url for url in calls if '/v1/' in url})

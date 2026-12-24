@@ -15,7 +15,7 @@ import session_card
 import session_view
 from match_card import Panel
 from tests import seasons
-from tests.e2e.fake_discord import GUILD, text_of, walk
+from tests.e2e.fake_discord import GUILD, VOICE, text_of, walk
 from tests.e2e.test_player import picture, private
 from tests.e2e.test_queue import (ALEX, MING, SAM, launch, lines, open_panel, open_queue,  # noqa: F401
                                   server, settled)
@@ -186,27 +186,53 @@ async def test_looking_back(server, playing):                                # n
         await server.until(lambda: 'Sessions' in text_of(card), "the way back")
 
 
-@pytest.mark.parametrize('since, still, over', [
-    (20, None, False), (100, None, True), (100, 'the game', False), (200, 'the game', True),
-    (10, 'left', False), (16, 'left', True), (100, 'voice', True)])
-async def test_when_a_night_is_over(server, playing, monkeypatch, since, still, over):   # noqa: F811
-    """``since`` its last match, in minutes, with somebody still in something."""
+TALKING, PLAYING, LEAGUE = 'in voice', 'VALORANT', 'League of Legends'
+
+
+@pytest.mark.parametrize('since, before, now, over', [
+    # Nothing was ever seen of anybody.
+    (20, {}, {}, False), (100, {}, {}, True),
+    # They have the game open, or only one of them still does.
+    (100, {}, {MING: [PLAYING], ALEX: [PLAYING]}, False),
+    (200, {}, {MING: [PLAYING], ALEX: [PLAYING]}, True),
+    (16, {MING: [PLAYING], ALEX: [PLAYING]}, {MING: [PLAYING]}, True),
+    (10, {MING: [PLAYING], ALEX: [PLAYING]}, {}, False),
+    # They closed it and still talk, or it was only ever seen of one of them.
+    (16, {MING: [PLAYING, TALKING], ALEX: [PLAYING, TALKING]},
+     {MING: [TALKING], ALEX: [TALKING]}, True),
+    (16, {MING: [PLAYING, TALKING], ALEX: [TALKING]}, {MING: [TALKING], ALEX: [TALKING]}, False),
+    # They left voice, one of them, or somebody who was there alone.
+    (16, {MING: [TALKING], ALEX: [TALKING]}, {MING: [TALKING]}, True),
+    (10, {MING: [TALKING], ALEX: [TALKING]}, {}, False),
+    (16, {ALEX: [TALKING]}, {}, True), (16, {ALEX: [TALKING]}, {ALEX: [TALKING]}, False),
+    (100, {ALEX: [TALKING]}, {ALEX: [TALKING]}, True),
+    # They are in voice because of another game.
+    (16, {MING: [TALKING], ALEX: [TALKING]},
+     {MING: [TALKING, LEAGUE], ALEX: [TALKING, LEAGUE]}, True)])
+async def test_when_a_night_is_over(server, playing, since, before, now, over):          # noqa: F811
+    """``since`` its last match, in minutes. ``before`` and ``now`` are what is seen
+    of people while they play it and after it."""
     async with playing() as client:
         guild = client.get_guild(GUILD)
-        if still in ('voice', 'left'):
-            await server.join_voice(ALEX)
-            await server.until(lambda: guild.get_member(ALEX).voice, "Alex_ talks")
-        monkeypatch.setattr(valorant_client, 'is_playing_valorant', lambda m: still == 'the game')
+
+        async def look(seen):
+            for uid in (MING, ALEX):
+                there = seen.get(uid, [])
+                games = [what for what in there if what != TALKING]
+                await server.join_voice(uid, VOICE if TALKING in there else None)
+                await server.plays(uid, *games)
+                member = guild.get_member(uid)
+                await server.until(lambda: [a.name for a in member.activities] == games and bool(
+                    member.voice and member.voice.channel) == (TALKING in there), "it shows")
         length = 17 * session_view.sessions.ROUND.total_seconds() / 60
-        for number, start in ((1, 60 + since + length), (2, since + length)):
-            played(client, number, start)
+        played(client, 1, 60 + since + length)
+        await look(before)
         night, = client.nights._owed(guild)
-        assert night.last == 'tonight-2'
-        if still == 'left':
-            assert not client.nights._is_over(night, guild)
-            await server.join_voice(ALEX, None)
-            await server.until(lambda: guild.get_member(ALEX).voice is None, "Alex_ left")
-        assert client.nights._is_over(night, guild) == over
+        assert not client.nights._is_over(night, guild)     # there is only one match
+        played(client, 2, since + length)
+        await look(now)
+        night, = client.nights._owed(guild)
+        assert night.last == 'tonight-2' and client.nights._is_over(night, guild) == over
 
 
 async def test_only_nights_the_bot_followed_are_news(server, playing):       # noqa: F811

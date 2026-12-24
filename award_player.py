@@ -1,7 +1,7 @@
 """What ``award_rules`` counts about one player: a number, and the words for it.
 
 The title carries the joke and the line is the proof, so it is short: the card has
-room for about 19 letters (``match_awards.ROOM``). It has to be true as it stands.
+room for about 20 letters (``match_awards.ROOM``). It has to be true as it stands.
 Where somebody was is known only when a kill, a plant or a defuse happened, so a
 line about places counts those moments. No number follows a name, because one
 written from right to left would pull it to its other side.
@@ -16,6 +16,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Un
 
 from match_facts import (MULTIKILL, NEXT_TO, Death, Facts, Handled, Kill, Spot, company, flow,
                          metres)
+from win_chance import percent, play_of_the_match
 
 Words = Union[str, Tuple[str, ...]]     # more than one for when a name makes the first too wide
 Found = Tuple[float, Words]     # the number, and the words for it
@@ -150,6 +151,17 @@ def clutch(p: Player) -> Optional[Found]:
     return best.size + 0.5 * (len(won) - 1), f"won a 1v{best.size}, round {best.round}"
 
 
+def play(p: Player) -> Optional[Found]:
+    """What turned the match the most of all that their team did, so only one of them has
+    it, and how likely the round was to be won when it began."""
+    best = play_of_the_match(p.facts, p.team)
+    if best is None or best.player != p.i:
+        return None
+    deed = f"won {best.short}" if best.alone and not best.early else best.short
+    chance = percent(best.chance)
+    return 100 * best.worth, (f"{deed} at {chance} odds", f"{deed} from {chance}", deed)
+
+
 def first_kills(p: Player) -> Found:
     return p.count(lambda k: k.opening, "a first kill", "{} first kills")
 
@@ -165,12 +177,12 @@ def last_alive(p: Player) -> Found:
 
 def multikills(p: Player) -> Found:
     n = sum(kills >= MULTIKILL for kills in p.by_round.values())
-    return _some(n, f"{MULTIKILL}+ kills in a round", f"{MULTIKILL}+ kills in {{}} rounds")
+    return _some(n, f"a round of {MULTIKILL}+ kills", f"{{}} rounds of {MULTIKILL}+ kills")
 
 
 def streak(p: Player) -> Found:
     best = longest(p.by_round[number] > 0 for number in range(1, p.facts.rounds + 1))
-    return best, f"kills in {best} straight"
+    return best, f"{best}-round kill streak"
 
 
 def victim(p: Player) -> Optional[Found]:
@@ -217,11 +229,17 @@ def overtime(p: Player) -> Optional[Found]:
     return p.count(lambda k: k.round > 2 * p.half, "a kill in overtime", "{} kills in overtime")
 
 
+def _early_and_late(before: int, after: int) -> Words:
+    """Kills before half-time and after it."""
+    kills = f"{before} kill{'s' * (before != 1)}"
+    return f"{kills} early, {after} late", f"{kills}, then {after}"
+
+
 def second_wind(p: Player) -> Optional[Found]:
     if not p.half:
         return None
     before, after = p.halves()
-    return after - before, f"{before} kill{'s' * (before != 1)}, then {after}"
+    return after - before, _early_and_late(before, after)
 
 
 def pistols(p: Player) -> Optional[Found]:
@@ -295,17 +313,9 @@ def one_bullet(p: Player) -> Optional[Found]:
     return len(shots), f"{max(shots)} kills, 1 bullet"
 
 
-def _gap(p: Player) -> Optional[Tuple[int, int, int]]:
-    """Kills, those of the enemy on the same agent, and how many more they have."""
-    if p.twin is None:
-        return None
-    mine, theirs = (p.facts.lines[i].kills for i in (p.i, p.twin))
-    return None if None in (mine, theirs) else (mine, theirs, theirs - mine)
-
-
 def real_agent(p: Player) -> Optional[Found]:
-    gap = _gap(p)
-    return gap and (-gap[2], f"{gap[0]} kills to their {gap[1]}")
+    behind = temu(p)
+    return behind and (-behind[0], behind[1])
 
 
 def denied(p: Player) -> Found:
@@ -387,7 +397,7 @@ def soulmates(p: Player) -> Optional[Found]:
 def complicated(p: Player) -> Optional[Found]:
     ours, theirs = Counter(k.victim for k in p.kills), Counter(k.killer for k in p.lost)
     foe, n = _most(Counter({j: n for j, n in ours.items() if theirs[j] == n}))
-    return (n, (f"{n}-{n} vs {p.who(foe)}", f"{n}-{n} vs one enemy")) if n else None
+    return (n, (f"{n}-{n} in duels vs {p.who(foe)}", f"{n}-{n} duels vs 1 foe")) if n else None
 
 
 def clingy(p: Player) -> Optional[Found]:
@@ -396,7 +406,8 @@ def clingy(p: Player) -> Optional[Found]:
     mate, n = _most(close)
     if not n or alive < SEEN:
         return None
-    return 100 * n / alive, (f"{n} times near {p.who(mate)}", f"{n} times together")
+    return 100 * n / alive, (
+        f"{times(n)} near {p.who(mate)}", f"{times(n)} near 1 ally", f"{times(n)} together")
 
 
 def lease(p: Player) -> Found:
@@ -440,12 +451,16 @@ def first_deaths(p: Player) -> Found:
 
 def priciest(p: Player) -> Optional[Found]:
     value = max((gear[0] for gear in (p.gear(d.round) for d in p.deaths) if gear), default=None)
-    return None if value is None else (value, f"lost {value:,} credits")
+    return None if value is None else (value, f"lost {value:,} in gear")
 
 
 def temu(p: Player) -> Optional[Found]:
-    gap = _gap(p)
-    return gap and (gap[2], f"{gap[0]} kill{'s' * (gap[0] != 1)} to their {gap[1]}")
+    """How many more kills the enemy on the same agent has."""
+    if p.twin is None:
+        return None
+    mine, theirs = (p.facts.lines[i].kills for i in (p.i, p.twin))
+    return None if None in (mine, theirs) else (
+        theirs - mine, f"{mine} kill{'s' * (mine != 1)}, theirs {theirs}")
 
 
 def chef(p: Player) -> Optional[Found]:
@@ -457,7 +472,7 @@ def left_on_read(p: Player) -> Found:
     """Deaths next to a teammate that nobody traded."""
     n = sum(d.killer is not None and d.tradeable and not d.traded and bool(d.near)
             and d.near[0][0] <= NEXT_TO for d in p.deaths)
-    return _some(n, "an ignored death", "{} ignored deaths")
+    return _some(n, "a death, no help", "{} deaths, no help")
 
 
 def bystander(p: Player) -> Found:
@@ -521,7 +536,7 @@ def peaked(p: Player) -> Optional[Found]:
     if not p.half or p.facts.rounds < 2 * p.half - 4:
         return None                     # too little of a second half to compare
     before, after = p.halves()
-    return before - after, f"{before} kills, then {after}"
+    return before - after, _early_and_late(before, after)
 
 
 def groundhog(p: Player) -> Found:
@@ -552,7 +567,7 @@ def one_shot(p: Player) -> Optional[Found]:
     fell = {(d.round, d.victim) for d in p.facts.deaths}
     n = sum(who == p.i and much >= ONE_SHOT and (number, foe) not in fell
             for number, hurt in enumerate(p.facts.damage, 1) for (who, foe), much in hurt.items())
-    return n, f"hit 100+, {n} lived"
+    return n, f"left {n} nearly dead"
 
 
 def pacifist(p: Player) -> Optional[Found]:

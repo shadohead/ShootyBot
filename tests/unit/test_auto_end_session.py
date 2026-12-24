@@ -35,7 +35,7 @@ def make_context(stack_users, session_id='sess-1', started_hours_ago=None):
 
 def make_tracker():
     bot = MagicMock(spec=discord.Client)
-    bot.guilds = []
+    bot.guilds = [MagicMock(spec=discord.Guild)]
     bot.get_channel = MagicMock()
     bot.get_cog = MagicMock()
     return MatchTracker(bot)

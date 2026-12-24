@@ -109,7 +109,6 @@ async def test_a_session_and_everyone_in_it(db):
     assert words.startswith("Won 13-7 on Ascent\nLost 9-13 on Haven\nWon 13-11 on Lotus\n")
     for name in ('Nova', 'Mika', 'Juno', 'Remy', 'Zed'):
         assert re.search(rf"{name}: \d+/\d+/\d+, \d+ ACS", words), name
-    assert len(re.findall(r"\(usually \d+\)", words)) == 3
     # Their rounds are a press away, and a match with a thread leads there.
     assert labels(view) == ["1. Ascent", "2. Haven", "3. Lotus", "My stats", "Link my Riot account"]
     assert list(controls(view))[:3] == [f'shooty:replay:evening-{k}' for k in range(3)]
@@ -228,7 +227,7 @@ async def test_somebody_who_linked_but_never_queued_is_no_stranger(db):
     seasons.store(db, KAI.id, [dict(db.get_trend_rows([NOVA.puuid])[-1], puuid=KAI.puuid)],
                   KAI.puuid, 'Kai')
     words = alt((await build_night('evening-0', GUILD, CLIENT))[0])
-    assert re.search(r"Kai: \d+/\d+/\d+, \d+ ACS \\?\(usually \d+", words)
+    assert re.search(r"Kai: \d+/\d+/\d+, \d+ ACS\n▲ .*, usually ", words)     # from their own games
 
 
 # ---------------------------------------------------------------------------
@@ -363,9 +362,9 @@ def gallery(*agents, maps=()):
     return Gallery('Ascent', agents[:1], agents, maps=maps).fetch(FakeArt())
 
 
-def member(k, acs, games, line=(148, 131, 122), climb=None, usual=True):
+def member(k, acs, games, line=(148, 131, 122), climb=None, moved=(('acs', 1), ('kast', -1))):
     numbers = Line(*line, acs, 160, 33, 78, None, None, None)
-    return sessions.Member(k, f'p{k}', 'x', 'Jett', games, numbers, numbers if usual else None, climb)
+    return sessions.Member(k, f'p{k}', 'x', 'Jett', games, numbers, climb, moved)
 
 
 def night(games, members):
@@ -385,7 +384,7 @@ NOTES = (Note('up', "0.52 assists a round, usually 0.28"), Note('down', "To work
 def test_nothing_overlaps_on_a_card(monkeypatch, count):
     members = [member(0, 301, count, climb=sessions.Climb('Ascendant 3', 'Ascendant 2', 118)),
                member(1, 250, count, climb=sessions.Climb('Platinum 1', None, None)),
-               member(2, 249, 1, (9, 8, 7), usual=False)]
+               member(2, 249, 1, (9, 8, 7))]
     names = {'p0': LONG, 'p1': 'Mika', 'p2': LONG}
     check_words(monkeypatch, lambda: session_card.render_session(
         night(games(count), members), names, {'p0': NOTES}, START, gallery('Jett', maps=['Ascent'])))
@@ -411,8 +410,8 @@ def test_a_session_nobody_ended_still_fits(monkeypatch):
 
 def test_what_a_card_says(monkeypatch):
     members = [member(0, 200, 3, (30, 40, 10), sessions.Climb('Gold 2', 'Gold 1', 41)),
-               member(1, 190, 3, (20, 30, 20), sessions.Climb('Gold 1', None, -8), usual=False),
-               member(2, 320, 1, (12, 5, 9), sessions.Climb('Gold 1', None, 0), usual=False)]
+               member(1, 190, 3, (20, 30, 20), sessions.Climb('Gold 1', None, -8)),
+               member(2, 320, 1, (12, 5, 9), sessions.Climb('Gold 1', None, 0))]
 
     def words(shape, people, start=START.replace(hour=20)):
         return [w for w, _ in words_of(monkeypatch, lambda: session_card.render_session(
@@ -421,13 +420,13 @@ def test_what_a_card_says(monkeypatch):
     said = words(games(3, lambda k: k != 1), members)
     assert "WINNING NIGHT" in said and "Ended on a win" in said and said.count("MVP") == 1
     assert ["41 RR", "8 RR", "0 RR"] == [w for w in said if w.endswith(" RR")]
-    assert "1 game" in said and "3 games" not in said and "is best, grey is their usual" in said
+    assert "1 game" in said and "3 games" not in said
     # Without a score there is still a result, and alone nobody is the best.
     said = words(games(2, lambda k: False, None), members[1:2], START.replace(hour=11))
     assert "TOUGH DAY" in said and said.count("Lost") == 2 and "MVP" not in said
-    assert "Gold" not in said and "is best of the squad" not in said
-    assert "Grey is their usual" in words(games(2), members[:1])
-    assert "is best of the squad" in words(games(3), members[1:])
+    # No card explains its colours or marks.
+    said = " ".join(words(games(3), members))
+    assert not re.search("grey|best|usual|gold(?! [12])", said, re.I)
     assert {"EVEN NIGHT", "Draw"} <= set(words(games(1, lambda k: None, None), members,
                                                START.replace(hour=2)))
 

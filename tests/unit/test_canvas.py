@@ -1,9 +1,9 @@
 """The canvas that draws a card with more pixels than it is laid out in."""
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
-from canvas import SCALE, Canvas, Look, real, small
+from canvas import SCALE, Canvas, Look, Navy, real, small
 from replay_chart import BG, _font
 
 RED, BLUE = (200, 30, 30), (30, 30, 200)
@@ -75,3 +75,31 @@ def test_a_look_is_that_of_its_canvas_alone():
     assert canvas.image.getpixel((0, 0)) == BLUE and canvas.d.look is canvas.look
     assert canvas.look.tint(RED, 0) == BLUE and canvas.look.tint(RED, 1) == RED
     assert Canvas(10, 10).image.getpixel((0, 0)) == BG
+
+
+@pytest.mark.parametrize("upper", [False, True])
+def test_a_corner_can_be_cut_off_a_box(upper):
+    canvas = Canvas(100, 60, Navy())
+    Navy().box(canvas.d, (10, 10, 50, 40), RED, "round", upper=upper)
+    assert box_of(canvas.image, RED) == (15, 15, 75, 60)
+    corners = [canvas.image.getpixel(at) == RED for at in ((15, 15), (74, 15), (15, 59), (74, 59))]
+    assert corners == [True, not upper, True, upper]
+    # The cut is a smooth line rather than stairs.
+    assert {pixel for _, pixel in canvas.image.getcolors()} - {RED, Navy.ground}
+
+
+def test_a_shape_has_smooth_edges_and_stays_between_its_corners():
+    canvas = Canvas(100, 60)
+    canvas.d.polygon([(10, 10), (50, 10), (10, 50)], fill=RED)
+    changed = ImageChops.difference(canvas.image, Image.new("RGB", canvas.image.size, BG)).getbbox()
+    assert changed == (15, 15, 75, 75)
+    assert len(canvas.image.getcolors()) > 2
+
+
+def test_a_picture_and_a_box_of_its_size_take_the_same_pixels():
+    for at in (10, 11, 12.5):
+        canvas, picture = Canvas(100, 60), Image.new("RGBA", (15, 15), (*BLUE, 255))
+        canvas.d.rounded_rectangle((at, 10, at + 15, 25), 0, fill=RED)
+        canvas.paste(picture, (at, 10), picture)
+        left, top, right, bottom = box_of(canvas.image, BLUE)
+        assert (left, right) == (real(at), real(at + 15)) and (top, bottom) == (real(10), real(25))

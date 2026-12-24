@@ -66,8 +66,8 @@ def test_counts_of_one_and_of_many():
     assert finds.best_round(p) == (3, '3 kills in round 1')
     assert finds.first_kills(p) == (2, '2 first kills')
     assert finds.trades(p) == (1, 'avenged an ally')
-    assert finds.multikills(p) == (1, '3+ kills in a round')
-    assert finds.streak(p) == (3, 'kills in 3 straight')
+    assert finds.multikills(p) == (1, 'a round of 3+ kills')
+    assert finds.streak(p) == (3, '3-round kill streak')
     assert finds.victim(p) == (3, ('3 kills on player 5', '3 kills on one foe'))
     assert finds.survived(p) == (3, 'survived 3 rounds')
     assert finds.assists(p) == (0, '0 assists')
@@ -79,10 +79,10 @@ def test_counts_of_one_and_of_many():
 def test_kills_before_and_after_half_time():
     twice = ('red', (5, 'red0', 'blue0'), (6, 'red0', 'blue1'))
     raw = rounds(*[twice] * 6, *quiet(6), KILL, *quiet(9, 'blue'))
-    assert finds.peaked(player(raw)) == (11, '12 kills, then 1')
+    assert finds.peaked(player(raw)) == (11, ('12 kills early, 1 late', '12 kills, then 1'))
     assert finds.second_wind(player(raw))[0] == -11
     late = rounds(KILL, *quiet(11), *[twice] * 8)
-    assert finds.second_wind(player(late)) == (15, '1 kill, then 16')
+    assert finds.second_wind(player(late)) == (15, ('1 kill early, 16 late', '1 kill, then 16'))
     # There was hardly a second half.
     assert finds.peaked(player(rounds(*[twice] * 12, *quiet(1)))) is None
 
@@ -90,7 +90,7 @@ def test_kills_before_and_after_half_time():
 def test_the_first_to_die_and_what_it_cost():
     raw = gear(rounds(DEATH, DEATH, KILL), 2, 'red0', loadout_value=7300)
     assert finds.first_deaths(player(raw)) == (2, 'died first twice')
-    assert finds.priciest(player(raw)) == (7300, 'lost 7,300 credits')
+    assert finds.priciest(player(raw)) == (7300, 'lost 7,300 in gear')
     assert finds.priciest(player(raw, 'red1')) is None
 
 
@@ -106,8 +106,8 @@ def test_two_kills_at_the_same_moment_are_one_bullet(gun, n):
 def test_the_enemy_on_the_same_agent():
     raw = rounds(('red', (5, 'red0', 'blue1'), (6, 'red0', 'blue2'), (7, 'red0', 'blue3'),
                   (8, 'blue0', 'red1')))
-    assert finds.real_agent(player(raw)) == (2, '3 kills to their 1')
-    assert finds.temu(player(raw, 'blue0')) == (2, '1 kill to their 3')
+    assert finds.real_agent(player(raw)) == (2, '3 kills, theirs 1')
+    assert finds.temu(player(raw, 'blue0')) == (2, '1 kill, theirs 3')
     raw['players']['all_players'][5]['character'] = 'Viper'
     assert finds.real_agent(player(raw)) is finds.temu(player(raw)) is None
 
@@ -209,7 +209,7 @@ def test_many_guns_or_only_one():
 def test_as_many_kills_as_deaths():
     even = [KILL, DEATH] * 3
     assert finds.complicated(player(rounds(*even, ('red', (5, 'red0', 'blue1'))))) == (
-        3, ('3-3 vs player 5', '3-3 vs one enemy'))
+        3, ('3-3 in duels vs player 5', '3-3 duels vs 1 foe'))
     assert finds.complicated(player(rounds(*even, KILL))) is None
 
 
@@ -217,7 +217,8 @@ def test_who_was_always_near_whom():
     """The next one stands 5 m away, and is gone for two in three moments."""
     raw = rounds(*[('red', (5, 'red0', 'blue0'), (6, 'blue1', 'red1'), (7, 'red0', 'blue1'))] * 10)
     assert finds.clingy(player(raw)) == (
-        pytest.approx(100 / 3), ('10 times near player 1', '10 times together'))
+        pytest.approx(100 / 3),
+        ('10 times near player 1', '10 times near 1 ally', '10 times together'))
     assert finds.clingy(player(rounds(KILL))) is None       # too few moments to say
 
 
@@ -275,7 +276,7 @@ def test_who_was_fed():
 def test_a_death_next_to_a_teammate():
     """red1 stands 5 m away, red2 is 10."""
     raw = rounds(DEATH, ('red', (5, 'blue0', 'red0'), (6, 'red2', 'blue0')))
-    assert finds.left_on_read(player(raw)) == (1, 'an ignored death')
+    assert finds.left_on_read(player(raw)) == (1, 'a death, no help')
     assert finds.bystander(player(raw, 'red1')) == (2, 'stood by 2 deaths')
     assert finds.bystander(player(raw, 'red2'))[0] == 0     # too far away to be blamed
     got_them = rounds(('red', (5, 'blue0', 'red0'), (20, 'red1', 'blue0')))
@@ -372,7 +373,7 @@ def test_an_enemy_who_was_nearly_dead():
     assert finds.one_shot(player(raw))[0] == 0              # and blue0 did die
     hurt(raw, 3, 'red0', 'blue3', 100)
     hurt(raw, 4, 'red0', 'blue3', 140)
-    assert finds.one_shot(player(raw)) == (2, 'hit 100+, 2 lived')
+    assert finds.one_shot(player(raw)) == (2, 'left 2 nearly dead')
 
 
 def test_rounds_without_any_damage():

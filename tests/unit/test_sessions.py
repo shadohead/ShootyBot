@@ -89,24 +89,32 @@ def test_the_story_of_the_results(results, words):
     assert tally(games) == tuple(map(results.count, 'WLD'))
 
 
-def test_totals_and_the_usual_in_as_many_rounds():
-    before = [row(f'h{i}', -5000 + 60 * i, kills=10, deaths=20, assists=5, rounds_played=20,
-                  score=4000) for i in range(20)]
+def test_several_games_as_one_line():
     tonight = [row('a', 10, kills=20, deaths=10, assists=4, rounds_played=25, score=6000),
                row('b', 60, kills=10, deaths=20, assists=0, rounds_played=15, score=2000)]
-    member = sessions.member(1, 'p1', 'Riot', tonight, before + tonight)
+    member = sessions.member(1, 'p1', 'Riot', tonight)
     assert member.line[:4] == (30, 30, 4, 200) and member.games == 2
-    assert member.usual[:4] == (20, 40, 10, 200)        # 40 rounds, where a game has 20
-    # Nineteen games don't make a usual, and later ones aren't part of it.
-    assert sessions.member(1, 'p1', 'Riot', tonight, before[1:] + tonight).usual is None
     # A game without the full analysis leaves out what it doesn't know.
     short = sessions.member(1, 'p1', None, [dict(tonight[0], has_rich=0, kast_rounds=None)])
     assert short.line.kast is None and short.line.kills == 20 and short.name == short.agent
 
 
+@pytest.mark.parametrize('acs, way', [(320, 1), (205, 0), (90, -1)])
+def test_numbers_far_from_a_players_usual_stand_out(acs, way):
+    before = [row(f'h{i}', -9000 + 60 * i, rounds_played=20, won=i % 2, score=20 * (180 + 20 * (i % 3)))
+              for i in range(40)]
+    tonight = [row(m, at, rounds_played=20, score=20 * acs, won=1) for m, at in (('a', 10), ('b', 60))]
+
+    def moved(history):
+        return dict(sessions.member(1, 'p1', 'Riot', tonight, history).moved)
+    # The games after the first of a session aren't part of anyone's usual.
+    assert moved(before + tonight).get('acs', 0) == moved(before).get('acs', 0) == way
+    assert not moved(before[-19:]) and not moved(())        # too few to know
+
+
 def member(acs, games, kills=10, deaths=10):
     return sessions.Member(None, f'p{acs}', 'x', 'Jett', games, sessions.Line(
-        kills, deaths, 5, acs, 100, 20, 70, None, None, None), None)
+        kills, deaths, 5, acs, 100, 20, 70, None, None, None))
 
 
 def test_one_good_game_does_not_beat_a_whole_session():

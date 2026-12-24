@@ -10,6 +10,7 @@ import discord
 import pytest
 from freezegun import freeze_time
 
+import channel_game
 import match_tracker
 from context_manager import ContextManager
 from match_tracker import MatchTracker
@@ -27,7 +28,8 @@ def member(user_id):
 def world(monkeypatch):
     """One server with channels 1 to 3, and members 1 to 3 with an account each.
     ``history`` is what Henrik says about each account, newest match first."""
-    it = SimpleNamespace(members={i: member(i) for i in (1, 2, 3)}, history={}, playing=set())
+    it = SimpleNamespace(members={i: member(i) for i in (1, 2, 3)}, history={}, playing=set(),
+                         games=dict.fromkeys((1, 2, 3), 'VALORANT'))
     it.contexts = ContextManager()
     it.db = MagicMock()
     it.db.get_all_stack_states.return_value = {}
@@ -49,14 +51,20 @@ def world(monkeypatch):
     it.played = [1, 2]
     monkeypatch.setattr(match_tracker, 'valorant_client', it.client)
     monkeypatch.setattr(match_tracker, 'context_manager', it.contexts)
+    monkeypatch.setattr(channel_game, 'context_manager', it.contexts)
+    monkeypatch.setattr(channel_game, 'database_manager', SimpleNamespace(
+        get_all_channel_settings=lambda: [{'channel_id': i, 'game_name': game}
+                                          for i, game in it.games.items()]))
     monkeypatch.setattr(match_tracker, 'database_manager', it.db)
     monkeypatch.setattr(match_tracker, 'members_in', lambda guild, match: [
         {'member': it.members[i], 'account': account[i], 'player_data': {}} for i in it.played])
     it.guild = MagicMock(spec=discord.Guild, id=9)
     it.guild.name = 'Guild'
-    it.guild.get_channel.side_effect = lambda i: SimpleNamespace(id=i) if i in (1, 2, 3) else None
+    it.guild.text_channels = [SimpleNamespace(id=i, name='chat') for i in (1, 2, 3)]
+    it.guild.get_channel.side_effect = {c.id: c for c in it.guild.text_channels}.get
     it.guild.get_member.side_effect = it.members.get
-    it.tracker = MatchTracker(MagicMock(guilds=[it.guild]))
+    it.tracker = MatchTracker(MagicMock(guilds=[it.guild], **{
+        'get_guild.side_effect': {9: it.guild}.get}))
     it.tracker.posts.post = AsyncMock(return_value=True)
 
     def queue(channel_id, *ids, hours_ago=0):
@@ -90,6 +98,51 @@ async def test_only_queued_members_with_an_account_are_asked_about_once(world):
     await world.tracker._check_all_servers()
     assert asked(world) == [1, 2]
     assert set(world.contexts.contexts) == {1, 2, 77}       # and no queue was made up
+
+
+async def test_a_queue_for_something_else_is_left_alone(world):
+    """Nobody at the gym is asked about, and it is never "in progress", even when
+    they have the game open or its people just played a match."""
+    world.games = {1: 'VALORANT', 2: 'GYM'}
+    world.queue(1, 1)
+    world.queue(2, 1, 2, 3)
+    world.queue(3, 3)                               # nobody said what this one is for
+    world.playing.update((2, 3))
+    world.history = {1: [finished('m1')]}
+    await world.tracker._check_all_servers()
+    assert asked(world) == [1] and world.tracker._current_check_interval() == 60
+    # The match is news all the same, and so is who was in it.
+    (_, _, squad), _ = world.tracker.posts.post.await_args
+    assert [dm['member'].id for dm in squad] == [1, 2]
+    assert not world.tracker.stack_has_played       # one of the two isn't in queue 1
+    world.queue(1, 1, 2)
+    world.history = {1: [finished('m2')]}
+    await world.tracker._check_all_servers()
+    assert world.tracker.stack_has_played == {1: True}
+
+
+async def test_a_match_is_news_in_every_server_that_queued_for_it(world):
+    other = MagicMock(spec=discord.Guild, id=8, text_channels=[SimpleNamespace(id=4, name='valorant')])
+    other.name = 'Other'
+    other.get_channel.side_effect = {4: other.text_channels[0]}.get
+    other.get_member.side_effect = world.members.get
+    world.tracker.bot.guilds.append(other)
+    world.queue(1, 1, 2)
+    world.queue(4, 1, 2)
+    world.history = {1: [finished('m1')], 2: [finished('m1')]}
+    for _ in range(2):
+        await world.tracker._check_all_servers()
+    assert [call.args[0].id for call in world.tracker.posts.post.await_args_list] == [9, 8]
+
+
+async def test_the_game_is_seen_whatever_the_queue_holds(world):
+    """A reaction comes with a copy of the member that never changes again."""
+    context = world.queue(1, 1)
+    context.bot_soloq_user_set = {member(1)}
+    world.client.is_playing_valorant.side_effect = lambda user: user is world.members[1]
+    assert world.tracker.is_stack_in_progress(1, context.users)
+    await world.tracker._check_all_servers()
+    assert world.tracker._current_check_interval() == 30
 
 
 async def test_someone_playing_doubles_the_pace(world):
@@ -157,7 +210,7 @@ async def test_a_match_of_two_is_posted_once(world):
     assert world.tracker.posts.post.await_count == 1
     assert (match['metadata']['matchid'], len(squad), options) == ('m1', 2, {})
     assert world.client.record_match_stats_for_players.call_args.args[1] == ['p1', 'p2']
-    assert world.tracker.tracked_members == {1: 'm1', 2: 'm1'}
+    assert world.tracker.tracked_members == {(9, 1): 'm1', (9, 2): 'm1'}
     assert world.tracker.is_stack_in_progress(1, {world.members[1]})
     world.history[1] = [finished('m2')]
     await world.tracker._check_all_servers()
@@ -178,7 +231,7 @@ async def test_old_matches_are_not_even_looked_up(world):
     world.history = {1: [finished('m1', minutes_ago=180)]}
     await world.tracker._check_all_servers()
     world.client.get_match_details.assert_not_awaited()
-    assert world.tracker.tracked_members == {1: 'm1'}
+    assert world.tracker.tracked_members == {(9, 1): 'm1'}
 
 
 async def test_one_failing_answer_does_not_cost_the_others(world):
@@ -250,7 +303,7 @@ def test_only_a_change_is_written(world):
     tracker = world.tracker
     tracker._save_state_to_database()
     assert not world.db.method_calls
-    tracker.tracked_members[1] = 'm1'
+    tracker.tracked_members.update({(9, 1): 'm1', (9, 99): 'm1', (8, 1): 'm1'})   # who left
     tracker.stack_has_played[1] = True
     tracker._state_dirty = True
     for _ in range(2):
@@ -273,4 +326,4 @@ def test_state_from_before_the_last_update_is_read(world):
     world.db.get_all_tracked_users.return_value = {
         1: {'last_checked': '2026-01-01T00:00:00+00:00', 'last_match_id': 'm1'}, 2: {}}
     world.tracker._load_state_from_database()
-    assert world.tracker.tracked_members == {1: 'm1', 2: None}
+    assert world.tracker.tracked_members == {(9, 1): 'm1', (9, 2): None}

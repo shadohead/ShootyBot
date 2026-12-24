@@ -78,17 +78,17 @@ def _match_points(s: Squad, side: str) -> int:
 
 def heist(s: Squad) -> Optional[Found]:
     gap = s.poorer(s.team)
-    return (gap, f"won one {gap / 1000:.0f}k poorer") if gap >= RICHER else None
+    return (gap, f"beat {gap / 1000:.0f}k more gear") if gap >= RICHER else None
 
 
 def robbed(s: Squad) -> Optional[Found]:
     gap = s.poorer(s.foe)
-    return (gap, f"lost one {gap / 1000:.0f}k richer") if gap >= RICHER else None
+    return (gap, f"lost to {gap / 1000:.0f}k less gear") if gap >= RICHER else None
 
 
 def run(s: Squad) -> Found:
     n = longest(rnd["win"] == s.team for rnd in s.rounds)
-    return n, f"won {n} in a row"
+    return n, f"{n}-round win streak"
 
 
 def untouched(s: Squad) -> Found:
@@ -139,7 +139,8 @@ def reported(s: Squad) -> Optional[Found]:
     if top is None:
         return None
     kills = s.facts.lines[top].kills
-    return kills, (f"their {s.facts.agent[top]} got {kills}", f"their best got {kills}")
+    return kills, (f"their {kills}-kill {s.facts.agent[top]}",
+                   f"{kills} kill{'s' * (kills != 1)} by their best")
 
 
 def polite(s: Squad) -> Found:
@@ -157,7 +158,7 @@ def dominoes(s: Squad) -> Optional[Found]:
 
 
 def strike(s: Squad) -> Optional[Found]:
-    return _fast(_all_down(s, s.foes), f"{len(s.foes)} enemies in {{}}")
+    return _fast(_all_down(s, s.foes), f"killed all {len(s.foes)} in {{}}")
 
 
 def project(s: Squad) -> Optional[Found]:
@@ -177,7 +178,7 @@ def doubt(s: Squad) -> Optional[Found]:
 
 def nap(s: Squad) -> Found:
     n = longest(rnd["win"] == s.foe for rnd in s.rounds)
-    return n, f"lost {n} in a row"
+    return n, f"{n}-round loss streak"
 
 
 def bedtime(s: Squad) -> Optional[Found]:

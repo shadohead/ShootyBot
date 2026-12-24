@@ -310,11 +310,12 @@ Real output for one player in that match:
 Show at most three, choosing those that match the goal first, then the focus, then the strength.
 Each comes with one question to answer, not a verdict: the bot knows what happened, not why.
 
-### Rounds that did not go as expected, later
+### Rounds that did not go as expected
 
-A loadout gap and a head count are simple rules.
-Once a few hundred matches of round data are saved, the bot can estimate the squad's own chance of winning from each situation (players alive, side, spike planted) and rank rounds by how far they swung.
-Start with the simple rules, since they already find the right rounds.
+A loadout gap and a head count are simple rules, and they find the right kind of round.
+The chance to win the round (`docs/win-chance.md`) decides between two rounds of the same kind, like two first deaths that nobody traded.
+It takes the one that cost the most, where the later one used to win.
+It doesn't decide between kinds, because most deaths cost about the same and the reasons to look at them differ more.
 
 ### Saving them
 
