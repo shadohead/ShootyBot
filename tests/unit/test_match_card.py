@@ -336,7 +336,7 @@ def test_the_teams_numbers_are_left_out_when_no_kills_are_known(monkeypatch):
     page = telling(no_times(game("rrbbbr"), rounds=6))
     assert not page.facts.kills_known
     lines = shown(monkeypatch, page)
-    assert lines[0] == "K / D / A ACS HS KAST"
+    assert lines[0] == "K / D / A ACS HS"
     assert not re.search("Open|Trade|After", " ".join(lines))
 
 
@@ -447,10 +447,18 @@ def test_the_look_of_a_recap_is_in_one_place(monkeypatch):
     assert {"TESTMAP", "VICTORY", "KAST", "Openings", "Highlights"} <= set(Other.headings)
 
 
+def test_only_a_column_without_any_number_is_left_out():
+    d = Canvas(WIDTH, 100).d
+    known, unknown = ([match_card.cells(SimpleNamespace(
+        kills=9, deaths=8, assists=7, acs=200, hs=hs, kast=None), {})] for hs in (25, None))
+    made = Table(d, names_from(d.look, 50), known + unknown, ["Al", "Bo"])
+    assert made.headings == ["K / D / A", "ACS", "HS"] and len(made.boxes) == 3
+
+
 def test_what_is_not_known_is_a_dash(monkeypatch):
     page = telling(no_numbers(no_times(game("rrbbbr"))))
     on_card = [words for words, _ in words_of(monkeypatch, lambda: card(page))]
-    assert on_card.count("-") >= 5 * 6
+    assert on_card.count("-") >= 5 * 3 and not {"ACS", "HS", "KAST"} & set(on_card)
     scores = [words for words, _ in words_of(monkeypatch, lambda: render_view("scores", page))]
     assert "0" not in scores and not any("None" in words for words in on_card + scores)
     rounds = [words for words, _ in words_of(monkeypatch, lambda: render_view("rounds", page))]

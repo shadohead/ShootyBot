@@ -93,7 +93,7 @@ def bust(art: Art, agent: str, look: Look, lines: int):
     if body:
         body = without_edges(body)
     else:
-        body, tall, middle, crown = art.icons.get(agent), high * .62, .5, 0
+        body, tall, middle, crown = art.icons.get(agent), high * .95, .5, 0
     if body:
         above = round(high * .05 - crown * tall)
         scale = tall / body.height

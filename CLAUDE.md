@@ -850,6 +850,7 @@ Rules that are easy to break:
   Kills, deaths, assists, score and damage are the scoreboard's own (`totals` in the replay); the rest is counted from the rounds.
 - **A number that can't be known is None and drawn as `-`.**
   With any untimed kill or missing round, trades, openings, KAST and the accolades that count rounds are left out for the whole match.
+  A column of the scoreboard in which nobody has a number is left out.
 - **An accolade is always true, and a player's first one is never a put-down.**
   The second one may tease (`Rule.tease`), but only about something unusual.
   Each goes to whoever stands out most in it, and a player's two are about different things (`ALIKE`).

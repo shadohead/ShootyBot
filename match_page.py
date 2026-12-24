@@ -92,8 +92,8 @@ def _partial(page: Page) -> str:
 # Scores
 # ---------------------------------------------------------------------------
 
-_SCORES = (("K / D / A", 470, None, ""), ("ACS", 614, "acs", ""), ("ADR", 706, "adr", ""),
-           ("HS", 798, "hs", "%"), ("KAST", 893, "kast", "%"), ("FK/FD", 1000, None, ""))
+_SCORES = (("K / D / A", 466, None, ""), ("ACS", 604, "acs", ""), ("ADR", 692, "adr", ""),
+           ("HS", 779, "hs", "%"), ("KAST", 868, "kast", "%"), ("Openings", 984, None, ""))
 
 
 def _scores(page: Page) -> BytesIO:
@@ -108,12 +108,12 @@ def _scores(page: Page) -> BytesIO:
         top = value is not None and value == best.get(key) and value > 0
         sheet.text(x, y, _show(value, unit), 28, top, GOLD if top else INK, "mm")
 
-    def joined(x, y, pieces):
-        """Numbers with slashes between them, centred as one."""
+    def joined(x, y, pieces, between="/"):
+        """Numbers with a mark between them, centred as one."""
         parts = []
         for k, (value, key) in enumerate(pieces):
             top = value is not None and value == best.get(key) and value > 0
-            parts += [("/", _font(28), INK2)] * (k > 0)
+            parts += [(between, _font(28), INK2)] * (k > 0)
             parts.append((_show(value), _font(28, top), GOLD if top else INK))
         at = x - (sum(sheet.d.textlength(t, font=f) for t, f, _ in parts) + 4 * (len(parts) - 1)) / 2
         for text, font, colour in parts:
@@ -138,14 +138,14 @@ def _scores(page: Page) -> BytesIO:
             sheet.text(PAD + 76, y - (17 if rank else 0), page.names[i], 28, True, room=270)
             if rank:
                 sheet.text(PAD + 76, y + 19, rank, SMALL - 2, fill=INK2, room=270)
-            joined(470, y, ((line.kills, "kills"), (line.deaths, None), (line.assists, "assists")))
+            joined(466, y, ((line.kills, "kills"), (line.deaths, None), (line.assists, "assists")))
             for _, x, key, unit in _SCORES:
                 if key:
                     cell(x, y, getattr(line, key), key, unit)
-            joined(1000, y, ((line.first_kills, "first_kills"), (line.first_deaths, None)))
+            joined(984, y, ((line.first_kills, "first_kills"), (line.first_deaths, None)), "-")
             sheet.y += 90
         sheet.y += 18
-    sheet.note("FK/FD: first kills and first deaths.")
+    sheet.y -= 18
     return sheet.save()
 
 
@@ -392,8 +392,9 @@ def _team(page: Page) -> BytesIO:
                 ("0", False, CHIP) if (i, j) not in pairs else
                 (str(pairs[i, j]), pairs[i, j] == most, _tint(US, .2 + .7 * pairs[i, j] / most))
                 for j in page.ours[:5]])
-    sheet.y += 6
-    sheet.note(_partial(page) or "Traded: a teammate got the killer within 3 seconds.")
+    if _partial(page):
+        sheet.y += 6
+        sheet.note(_partial(page))
     return sheet.save()
 
 
