@@ -75,6 +75,24 @@ def test_a_place_where_everybody_dies_is_nobodys_habit():
     assert not battles(*replays).of({'mine'}).habit
 
 
+def test_everybody_else_is_every_saved_game_on_the_map():
+    """Also those without the player: where everybody dies is nobody's habit, even if
+    the few people they met didn't show it."""
+    mine = season(14, deaths=2)
+    quiet = [deaths.replay(n, 'other') for n in range(100, 130)]
+    deadly = [deaths.replay(n, 'other', deaths=10) for n in range(100, 130)]
+    alone, among, against = (battles(*mine, *games).of({'mine'}) for games in ([], quiet, deadly))
+    assert alone.habit.name == among.habit.name == 'A Corner'
+    assert len(among.matches) == 14                         # only the player's own are looked at
+    assert not against.habit or against.habit.name != 'A Corner'
+    # The average next to a habit is theirs too, in as many rounds as the player had.
+    every = battles(*mine, *quiet)
+    cells, played = among.habit.cells, len(quiet) + len(mine)
+    others = sum(f.side == 'atk' and f.victim != 'mine' and every._cell(f.at) in cells
+                 for f in every.fights)
+    assert among.habit.usual == pytest.approx(others / (10 * played - 14) * 14)
+
+
 def test_dying_no_more_often_than_winning_there_is_no_habit():
     replays = season(14, deaths=4)
     for game in replays:
