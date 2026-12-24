@@ -113,6 +113,7 @@ A play is one stretch of a round that one player did the most in, so a clutch or
 What teammates added meanwhile is theirs.
 Once somebody is the last one alive, everything is theirs, waiting for the spike or the clock included.
 Only rounds that were won have plays, because a great play in a lost round turned nothing.
+In words a player has all the kills they made in the round, also those from before the stretch, or an ace would be called four kills.
 
 Its worth is the change in the chance to win the round, times one plus the stakes of the round.
 A plant hardly moves the chance by itself, so it never makes a play of its own.
@@ -120,7 +121,10 @@ A defuse with enemies alive does, and one on an empty site doesn't.
 
 The play of the match is always one of our own team, and is left out when none of them had one worth at least 0.5.
 They had one in 384 of the 405 matches: in 106 somebody won alone against two, in 61 against three and in 8 against four.
-What an opponent did shows up with the rounds that mattered.
+What an opponent did shows up with the rounds that mattered, from three kills, a clutch or a defuse up.
+
+The two rounds under a recap are the play of the match and the lost round that turned the most (`round_picks.py`).
+Going by the most striking thing in a round instead, as before, showed the play of the match in 215 of those 384 matches.
 
 As an accolade it is given when it stands out from the best plays of other matches, which came to 83 of the 405.
 
