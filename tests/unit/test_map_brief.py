@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+import chart_runtime
 import config
 import map_brief
 import map_card
@@ -163,6 +164,8 @@ def drawn(monkeypatch):
         seen.append(match)
         return draw(match, ground)
     monkeypatch.setattr(map_card, 'render_match', render)
+    monkeypatch.setattr(chart_runtime, '_pngs', chart_runtime.OrderedDict())   # none from before
+    monkeypatch.setattr(chart_runtime, '_png_bytes', 0)
     return seen
 
 
