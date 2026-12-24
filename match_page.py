@@ -2,8 +2,9 @@
 
 * Scores: both teams' scoreboard.
 * Duels: how often everyone in the squad killed and died to each opponent.
-* Rounds: who won each round, with whose money and after whose first kill, and
-  what the team made of its chances.
+* Rounds: the chance of winning the match as it went, who won each round, with
+  whose money and after whose first kill, the play of the match, and the rounds
+  that turned the most.
 * Team: trades, opening duels, and who backed up whom.
 
 They share the match card's look and are read at the same size, about 390
@@ -12,20 +13,23 @@ known is a dash. Blocking: run it on a worker thread.
 """
 
 from io import BytesIO
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from canvas import Canvas
 from match_card import (GOLD, PAD, SMALL, STRIP, WIDTH, Art, Columns, face, rounds_strip)
 from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesis, support, together)
 from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tint)
-from round_replay import KEY_WEIGHT, SWING_LEAD, Story, key_rounds
+from round_replay import SWING_LEAD, Story
+from win_chance import Course, Play, courses, percent, play_of_the_match, plays, turns
 
 VIEWS = {"scores": "Scores", "duels": "Duels", "rounds": "Rounds", "team": "Team"}
 INNER = WIDTH - 2 * PAD
 LEFT, RIGHT = PAD - 16, WIDTH - PAD + 16    # rows of cards reach a little past the text
 CELL, CELL_GAP = 146, 8         # a grid of five players against five
 GRID = RIGHT - 5 * CELL + CELL_GAP
-MOMENTS = 6                     # rounds told in words under the chart
+MOMENTS = 5                     # rounds told in words besides the play of the match
+TURNED = .6                     # how far a round has to have turned to be one of them
+SPARK = 620                     # where the small charts of a round begin
 
 
 class Page(NamedTuple):
@@ -222,6 +226,73 @@ def _duels(page: Page) -> BytesIO:
 # Rounds
 # ---------------------------------------------------------------------------
 
+Points = List[Tuple[float, float]]      # how far along, and the chance
+
+
+def _curve(sheet: _Sheet, points: Points, top: float, tall: int, width: int = 3) -> None:
+    """A chance over time: above the middle it is ours, and below it theirs."""
+    d, middle = sheet.d, top + tall / 2
+    places = [(x, top + tall * (1 - chance)) for x, chance in points]
+    for (x, y), (to, then) in zip(places, places[1:]):
+        for colour, side in ((US, min), (THEM, max)):
+            if to > x and (side(y, middle) != middle or side(then, middle) != middle):
+                d.polygon(((x, middle), (x, side(y, middle)), (to, side(then, middle)), (to, middle)),
+                          fill=_tint(colour, .55))
+    d.line((places[0][0], middle, places[-1][0], middle), fill=EDGE, width=2)
+    d.line(places, fill=INK, width=width)
+
+
+def _along(told: Course, left: float, wide: float) -> Points:
+    """A round's chance from its start to when it was decided, and how it ended."""
+    end = (told.steps[-1].t or 1) / .95
+    return [(left, told.start)] + [
+        (left + wide * step.t / end, chance) for step in told.steps
+        for chance in (step.before, step.after)] + [(left + wide, float(told.won))]
+
+
+def _spark(sheet: _Sheet, told: Course, chance: float, top: float, tall: int) -> None:
+    """One round as a small chart, and the chance it turned from."""
+    wide = sheet.d.textlength("from 99%", font=_font(28, True)) + 18
+    _curve(sheet, _along(told, SPARK, WIDTH - PAD - wide - SPARK), top, tall)
+    sheet.text(WIDTH - PAD, top + tall / 2, f"from {percent(chance)}", 28, True, anchor="rm")
+
+
+def _match_curve(sheet: _Sheet, page: Page, columns: Columns, told: Dict[int, Course]) -> None:
+    us, tall, points = page.facts.team[page.ours[0]], 190, []
+    for number, turn in enumerate(turns(page.facts, us), 1):
+        x = columns.starts[number - 1]
+        # A round nobody knows the kills of goes straight from one score to the next.
+        points += [(at, turn.lost + chance * (turn.won - turn.lost)) for at, chance in (
+            _along(told[number], x, columns.tile) if number in told else
+            [(x, .5), (x + columns.tile, {True: 1, False: 0, None: .5}[page.played.results[number - 1]])])]
+    sheet.title("Chance to win the match")
+    top = sheet.y + 16
+    _curve(sheet, points, top, tall)
+    # How good it looked in a match we lost, and how bad in one we won.
+    peak, low = (pick(points, key=lambda point: point[1]) for pick in (max, min))
+    for x, chance in ([peak] if page.played.won is not True else []) + (
+            [low] if page.played.won is not False else []):
+        if abs(chance - .5) >= .05:
+            half = sheet.d.textlength(percent(chance), font=_font(SMALL, True)) / 2
+            sheet.text(min(max(x, PAD + half), columns.right - half),
+                       top + tall * (1 - chance) + (-18 if chance > .5 else 18), percent(chance),
+                       SMALL, True, anchor="mm")
+    sheet.y += tall + 40
+
+
+def _play(sheet: _Sheet, page: Page, best: Play, told: Course) -> None:
+    """Who made the play of the match, and what it did."""
+    sheet.title("Play of the match", f"round {best.round}")
+    ours, top, tall = best.player in page.ours, sheet.y, 112
+    sheet.d.rounded_rectangle((LEFT, top, RIGHT, top + tall), 8, fill=CHIP)
+    sheet.d.rounded_rectangle((LEFT, top, LEFT + 7, top + tall), 3, fill=US if ours else THEM)
+    sheet.paste(face(page.art, page.facts.agent[best.player], 84), PAD, top + tall / 2)
+    sheet.text(PAD + 104, top + 36, page.names[best.player], 32, True, room=SPARK - PAD - 124)
+    sheet.text(PAD + 104, top + 78, best.deed, 28, room=SPARK - PAD - 124)
+    _spark(sheet, told, best.chance if ours else 1 - best.chance, top + 14, tall - 28)
+    sheet.y += tall + 26
+
+
 def _rounds(page: Page) -> BytesIO:
     sheet, facts, played = _Sheet(), page.facts, page.played
     replay, d = facts.replay, sheet.d
@@ -230,33 +301,16 @@ def _rounds(page: Page) -> BytesIO:
     end = columns.starts[-1] + columns.tile
     us = facts.team[page.ours[0]]
     them = facts.team[page.theirs[0]] if page.theirs else None
+    told = courses(facts, us)
 
-    # The lead, round by round
-    leads, lead = [], 0
-    for won in played.results:
-        lead += {True: 1, False: -1, None: 0}[won]
-        leads.append(lead)
-    sheet.title("Lead", "rounds ahead or behind")
-    tall = 150
-    high, low = max(max(leads), 1), min(min(leads), -1)
-    scale = tall / (high - low)
-    zero = sheet.y + 22 + high * scale
-    for x, value in zip(columns.starts, leads):
-        if value:
-            box = sorted((zero, zero - value * scale))
-            d.rounded_rectangle((x, box[0], x + columns.tile, box[1]), 4,
-                                fill=US if value > 0 else _tint(THEM, .92))
-    d.line((PAD, zero, end, zero), fill=EDGE, width=2)
-    for peak, above in ((max(leads), True), (min(leads), False)):
-        if peak > 0 if above else peak < 0:
-            k = leads.index(peak)
-            sheet.text(middles[k], zero - peak * scale + (-16 if above else 16),
-                       f"{peak:+d}", SMALL, True, anchor="mm")
-    sheet.y += tall + 60
-
-    told = [s for s in key_rounds(page.stories, MOMENTS) if s.weight >= KEY_WEIGHT]
-    rounds_strip(sheet.image, d, replay, played, sheet.y, columns, [s.number for s in told])
-    sheet.y += STRIP + 14 + 30 * bool(told)
+    _match_curve(sheet, page, columns, told)
+    best = play_of_the_match(facts)
+    turned = [n for n, one in told.items()
+              if abs(one.won - one.turned) >= TURNED and not (best and n == best.round)]
+    turned = sorted(sorted(turned, key=lambda n: -told[n].weight)[:MOMENTS])
+    shown = turned + ([best.round] if best else [])
+    rounds_strip(sheet.image, d, replay, played, sheet.y, columns, shown)
+    sheet.y += STRIP + 14 + 30 * bool(shown)
 
     # Whose first kill it was, under the round it belongs to
     openings = {k.round: facts.team[k.killer] == us for k in facts.kills if k.opening}
@@ -300,15 +354,25 @@ def _rounds(page: Page) -> BytesIO:
                        room=wide - 16)
     sheet.y += 160
 
-    if told:
+    if best:
+        _play(sheet, page, best, told[best.round])
+    if turned:
         sheet.title("Rounds that mattered")
-        for story in told:
-            y = sheet.y + 26
-            colour = {True: US, False: _tint(THEM, .92), None: EDGE}[story.won]
-            d.rounded_rectangle((PAD, sheet.y, PAD + 58, sheet.y + 50), 6, fill=colour)
-            sheet.text(PAD + 29, y, str(story.number), SMALL, True, anchor="mm")
-            sheet.text(PAD + 80, y, story.headlines[0], 28, room=INNER - 80)
-            sheet.y += 60
+        # The best play of whoever won it says what turned a round, unless it is one kill.
+        turns_on = {play.round: play for team in {us, them} - {None}
+                    for play in reversed(plays(facts, team))
+                    if play.kills > 1 or play.alone or play.defused}
+        for number in turned:
+            one = told[number]
+            d.rounded_rectangle((PAD, sheet.y, PAD + 58, sheet.y + 56), 6,
+                                fill=US if one.won else _tint(THEM, .92))
+            sheet.text(PAD + 29, sheet.y + 28, str(number), SMALL, True, anchor="mm")
+            play = turns_on.get(number)
+            words = (f"{page.names[play.player]} {play.deed}" if play else
+                     page.stories[number - 1].headlines[0])
+            sheet.text(PAD + 80, sheet.y + 28, words, 28, room=SPARK - PAD - 100)
+            _spark(sheet, one, one.turned, sheet.y, 56)
+            sheet.y += 68
     if _partial(page):
         sheet.note(_partial(page))
     return sheet.save()

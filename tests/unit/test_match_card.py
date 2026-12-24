@@ -9,6 +9,7 @@ from PIL import Image
 
 import match_card
 import match_page
+import win_chance
 from canvas import Canvas, Look, real
 from coach_recap import Note
 from match_awards import accolades
@@ -19,7 +20,7 @@ from match_page import VIEWS, Page, render_view
 from replay_chart import BG
 from round_replay import Cast, build, stories
 from tests.drawings import check_words, words_of, written
-from tests.matches import FakeArt, game
+from tests.matches import FakeArt, game, scored, wipe
 from tests.replays import PLAYERS, raw_match
 
 ODD = ("\U0001d57f\U0001d58d\U0001d58a King \U0001f451", "影の武者", "عبد الرحمن",
@@ -449,6 +450,34 @@ def test_the_card_and_the_scores_say_the_same(monkeypatch):
             assert text in on_card and text in scores
 
 
+def test_the_rounds_say_what_turned_them(monkeypatch):
+    alone = [(5 + i, f"blue{i}", f"red{i + 1}") for i in range(4)]
+    clutch = ("red", *alone, *((60 + i, "red0", f"blue{i}") for i in range(5)))
+    stolen = ("blue", *((5 + i, f"red{i}", f"blue{i + 1}") for i in range(4)),
+              *((60 + i, "blue0", f"red{i}") for i in range(5)))
+    page = telling(scored(raw_match(*[("red", *wipe("blue"))] * 5, clutch, stolen,
+                                    ("blue", *wipe("red")))))
+    words = [w for w, _ in words_of(monkeypatch, lambda: render_view("rounds", page))]
+    names = page.names
+    red0, blue0 = page.ours[0], next(i for i in page.theirs if names[i].endswith("blue0"))
+    at = words.index("Play of the match")
+    assert words[at + 1:at + 5] == ["round 6", names[red0], "won a 1v5", "from 1%"]
+    # The round they took from us, with the best chance we had of it, and no quiet ones.
+    at = words.index("Rounds that mattered")
+    assert words[at + 1:] == ["7", f"{names[blue0]} won a 1v5", "from 99%"]
+
+
+def test_the_chance_to_win_shows_what_got_away_or_was_turned(monkeypatch):
+    def percents(results):
+        words = [w for w, _ in words_of(
+            monkeypatch, lambda: render_view("rounds", telling(game(results))))]
+        between = words[words.index("Chance to win the match") + 1:]
+        return [w for w in between[:2] if w.endswith("%")]
+    lost, turned = percents("r" * 10 + "b" * 13), percents("b" * 10 + "r" * 13)
+    assert len(lost) == len(turned) == 1 and int(lost[0][:-1]) > 90 and int(turned[0][:-1]) < 10
+    assert percents("r" * 13) == []                 # never in doubt
+
+
 def test_duels_add_up_to_the_kills_on_the_scoreboard(monkeypatch):
     page = telling(game("rrbrrbrrrrbrrrrr"))
     words = [w for w, _ in words_of(monkeypatch, lambda: render_view("duels", page))]
@@ -479,7 +508,7 @@ def test_the_painting_and_the_portrait_are_on_the_card():
 
 
 def test_drawing_knows_nothing_of_discord_or_the_network():
-    for module in (match_card, match_page):
+    for module in (match_card, match_page, win_chance):
         source = inspect.getsource(module)
         assert not re.search(r"^(import|from) (discord|database|valorant_client|replay_assets)",
                              source, re.M)

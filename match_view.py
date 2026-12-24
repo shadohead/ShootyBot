@@ -28,6 +28,7 @@ from round_replay import build
 from trend_view import _timezone, show
 from utils import log_error, parse_henrik_timestamp
 from valorant_client import valorant_client
+from win_chance import play_of_the_match
 
 ART_SECONDS = 3                 # to wait for pictures that aren't saved yet
 CARD_SECONDS = 10               # for the whole card, then the recap goes without
@@ -138,7 +139,9 @@ async def match_card(match: Dict[str, Any], names: Dict[str, str],
 def _in_words(view: str, page: Page) -> str:
     """What a view's picture shows, for who can't see it."""
     if view != "scores":
-        return f"{VIEWS[view]} of this match"
+        best = play_of_the_match(page.facts) if view == "rounds" else None
+        return f"{VIEWS[view]} of this match" + (
+            f". Play of the match: {page.names[best.player]} {best.words}" if best else "")
     rows = []
     for i in page.ours + page.theirs:
         line = page.facts.lines[i]
@@ -171,7 +174,8 @@ async def build_page(match_id: str, view: str, guild: Optional[discord.Guild],
         picture = await chart_runtime.render_cached(key, render_view, view, page)
         files.append(discord.File(picture, filename=f"match-{view}.png"))
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
-            f"attachment://match-{view}.png", description=_in_words(view, page))))
+            f"attachment://match-{view}.png",
+            description=await asyncio.to_thread(_in_words, view, page))))
     except Exception as e:
         log_error("drawing a match page", e)
         files = []
