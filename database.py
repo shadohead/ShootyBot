@@ -8,11 +8,12 @@ from datetime import datetime, timezone, timedelta
 from heapq import merge
 from operator import itemgetter
 from types import MappingProxyType
-from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Set, Tuple
 from threading import RLock
 import coach_store
 import match_failures
 import position_store
+import presence_notes
 import replay_store
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
 from round_replay import played_rounds
@@ -93,6 +94,7 @@ class DatabaseManager:
                 replay_store.init_schema(conn)
                 match_failures.init_schema(conn)
                 coach_store.init_schema(conn)
+                presence_notes.init_schema(conn)
 
                 # Users table
                 conn.execute("""
@@ -208,6 +210,16 @@ class DatabaseManager:
                         last_match_id TEXT NOT NULL,
                         posted_at TEXT NOT NULL,
                         PRIMARY KEY (channel_id, last_match_id)
+                    ) WITHOUT ROWID
+                """)
+
+                # Which years were looked back on, so that none is posted twice
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS year_recaps (
+                        server_id INTEGER NOT NULL,
+                        year INTEGER NOT NULL,
+                        posted_at TEXT NOT NULL,
+                        PRIMARY KEY (server_id, year)
                     ) WITHOUT ROWID
                 """)
 
@@ -722,6 +734,24 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    def get_queues_and_matches(self) -> Tuple[List[Dict[str, Any]], ...]:
+        """All there is to tell what a channel's queues lead to: when each linked
+        player got into which session, the sessions in order (``linked`` says
+        whether their starter is), and who was in which match."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                return tuple([dict(row) for row in conn.execute(query)] for query in (
+                    """SELECT session_id, discord_id, joined_at FROM session_participants
+                       WHERE discord_id IN (SELECT discord_id FROM valorant_accounts)""",
+                    """SELECT session_id, channel_id, started_by, start_time, end_time,
+                              started_by IN (SELECT discord_id FROM valorant_accounts) AS linked
+                       FROM sessions ORDER BY start_time""",
+                    """SELECT DISTINCT match_id, started_at, discord_id FROM player_match_light
+                       JOIN valorant_accounts USING (puuid) WHERE started_at IS NOT NULL"""))
+            finally:
+                conn.close()
+
     # Channel settings methods
     def get_channel_settings(self, channel_id: int) -> Optional[Dict[str, Any]]:
         """Get channel settings"""
@@ -764,10 +794,12 @@ class DatabaseManager:
                 """, (channel_id, role_code, game_name, party_max_size, voice_channel_id, current_st_message_id, now,
                       role_code, game_name, party_max_size, voice_channel_id, current_st_message_id, now))
                 if party_state is not None:
-                    # A complete context save can explicitly retire the message;
-                    # partial configuration writes retain COALESCE semantics.
-                    conn.execute("UPDATE channel_settings SET current_st_message_id = ? WHERE channel_id = ?",
-                                 (current_st_message_id, channel_id))
+                    # A complete context save can take away the message and the voice
+                    # channel; partial configuration writes retain COALESCE semantics.
+                    conn.execute("""
+                        UPDATE channel_settings SET current_st_message_id = ?, voice_channel_id = ?
+                        WHERE channel_id = ?
+                    """, (current_st_message_id, voice_channel_id, channel_id))
                     conn.execute("""
                         INSERT INTO party_state (channel_id, state_json) VALUES (?, ?)
                         ON CONFLICT(channel_id) DO UPDATE SET state_json = excluded.state_json
@@ -1649,6 +1681,27 @@ class DatabaseManager:
                 return [dict(row) for row in conn.execute(
                     "SELECT * FROM night_recaps WHERE server_id = ? ORDER BY posted_at DESC",
                     (server_id,))]
+            finally:
+                conn.close()
+
+    def save_year_recap(self, server_id: int, year: int) -> None:
+        """Remember that a server got its year."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                with conn:
+                    conn.execute("INSERT OR IGNORE INTO year_recaps VALUES (?, ?, ?)",
+                                 (server_id, year, datetime.now(timezone.utc).isoformat()))
+            finally:
+                conn.close()
+
+    def get_year_recaps(self, year: int) -> Set[int]:
+        """The servers that got this year already."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                return {row["server_id"] for row in conn.execute(
+                    "SELECT server_id FROM year_recaps WHERE year = ?", (year,))}
             finally:
                 conn.close()
 

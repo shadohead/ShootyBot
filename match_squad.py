@@ -10,9 +10,10 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import discord
 
-from context_manager import context_manager
+from channel_game import channel_games
 from database import database_manager
 from utils import plain
+from valorant_client import valorant_client
 
 MIN_SQUAD = 2       # so many linked players make a match worth a recap
 
@@ -47,6 +48,13 @@ def members_in(guild: discord.Guild, match: Dict[str, Any]) -> List[Dict[str, An
     return sorted(found, key=lambda dm: order.index(dm['account']['puuid']))
 
 
+def one_party(match: Dict[str, Any], puuids: Iterable[str]) -> bool:
+    """Whether these players queued together, as far as the match says."""
+    puuids = set(puuids)
+    parties = {p.get('party_id') for p in _players(match) if p.get('puuid') in puuids}
+    return len(parties) == 1 and all(parties)
+
+
 def puuid_of(player: Dict[str, Any]) -> Optional[str]:
     return ((player.get('account') or {}).get('puuid')
             or (player.get('player_data') or {}).get('puuid'))
@@ -63,17 +71,19 @@ def teammates(match: Dict[str, Any], members: List[Dict[str, Any]]) -> List[Dict
 
 
 def someone_to_link(guild: Optional[discord.Guild], players: Iterable[int]) -> bool:
-    """Whether somebody who is around these players, in their queue or in voice
-    with them, has no linked account. Strangers on the team are no reason to ask."""
+    """Whether somebody who is around these players, in their queue for Valorant or
+    in voice with them, has no linked account. Strangers on the team are no reason
+    to ask, and neither is somebody in voice who plays something else."""
     if guild is None:
         return False
     players, around = set(players), set()
-    for _, context in context_manager.open_queues(guild):
+    for _, context in channel_games.queues(guild):
         if any(user.id in players for user in context.users):
             around |= context.users
     for member in map(guild.get_member, players):
         if member and member.voice and member.voice.channel:
-            around.update(member.voice.channel.members)
+            around.update(other for other in member.voice.channel.members
+                          if not valorant_client.is_playing_something_else(other))
     return any(not user.bot and not (database_manager.get_user(user.id) or {}).get('valorant_accounts')
                for user in around)
 

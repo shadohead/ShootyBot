@@ -7,13 +7,14 @@ from random import Random
 import pytest
 
 import match_awards
-from award_player import Player
-from award_rules import (ALIKE, ALL_AWARD_KEYS, ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES,
-                         SQUAD_RULES)
+from award_player import Player, play
+from award_rules import (ALIKE, ALL_AWARD_KEYS, ANY_SQUAD, ANYBODY, PERSONAL, RULES, SQUAD_RULES,
+                         alike)
 from award_squad import Squad
-from match_awards import (EACH, LINE, ROOM, TITLE, _award, _fitting, _of_the_squad,
+from match_awards import (EACH, LINE, ROOM, TITLE, Award, _award, _fitting, _of_the_squad,
                           accolades)
 from match_facts import Facts
+from records import RECORD_KEYS, RECORDS, SQUAD_RECORDS, Broken
 from replay_chart import _font
 from round_replay import build
 from tests.matches import game, scored, wipe
@@ -69,7 +70,7 @@ def test_one_players_two_are_about_different_things(results):
         for first, *more in give(game(results), squad)[1].values():
             for second in more:
                 assert first.text != second.text
-                assert KIND.get(first.key, first.key) != KIND.get(second.key, second.key)
+                assert not alike(first.key, second.key)
 
 
 def test_no_match_no_accolades():
@@ -105,6 +106,35 @@ def test_a_clutch_names_its_size_and_round():
          (50, 'red4', 'blue3'), (60, 'red4', 'blue4'))))
     assert texts(give(raw)[1][4]) == {'Clutch gene': 'won a 1v5, round 2',
                                       'Ace': '5 kills in round 2'}
+
+
+def test_the_play_of_the_match_says_how_unlikely_it_was():
+    """In a close match a clutch is worth more than in one that was over."""
+    raw = scored(raw_match(*[('red', *wipe('blue')), ('blue', *wipe('red'))] * 11,
+                           ('red', *((5 + k, 'blue0', f'red{k}') for k in range(4)),
+                            *((30 + 10 * k, 'red4', f'blue{k}') for k in range(5)))))
+    facts = Facts(build(raw))
+    found = {i: play(Player(facts, i, named)) for i in range(10)}
+    assert [i for i in RED if found[i]] == [4]
+    # What the other team did best is theirs.
+    assert all(found[i] is None for i in range(5, 10))
+    assert re.fullmatch(r'won a 1v5 from \d+%', _fitting(found[4][1]))
+
+
+def test_kills_that_turned_the_match_say_what_the_odds_were():
+    raw = scored(raw_match(*[('red', *wipe('blue')), ('blue', *wipe('red'))] * 11,
+                           ('red', *((5 + k, 'blue0', f'red{k}') for k in range(3)),
+                            *((30 + 5 * k, 'red4', f'blue{k}') for k in range(4)),
+                            (60, 'red3', 'blue4'))))
+    value, words = play(Player(Facts(build(raw)), 4, named))
+    assert value >= 50 and re.fullmatch(r'4 kills at \d+% odds', _fitting(words))
+
+
+def test_nobody_gets_the_play_of_the_match_and_what_it_was():
+    for key in ('clutch', 'ace', 'army', 'hat_trick', 'ninja'):
+        assert alike('play', key) and alike(key, 'play')
+    assert not alike('clutch', 'ace') and not alike('play', 'streak')
+    assert alike('kneecaps', 'legs') and alike('legs', 'record:legs')
 
 
 def test_a_favourite_gun_gets_a_title_of_its_own():
@@ -214,6 +244,41 @@ def test_the_squad_is_told_how_late_it_was():
         return {a.key for a in accolades(facts, 'red', RED, named, started)[None]}
     assert 'team:bedtime' in keys(datetime(2026, 12, 24, 1, 30))
     assert 'team:bedtime' not in keys(datetime(2026, 12, 24, 20, 30)) | keys(None)
+
+
+# ---------------------------------------------------------------------------
+# Records
+# ---------------------------------------------------------------------------
+
+def record(key, tease=False):
+    return Broken(key, '🏆', key, ('a line that no card has room for, however small', key), tease)
+
+
+def test_a_best_comes_first_and_a_worst_second():
+    facts = Facts(build(game('bbrbrrbrbrbrrrrrbbr')))
+    records = {0: record('best'), 1: record('worst', True), None: record('team:best')}
+    given = accolades(facts, 'red', RED, named, None, records)
+    assert given[0][0] == Award('best', 'best', 'best', '🏆')
+    assert (given[1][1].key, given[None][0].key) == ('worst', 'team:best')
+    assert {len(theirs) for theirs in given.values()} == {EACH}
+    assert not TEASES & {theirs[0].key for i, theirs in given.items() if i is not None}
+    # Everybody else has what they would have had, or something that became free.
+    keys = [award.key for theirs in given.values() for award in theirs]
+    assert len(set(keys)) == len(keys)
+
+
+def test_the_worst_of_a_squad_comes_second():
+    facts = Facts(build(game('bbrbrrbrbrbrrrrrbbr')))
+    given = accolades(facts, 'red', RED, named, None, {None: record('team:worst', True)})
+    assert given[None][1].key == 'team:worst' and given[None][0].key not in SQUAD_TEASES
+
+
+def test_a_record_is_not_told_twice():
+    """Thirteen rounds in a row are also the longest run of the match."""
+    facts = Facts(build(game('r' * 13)))
+    assert 'team:run' in {award.key for award in accolades(facts, 'red', RED, named)[None]}
+    given = accolades(facts, 'red', RED, named, None, {None: record('team:record_rounds')})
+    assert given[None][0].key == 'team:record_rounds' and given[None][1].key != 'team:run'
 
 
 # ---------------------------------------------------------------------------
@@ -366,10 +431,12 @@ def test_one_is_never_many(told):
 def test_keys_and_titles_are_all_different():
     rules = [*RULES, *SQUAD_RULES]
     keys = [rule.key for rule in rules] + [key for key, *_ in PERSONAL]
-    titles = [rule.title for rule in rules] + [title for _, title, *_ in PERSONAL]
+    titles = [rule.title for rule in (*rules, *RECORDS, *SQUAD_RECORDS)] + [
+        title for _, title, *_ in PERSONAL]
     assert len(set(keys)) == len(keys) and len(set(titles)) == len(titles)
-    assert {key for alike in ALIKE for key in alike} <= {*keys}
-    assert ALL_AWARD_KEYS == {*keys, 'support', 'team:effort'}
+    assert {key for alike in ALIKE for key in alike} <= ALL_AWARD_KEYS
+    assert ALL_AWARD_KEYS == {*keys, *RECORD_KEYS, 'support', 'team:effort'}
+    assert len(ALL_AWARD_KEYS) == len(keys) + len(RECORD_KEYS) + 2
     assert all(rule.great > rule.usual and rule.mark for rule in rules)
 
 

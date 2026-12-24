@@ -11,7 +11,7 @@ from site_roster import (ADDED, ALREADY, REJECTED, UNAVAILABLE, add_player, clea
 
 BODY = """### Riot ID
 
-spooky meme slam#kewk
+sleepy goose run#honk
 
 ### Name to show on the site
 
@@ -19,18 +19,18 @@ _No response_
 """
 
 ROSTER = [
-    {"name": "xpfc", "accounts": ["xpfc#NA1"]},
-    {"name": "Seleção", "accounts": ["Seleção#NA1"]},
+    {"name": "qwop", "accounts": ["qwop#NA1"]},
+    {"name": "Coração", "accounts": ["Coração#NA1"]},
 ]
 
 
 class TestIssueForm:
     def test_reads_answers_by_heading(self):
         fields = issue_fields(BODY)
-        assert fields == {'Riot ID': 'spooky meme slam#kewk', 'Name to show on the site': ''}
+        assert fields == {'Riot ID': 'sleepy goose run#honk', 'Name to show on the site': ''}
 
     def test_windows_line_endings_and_missing_body(self):
-        assert issue_fields(BODY.replace('\n', '\r\n'))['Riot ID'] == 'spooky meme slam#kewk'
+        assert issue_fields(BODY.replace('\n', '\r\n'))['Riot ID'] == 'sleepy goose run#honk'
         assert issue_fields('') == {}
         assert issue_fields(None) == {}
 
@@ -43,9 +43,9 @@ class TestIssueForm:
 class TestRiotId:
     @pytest.mark.parametrize('text, expected', [
         ('Player#NA1', ('Player', 'NA1')),
-        ('  spooky meme slam # kewk ', ('spooky meme slam', 'kewk')),
-        ('Seleção#NA1', ('Seleção', 'NA1')),
-        ('Foil#001', ('Foil', '001')),
+        ('  sleepy goose run # honk ', ('sleepy goose run', 'honk')),
+        ('Coração#NA1', ('Coração', 'NA1')),
+        ('Fern#001', ('Fern', '001')),
     ])
     def test_accepts(self, text, expected):
         assert parse_riot_id(text) == expected
@@ -58,7 +58,7 @@ class TestRiotId:
         assert parse_riot_id(text) is None
 
     def test_display_names(self):
-        assert clean_name('  Big   Lens ') == 'Big Lens'
+        assert clean_name('  Big   Moss ') == 'Big Moss'
         assert clean_name('') == ''
         assert clean_name('x' * 33) is None
         assert clean_name('bad‮name') is None
@@ -66,17 +66,17 @@ class TestRiotId:
 
 class TestPlan:
     def test_new_player_goes_ahead(self):
-        outcome = plan_addition(ROSTER, 'Lens#NA1', '')
-        assert outcome.code == ADDED and outcome.riot_id == 'Lens#NA1'
+        outcome = plan_addition(ROSTER, 'Moss#NA1', '')
+        assert outcome.code == ADDED and outcome.riot_id == 'Moss#NA1'
 
     def test_an_account_already_listed_is_not_added_twice(self):
-        outcome = plan_addition(ROSTER, 'XPFC#na1', 'Someone')
+        outcome = plan_addition(ROSTER, 'QWOP#na1', 'Someone')
         assert outcome.code == ALREADY
-        assert 'already on the site as xpfc' in outcome.message
+        assert 'already on the site as qwop' in outcome.message
 
     def test_a_taken_display_name_is_turned_down(self):
-        assert plan_addition(ROSTER, 'Other#NA1', 'selecao').code == REJECTED
-        assert plan_addition(ROSTER, 'xpfc#EUW', '').code == REJECTED
+        assert plan_addition(ROSTER, 'Other#NA1', 'coracao').code == REJECTED
+        assert plan_addition(ROSTER, 'qwop#EUW', '').code == REJECTED
 
     def test_bad_input_says_what_a_riot_id_looks_like(self):
         outcome = plan_addition(ROSTER, 'nonsense', '')
@@ -84,7 +84,7 @@ class TestPlan:
 
     def test_the_roster_limit(self):
         full = [{"name": f"p{i}", "accounts": [f"p{i}x#NA1"]} for i in range(40)]
-        assert plan_addition(full, 'Lens#NA1', '').code == REJECTED
+        assert plan_addition(full, 'Moss#NA1', '').code == REJECTED
 
 
 def _roster(tmp_path, entries=ROSTER):
@@ -96,23 +96,23 @@ def _roster(tmp_path, entries=ROSTER):
 class TestAddPlayer:
     async def test_adds_with_riots_spelling_and_keeps_one_member_per_line(self, tmp_path):
         path = _roster(tmp_path)
-        account = {'name': 'Lens', 'tag': 'NA1', 'puuid': 'p-1'}
+        account = {'name': 'Moss', 'tag': 'NA1', 'puuid': 'p-1'}
         with patch.object(site_roster, 'look_up', AsyncMock(return_value=account)) as look_up:
             outcome = await add_player(path, 'lens#na1', '')
         look_up.assert_awaited_once_with('lens', 'na1')
         assert outcome.code == ADDED
-        assert outcome.message == 'Added Lens (Lens#NA1) to the stats site.'
+        assert outcome.message == 'Added Moss (Moss#NA1) to the stats site.'
         text = path.read_text()
-        assert json.loads(text)[-1] == {'name': 'Lens', 'accounts': ['Lens#NA1']}
+        assert json.loads(text)[-1] == {'name': 'Moss', 'accounts': ['Moss#NA1']}
         assert text.count('\n') == len(ROSTER) + 3
-        assert 'Seleção' in text            # not escaped
+        assert 'Coração' in text            # not escaped
 
     async def test_keeps_the_requested_display_name(self, tmp_path):
         path = _roster(tmp_path)
-        account = {'name': 'Lens', 'tag': 'NA1', 'puuid': 'p-1'}
+        account = {'name': 'Moss', 'tag': 'NA1', 'puuid': 'p-1'}
         with patch.object(site_roster, 'look_up', AsyncMock(return_value=account)):
-            outcome = await add_player(path, 'Lens#NA1', 'The Lens')
-        assert json.loads(path.read_text())[-1]['name'] == 'The Lens'
+            outcome = await add_player(path, 'Moss#NA1', 'The Moss')
+        assert json.loads(path.read_text())[-1]['name'] == 'The Moss'
         assert outcome.code == ADDED
 
     async def test_an_unknown_account_changes_nothing(self, tmp_path):
@@ -127,17 +127,17 @@ class TestAddPlayer:
         path = _roster(tmp_path)
         before = path.read_text()
         with patch.object(site_roster, 'look_up', AsyncMock(side_effect=RuntimeError('Henrik answered 503'))):
-            outcome = await add_player(path, 'Lens#NA1', '')
+            outcome = await add_player(path, 'Moss#NA1', '')
         assert outcome.code == UNAVAILABLE and '503' in outcome.message
         assert path.read_text() == before
 
     async def test_starts_a_roster_when_there_is_none(self, tmp_path):
         path = tmp_path / 'roster.json'
-        account = {'name': 'Lens', 'tag': 'NA1', 'puuid': 'p-1'}
+        account = {'name': 'Moss', 'tag': 'NA1', 'puuid': 'p-1'}
         with patch.object(site_roster, 'look_up', AsyncMock(return_value=account)):
-            outcome = await add_player(path, 'Lens#NA1', '')
+            outcome = await add_player(path, 'Moss#NA1', '')
         assert outcome.code == ADDED
-        assert json.loads(path.read_text()) == [{'name': 'Lens', 'accounts': ['Lens#NA1']}]
+        assert json.loads(path.read_text()) == [{'name': 'Moss', 'accounts': ['Moss#NA1']}]
 
 
 class TestLookUp:
@@ -166,7 +166,7 @@ class TestCommandLine:
     def test_writes_the_reply_and_returns_the_code(self, tmp_path, monkeypatch):
         path = _roster(tmp_path)
         message = tmp_path / 'message.md'
-        monkeypatch.setenv('ISSUE_BODY', BODY.replace('spooky meme slam#kewk', 'xpfc#NA1'))
+        monkeypatch.setenv('ISSUE_BODY', BODY.replace('sleepy goose run#honk', 'qwop#NA1'))
         code = site_roster.main(['--roster', str(path), '--message-file', str(message)])
         assert code == ALREADY
-        assert message.read_text() == 'xpfc#NA1 is already on the site as xpfc.\n'
+        assert message.read_text() == 'qwop#NA1 is already on the site as qwop.\n'

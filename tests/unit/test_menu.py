@@ -91,16 +91,19 @@ async def test_where_a_choice_leads(about, chosen, place):
 
 # --- Who the stack is -----------------------------------------------------------
 
-@pytest.mark.parametrize('queue, night, stack', [
-    ((ME, 1, 2), (ME, 8), [ME, 1, 2]), ((ME,), (ME, 8), [ME, 8]), ((1, 2), (ME, 8), [ME, 8]),
-    ((), (1, 8), [ME]), ((ME, 1, 2, 3, 4, 5, 6), (), [ME, 1, 2, 3, 4])])
-def test_the_stack_is_whoever_plays_together(monkeypatch, queue, night, stack):
+@pytest.mark.parametrize('valorant, queue, night, stack', [
+    (True, (ME, 1, 2), (ME, 8), [ME, 1, 2]), (True, (ME,), (ME, 8), [ME, 8]),
+    (True, (1, 2), (ME, 8), [ME, 8]), (True, (), (1, 8), [ME]),
+    (True, (ME, 1, 2, 3, 4, 5, 6), (), [ME, 1, 2, 3, 4]),
+    (False, (ME, 1, 2), (ME, 8), [ME, 8])])         # those are at the gym together
+def test_the_stack_is_whoever_plays_together(monkeypatch, valorant, queue, night, stack):
     saved = MagicMock()
     saved.get_or_create_stack_id.return_value = 7
     users = [SimpleNamespace(id=u, bot=False) for u in queue]
     for name, value in dict(
             database_manager=saved, nights=lambda guild: [SimpleNamespace(players=night)],
-            context_manager=SimpleNamespace(contexts={5: SimpleNamespace(users=users)})).items():
+            context_manager=SimpleNamespace(contexts={5: SimpleNamespace(users=users)}),
+            channel_games=SimpleNamespace(is_valorant=lambda guild, channel: valorant)).items():
         monkeypatch.setattr(f'commands.menu_commands.{name}', value)
     cog = MenuCommands(MagicMock())
     asked = SimpleNamespace(user=SimpleNamespace(id=ME), channel_id=5, guild=None, client=None)

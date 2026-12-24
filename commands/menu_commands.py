@@ -15,6 +15,7 @@ from discord.ext import commands
 import player_facts
 from accounts_view import build_accounts, link
 from base_commands import BaseCommandCog
+from channel_game import channel_games
 from coach_view import build_goal, build_review
 from context_manager import context_manager
 from data_manager import data_manager
@@ -29,6 +30,7 @@ from stack_view import _STATE_RE as STACK_RE, StackState, build_stack_message
 from trend_view import (_STATE_RE as TREND_RE, Builder, TrendState, build_trend_message, post,
                         privately, show)
 from utils import log_error
+from year_view import Choice, build_mine, build_squad
 
 STACK = 5                       # players the stack card compares
 
@@ -40,11 +42,13 @@ def _saved(state: Any, pattern: str, text: Optional[str], otherwise: Any) -> Any
 
 
 def _stack_of(interaction: discord.Interaction) -> StackState:
-    """Whoever queues with this person now, or else whom they last played with.
-    Blocking."""
+    """Whoever queues for Valorant with this person now, or else whom they last
+    played with. Blocking."""
     me = interaction.user.id
     context = context_manager.contexts.get(interaction.channel_id)
-    queued = [u.id for u in context.users if not u.bot] if context else []
+    queued = ([u.id for u in context.users if not u.bot]
+              if context and channel_games.is_valorant(interaction.guild, interaction.channel_id)
+              else [])
     if me not in queued or len(queued) < 2:
         queued = next((night.players for night in nights(interaction.guild)
                        if me in night.players), ())
@@ -119,6 +123,11 @@ class MenuCommands(BaseCommandCog):
                 build = partial(build_night, state, guild, client, page=None if posted else 0)
                 return build, partial(build, live=False)
             return lambda: build_list(int(state or 0), guild, client), None
+        if place.page == 'year' and guild:
+            choice = Choice.read(state)
+            if choice.whose == 'squad':
+                return lambda: build_squad(choice.number, guild), None
+            return lambda: build_mine(who, choice.number, guild), None
         if place.page == 'accounts':
             return lambda: build_accounts(me), None
         if place.page == 'help':

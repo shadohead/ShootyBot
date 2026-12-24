@@ -42,6 +42,16 @@ def test_a_wait_is_sped_up_and_a_long_one_takes_only_so_long():
     assert p.result == p.beats[1] + KILL_MS and p.length == p.result + RESULT_MS
 
 
+def test_a_video_can_start_before_the_barriers_drop():
+    replay = build(raw_match(('red', (3, 'red0', 'blue0'))))
+    told = tell(replay, 1, Cast(replay, {}))
+    early, normal = Pace(told, -5_000), Pace(told)
+    assert early.at(0) == (-5_000, -1) and early.speed(0) == FAST
+    assert early.beats[0] == pytest.approx(normal.beats[0] + 5_000 / FAST)
+    seen = [early.at(v)[0] for v in range(0, int(early.length), 40)]
+    assert seen == sorted(seen) and early.at(early.when(1_000))[0] == pytest.approx(1_000)
+
+
 def test_a_short_wait_keeps_its_speed():
     p = pace((1, 'red0', 'blue0'), (3, 'red0', 'blue1'))
     assert p.beats == [1_000, 3_000 + KILL_MS]

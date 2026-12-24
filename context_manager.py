@@ -6,6 +6,9 @@ from config import DEFAULT_SHOOTY_ROLE_CODE, DEFAULT_PARTY_SIZE
 from database import database_manager
 from utils import log_error
 
+OPEN_HOURS = 24         # a queue nobody used for longer isn't counted as open
+
+
 class ShootyContext:
     """Manages the state for a single channel's party session"""
     
@@ -25,6 +28,7 @@ class ShootyContext:
 
         # Message tracking
         self.current_st_message_id: Optional[int] = None
+        self.deleted_message_id: Optional[int] = None       # of a post somebody deleted
         self.current_session_id: Optional[str] = None
         self.reaction_users: Dict[str, Set[int]] = {}
 
@@ -53,16 +57,20 @@ class ShootyContext:
         logging.info(f"Backed up state for channel {self.channel_id}")
     
     def restore_state(self) -> bool:
-        """Restore from backup.
+        """Bring back everyone from the backup. Whoever joined since stays, and
+        keeps what they chose.
 
         Returns ``True`` if a backup was available and restored, ``False``
         otherwise.
         """
         if self._backup:
-            self.bot_soloq_user_set = set(self._backup['soloq'])
-            self.bot_fullstack_user_set = set(self._backup['fullstack'])
-            self.plus_ones = dict(self._backup.get('plus_ones', {}))
-            self.last_active = dict(self._backup.get('last_active', {}))
+            here = self.users
+            back = {user.id for user in (self._backup['soloq'] | self._backup['fullstack']) - here}
+            self.bot_soloq_user_set |= self._backup['soloq'] - here
+            self.bot_fullstack_user_set |= self._backup['fullstack'] - here
+            for now, before in ((self.plus_ones, self._backup['plus_ones']),
+                                (self.last_active, self._backup['last_active'])):
+                now.update({uid: value for uid, value in before.items() if uid in back})
             logging.info(f"Restored state for channel {self.channel_id}")
             return True
         else:
@@ -83,6 +91,12 @@ class ShootyContext:
         if self.current_st_message_id:      # queues saved before last_active existed
             times.append(discord.utils.snowflake_time(self.current_st_message_id).timestamp())
         return max(times, default=0)
+
+    def is_open(self) -> bool:
+        """Whether people can see this queue and somebody used it lately. Others
+        are kept until somebody ends them, but nobody is waiting in them."""
+        return (bool(self.users) and self.current_st_message_id != self.deleted_message_id
+                and time.time() - self.last_used() < OPEN_HOURS * 3600)
 
     @property
     def users(self) -> set:

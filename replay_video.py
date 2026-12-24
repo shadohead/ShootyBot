@@ -1,7 +1,8 @@
 """A round replay as a real video, to pause and scrub.
 
-It starts when the barriers drop and runs at the speeds ``replay_pace`` gives:
-a pause on every kill, faster in between.
+It runs at the speeds ``replay_pace`` gives: a pause on every kill, faster in
+between. It starts when the barriers drop, or while people still buy if they
+would not have been in place in time otherwise.
 
 Frames go straight to ``ffmpeg`` one at a time, so memory stays flat however
 long the round is. The sound ``replay_sound`` mixes goes in as a file beside them.

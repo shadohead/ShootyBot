@@ -10,7 +10,8 @@ _TEXT = ("### ❓ How it works", """\
 📋 After every ranked match two or more of you played: a card, the rounds worth \
 watching, and a video of every round
 📊 When you're done for the night: how the whole session went
-🎯 In both, who beat their usual and who reached a goal""", """\
+🎯 In both, who beat their usual and who reached a goal
+🎆 On New Year's Day: the year you had""", """\
 **The queue**
 `/st` starts one and pings the role, `/st 8:30 PM` for later
 👍 I'm in · 5️⃣ only if we full stack · 🔄 post it again · 📣 mention everyone
@@ -18,8 +19,8 @@ watching, and a video of every round
 -# **3**(5)**/5** is 3 in, 5 with those who only full stack. **Bold** is in voice.""", """\
 **Everything else**
 `/shooty`, or a button under any recap. Only you see it, until you press 📣 Post.
--# Right-click somebody, then Apps, for their stats. `/shootysetup` is for this channel's \
-role and voice channel.""")
+-# Right-click somebody, then Apps, for their stats. `/shootysetup` says what this \
+channel is for, and has its role and voice channel.""")
 
 
 async def build_help() -> Built:
