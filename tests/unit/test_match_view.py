@@ -136,7 +136,7 @@ async def test_the_longest_recap_fits_a_message(ranks, monkeypatch):
                          Note('goal', long, "Goal reached", 'good', 1.0, long)) for i in range(5)}
     monkeypatch.setattr('match_recap.coach_recap.notes', AsyncMock(return_value=notes))
     award = Award('clutch', 'Generous donation', f'gave {name} {long}')
-    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who: {
+    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who, started: {
         i: (award, award) for i in (None, *squad)})
     monkeypatch.setattr(match_recap, 'someone_to_link', lambda *_: True)
     ranks.return_value = ({k: 'Ascendant 3' for k in range(1, 5)}, [])
@@ -188,7 +188,7 @@ async def test_a_surrendered_match_is_told_as_it_was_played(ranks):
 async def test_the_accolades_are_told_in_words_without_the_picture(ranks, monkeypatch):
     match = game('bbbbb' + 'r' * 13)
     match['players']['all_players'][3]['name'] = '_x_'
-    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who: {
+    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who, started: {
         0: (Award('clutch', 'Clutch gene', 'won a 1v3 in round 7', '🧊'),
             Award('casts', 'Utility belt', 'used 40 abilities', '🧰')),
         3: (Award('victim', 'Rent free', '7 kills on *you*', '🏠'),),

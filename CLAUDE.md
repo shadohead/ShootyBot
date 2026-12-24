@@ -25,7 +25,7 @@ The bot follows a clean, modular architecture:
 - **match_squad.py / match_recap.py / recap_message.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's message, where it goes, and who ranked up (see "Match Recap and Match Page")
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
-- **match_facts.py / match_awards.py / award_icons.py / match_card.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / award_icons.py / match_card.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
@@ -824,7 +824,9 @@ Its **Match stats** button opens the match page privately, with four views: Scor
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
 
 - **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
-- **`match_awards.py`** - pure: the accolades, two for each squad member and two for the squad together (`accolades`).
+- **`match_awards.py`** - pure: chooses the accolades, two for each squad member and two for the squad together (`accolades`).
+- **`award_rules.py`** - pure: the table of every accolade, with its key, title, and when a number is worth telling.
+- **`award_player.py` / `award_squad.py`** - pure: what each accolade counts, and the words for it.
 - **`award_icons.py`** - draws the icon of every accolade, found by its key; one it doesn't know gets a general one.
 - **`match_card.py`** - draws the recap's pictures with Pillow: a `Scene` goes in, and pictures (`render_card`) and the same in words (`in_words`) come out.
   It decides nothing about the match, and it holds the pieces other pictures share (`Art`, `head`, `row`, `Table`, `Columns`, `rounds_strip`).
@@ -846,10 +848,15 @@ Rules that are easy to break:
   With any untimed kill or missing round, trades, openings, KAST and the accolades that count rounds are left out for the whole match.
 - **An accolade is always true, and a player's first one is never a put-down.**
   The second one may tease (`Rule.tease`), but only about something unusual.
-  Each goes to whoever stands out most in it, nobody shares one, and a player's two are about different things (`ALIKE`).
-  Add a `Rule` to `match_awards.RULES` rather than branching, and check it against real matches so that one accolade doesn't turn up every time.
-  Its text has room for about 30 letters, and a longer one is cut.
-- **The squad's accolades tell of one round or one run**, like a round won from three players down.
+  Each goes to whoever stands out most in it, and a player's two are about different things (`ALIKE`).
+  Two players only share one when there is nothing else left to say of them (`ANYBODY`).
+- **To add an accolade, add a `Rule` to `award_rules` rather than branching.**
+  Measure its `usual` and `great` over real matches, so that it doesn't turn up every time, and draw its icon in `award_icons` under the same key.
+  A key stays when its title changes, because the icon hangs on it.
+- **The title is the joke and the line under it the proof**, and both have to fit the card (`match_awards.ROOM`, about 19 letters).
+  Where a name may not fit, give the words twice, the second time without it, and `_fitting` picks.
+  `test_match_awards.py` measures every rule over random matches, and fails when one of them can't happen there.
+- **The squad's accolades tell of one round, one run or the match as a joke**, like a round won from three players down.
   How many opening duels and trades there were in all are numbers for `match_facts.together`, not accolades.
 - **The recap never waits long for its picture.**
   `ART_SECONDS` limits the wait for art, which keeps loading for next time, and `CARD_SECONDS` limits the whole card.
@@ -878,7 +885,7 @@ Rules that are easy to break:
   The buttons stay as they are by then, because the link to the rounds can arrive in the meantime.
 - **A row holds five buttons, and with "Link my Riot account" it is full** (`replay_posts.recap_buttons`).
 - **Names are drawn through `match_card.printable`**, which drops what the font can't draw and falls back to the agent.
-  A name inside an accolade goes last in its sentence, because a right-to-left name would pull a number after it to the wrong side.
+  In an accolade no number comes after a name, because a right-to-left name would pull it to the wrong side.
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
 - **The coach's lines in a player's row** (far above usual, far below, how the goal stands) come from `coach_recap.notes` (see "Coaching"); the card goes out without them when that is slow or fails.
 
@@ -1034,6 +1041,7 @@ Rules that are easy to break:
   An older match is rebuilt from the raw cache or with one Henrik detail request.
 - `match_replays` and `round_threads` are emptied from the public site state (`site_export._STATE_DROP`).
 - Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
+  Something new that can be missing needs no bump: a round's damage (`dmg`) is read with `.get`, and what counts it says nothing of older matches.
   Bump `replay_assets.INDEX_VERSION` when `parse_index` keeps something new.
 - **A round belongs to the channel, unlike a stats card**: whoever uses a control on a card moves it for everyone (`trend_view.show(..., shared=True)`).
   Private copies were tried and dropped, because people want to watch a round together.

@@ -25,8 +25,8 @@ from match_page import VIEWS, Page, render_view
 from replay_assets import assets
 from replay_view import _card, _plain, _tell
 from round_replay import build
-from trend_view import show
-from utils import log_error
+from trend_view import _timezone, show
+from utils import log_error, parse_henrik_timestamp
 from valorant_client import valorant_client
 
 ART_SECONDS = 3                 # to wait for pictures that aren't saved yet
@@ -103,14 +103,17 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
     squad = facts.ranked(team)
     called = {i: printable(names.get(puuid)) or printable(replay["players"][i][3])
               or facts.agent[i] for i, puuid in enumerate(puuids)}
+    metadata = match.get("metadata") or {}
+    started = parse_henrik_timestamp(metadata.get("game_start"))
     art = await _collect(Art(replay["map"], facts.agent[squad[0]],
                              [facts.agent[i] for i in squad]))
     return await _drawn(Scene(
-        facts, flow(replay, team), squad, called, accolades(facts, team, squad, called.get),
+        facts, flow(replay, team), squad, called,
+        accolades(facts, team, squad, called.get, started and started.astimezone(_timezone())),
         {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art,
         {i: support(facts, i) for i in squad} if facts.kills_known else {},
         together(facts, team), together(facts, next((t for t in facts.team if t != team), None)),
-        kind(match.get("metadata") or {})), puuids, ranks)
+        kind(metadata)), puuids, ranks)
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],
