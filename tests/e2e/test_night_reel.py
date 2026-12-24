@@ -36,6 +36,7 @@ async def reels(tmp_path, monkeypatch):
         return FakeWorker(folder, render)
     monkeypatch.setattr(studio, 'library', Library(tmp_path / 'videos', cap=10 ** 9, free=0))
     monkeypatch.setattr(studio, '_start', start)
+    monkeypatch.setattr(studio, 'workers', 4)
     monkeypatch.setattr('replay_video.available', lambda: True)
     monkeypatch.setattr(night_reel, 'AGAIN_SECONDS', .05)
     return made
@@ -68,7 +69,7 @@ async def evening(server, client, *rounds):                  # noqa: F811
 async def done(client):
     """Wait for whatever a night's reel is still at."""
     for _ in range(500):
-        if not client.nights._reels._tasks:
+        if not (client.nights._reels._making or client.nights._reels._resuming):
             return
         await asyncio.sleep(.01)
     raise AssertionError("still making a reel")
@@ -156,6 +157,35 @@ async def test_the_reel_goes_with_its_recap(server, playing, reels):         # n
         await settled(client)
         assert old not in server.visible()
         assert [len(clips) for clips in reels] == [1, 2]
+
+
+async def test_a_reel_still_being_made_for_an_old_recap_is_dropped(server, playing, reels):  # noqa: F811
+    first, second = tiny_video(size=80, fill=b'1'), tiny_video(size=80, fill=b'2')
+    release = asyncio.Event()
+
+    async def render(clips):
+        if len(reels) == 1:
+            await release.wait()
+            return first
+        return second
+    reels.render = render
+    async with playing() as client:
+        old = await evening(server, client, ACE)
+        await server.until(lambda: len(reels) == 1, "the first reel is being made", timeout=5)
+        played(client, 3, 21, (13, 2))
+        seen(client, 3, FOUR)
+        await server.typed(MING, '$stend')
+        await server.until(lambda: 'Session recap: 3 wins' in text_of(server.visible()[-1]), "all of it")
+        new = server.visible()[-1]
+        await server.until(lambda: reel_in(new), "its reel", timeout=5)
+        tried = [path for method, path in server.requests if method == 'PATCH' and old['id'] in path]
+        release.set()
+        await done(client)
+        await asyncio.sleep(.1)
+        assert server.uploads[int(new['id'])][night_reel.FILENAME] == second
+        assert len(reel_in(new)) == 1 and old not in server.visible()
+        assert tried == [path for method, path in server.requests
+                         if method == 'PATCH' and old['id'] in path]
 
 
 async def test_no_reel_for_a_recap_that_is_gone(server, playing, reels):     # noqa: F811

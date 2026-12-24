@@ -2,9 +2,9 @@
 
 ``find`` reads them out of a match's rounds: aces, rounds with many kills,
 clutches, a spike defused in the last moment, and what went wrong in a way worth
-laughing about. ``worth`` says how good one is, and nothing else does, so another
-way to rank them only has to replace that. ``choose`` picks the ones for a reel and
-puts them in order.
+laughing about. ``worth`` says how good one is, and nothing else does: what it is
+comes first, and how much it turned the round (``win_chance``) sorts those of a kind.
+``choose`` picks the ones for a reel and puts them in order.
 
 A clip is a part of the round's own video (``replay_pace``). Even that is long: an
 ace takes half a minute. So ``parts`` keeps what the moment is about at the speed it
@@ -16,8 +16,10 @@ No Discord, network, database or drawing here.
 from collections import Counter
 from typing import Hashable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from match_facts import Facts
 from replay_pace import Pace
-from round_replay import RECAP_WEIGHT, SPIKE_MS, Beat, Cast, Story
+from round_replay import RECAP_WEIGHT, SPIKE_MS, Beat, Cast, Story, stories
+from win_chance import plays
 
 MANY = 3                        # kills in a round that make a moment by themselves
 QUICK_MS = 15_000               # it is said how long they took, when it wasn't longer
@@ -52,6 +54,7 @@ class Moment(NamedTuple):
     took: int = 0               # ms from the first of them to the last
     against: int = 0            # enemies left when they were the last of us, 0 if they weren't
     left: Optional[int] = None  # ms on the spike when they defused it, if that was close
+    turned: float = 0           # what it added to the chance of winning, 0 in a lost round
 
     @property
     def funny(self) -> bool:
@@ -63,24 +66,27 @@ class Moment(NamedTuple):
         return self.kind != "wiped"
 
 
+# By the number of kills: what they are worth, how much more when they turned the round,
+# and how much more the closer together they were.
+_SEVERAL = {3: (47, 20, 8), 4: (56, 20, 6), 5: (96, 8, 4)}
+
+
 def worth(moment: Moment) -> float:
     """How much somebody wants to see it, on the scale of the tags in
     ``round_replay``. Below ``RECAP_WEIGHT`` it isn't shown at all."""
     if moment.funny:
         return 66
-    several = 0                 # the closer together, the better
-    if moment.kills >= 5:
-        several = 98 + 6 * max(0, 1 - moment.took / 30_000)
-    elif moment.kills == 4:
-        several = 62 + 18 * max(0, 1 - moment.took / 40_000)
-    elif moment.kills == 3:
-        several = 54 + 18 * max(0, 1 - moment.took / 10_000)
-    stand = 0
+    # Kills are easy when the others are nearly beaten, whatever their number.
+    hard, several = min(moment.turned, 1), 0.0
+    if moment.kills >= MANY:
+        base, by_far, quick = _SEVERAL[min(moment.kills, 5)]
+        several = base + by_far * hard + quick * max(0, 1 - moment.took / QUICK_MS)
+    stand = 0.0
     if moment.against:
-        # One that the clock or the spike won is less of a clutch.
+        # One that the clock or the spike won has less to see.
         done = moment.kills + (moment.story.ending == "Spike defused")
-        stand = 76 + 5 * moment.against - 12 * max(0, moment.against - done)
-    late = 0 if moment.left is None else 78 + 12 * (1 - moment.left / CLOSE_MS)
+        stand = 68 + 5 * moment.against + 12 * hard - 6 * max(0, moment.against - done)
+    late = 0.0 if moment.left is None else 72 + 12 * (1 - moment.left / CLOSE_MS) + 6 * hard
     best, *others = sorted((several, stand, late), reverse=True)
     return best + 6 * sum(other > 0 for other in others) - 6 * (moment.story.won is False)
 
@@ -156,18 +162,19 @@ def _funny(match: str, story: Story, cast: Cast, squad: Mapping[int, Hashable],
     return found
 
 
-def find(match: str, told: Sequence[Story], cast: Cast, squad: Mapping[int, Hashable]
-         ) -> List[Moment]:
+def find(match: str, replay: dict, cast: Cast, squad: Mapping[int, Hashable]) -> List[Moment]:
     """The best moment of every round of a match that has one. Only those of the
     ``squad`` count, as somebody we were matched with means nothing to anyone. It says
     who a player is, for telling a night's matches together."""
     found = []
-    for story in told:
+    turned = {(play.round, play.player): play.worth for play in plays(Facts(replay), cast.us)}
+    for story in stories(replay, cast):
         live = [n for n, beat in enumerate(story.beats) if beat.t <= story.end]
         alone = _alone(story, cast)
-        here = [_feat(match, story, cast, i, who, live, alone) for i, who in squad.items()]
+        feats = (_feat(match, story, cast, i, who, live, alone) for i, who in squad.items())
+        here = [m._replace(turned=turned.get((story.number, m.player), 0)) for m in feats if m]
         here = [m for m in (*here, *_funny(match, story, cast, squad, live))
-                if m and worth(m) >= RECAP_WEIGHT]
+                if worth(m) >= RECAP_WEIGHT]
         if here:
             found.append(max(here, key=worth))
     return found
@@ -242,7 +249,8 @@ def parts(moment: Moment, pace: Pace) -> List[Part]:
 
 
 def length(moment: Moment) -> float:
-    """How long its clip takes with its title, in ms."""
+    """How long its clip takes with its title, in ms. One that starts right with the round
+    can take half a second more, as where people set off isn't known here."""
     return TITLE_MS + sum(part.length for part in parts(moment, Pace(moment.story)))
 
 

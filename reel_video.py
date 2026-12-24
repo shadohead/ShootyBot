@@ -19,7 +19,7 @@ from canvas import Canvas, real, small
 from match_card import GOLD, RECAP, hero, scenery
 from reel_moments import TITLE_MS, Moment, parts, said
 from replay_chart import (DISC, GROW_MS, HEIGHT, INK2, SPIKE_INK, THEM, US, WIDTH, Painter,
-                          _font)
+                          _font, _paste, _spike)
 from replay_ground import BG, SIZE, Ground, ground_for
 from replay_magnifier import View
 from replay_video import FPS, encode
@@ -186,26 +186,30 @@ class Clip:
         self._last = n, _whole(canvas)
         return self._last[1]
 
-    def _spike(self, d, t: float, n: int) -> None:
-        """The seconds left on it, once it is planted."""
+    def _countdown(self, image, t: float, n: int) -> None:
+        """The seconds left on it, once it is planted. A defuse stops them and turns it
+        grey, as on the map."""
+        from PIL import ImageDraw
         story = self.moment.story
-        planted = next((b.t for b in story.beats[:n + 1] if b.kind == "plant"), None)
-        if planted is not None:
-            left = max(0, planted + SPIKE_MS - min(t, story.end)) / 1000
-            d.polygon([(60, 398), (79, 436), (41, 436)], SPIKE_INK)
-            d.text((92, 420), f"{left:.1f}", font=_font(46, True), fill=SPIKE_INK, anchor="lm")
+        spike = {b.kind: b.t for b in story.beats[:n + 1] if b.kind != "kill"}
+        if "plant" in spike:
+            left = max(0, spike["plant"] + SPIKE_MS - min(t, story.end)) / 1000
+            colour = INK2 if "defuse" in spike else SPIKE_INK
+            _paste(image, _spike(50, colour), 60, 420)
+            ImageDraw.Draw(image).text((92, 420), f"{left:.1f}", font=_font(46, True),
+                                       fill=colour, anchor="lm")
 
     # -- together -------------------------------------------------------------
 
     def frame(self, ms: float):
-        from PIL import Image, ImageDraw
+        from PIL import Image
         shown = min(1, (ms - TITLE_MS) / FADE_MS + 1)
         if shown <= 0:
             return self._card
         video = self._at(ms)
         t, n = self.painter.pace.at(video)
         image = self._beside(n).copy()
-        self._spike(ImageDraw.Draw(image), t, n)
+        self._countdown(image, t, n)
         image.paste(self._map(video), (WIDTH - MAP, 0), _slanted())
         return image if shown == 1 else Image.blend(self._card, image, shown)
 

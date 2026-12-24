@@ -5,7 +5,7 @@ import pytest
 from reel_moments import (AGAIN, CLIPS, GREAT, LEAD_MS, LIVELY, LONGEST_MS, OVER_MS, TITLE_MS,
                           WAIT_MS, choose, find, in_words, length, parts, said, worth)
 from replay_pace import Pace
-from round_replay import RECAP_WEIGHT, Cast, build, stories
+from round_replay import RECAP_WEIGHT, Cast, build
 from tests.replays import raw_match
 
 SQUAD = {'red0': 'Nova', 'red1': 'Mika'}
@@ -34,7 +34,7 @@ def told(*rounds, match='m1', squad=SQUAD, **options):
     replay = build(raw_match(*rounds, match_id=match, **options))
     cast = Cast(replay, squad)
     who = {i: player[0] for i, player in enumerate(replay['players']) if player[0] in squad}
-    return find(match, stories(replay, cast), cast, who)
+    return find(match, replay, cast, who)
 
 
 @pytest.mark.parametrize('rnd, words', [
@@ -69,7 +69,8 @@ def test_the_death_of_the_last_but_one_opens_a_clutch():
     beats = clutch.story.beats
     assert [beats[n].t for n in clutch.beats] == [23_000, 30_000, 50_000, 70_000]
     assert (clutch.kills, clutch.against, clutch.who) == (3, 3, 'red1')
-    assert told(CLUTCH, revive=('red4',)) == []     # so nobody was alone, and it's slow kills
+    revived, = told(CLUTCH, revive=('red4',))       # so nobody was alone, and it's three kills
+    assert not revived.against and revived.kills == 3
 
 
 def test_kills_from_before_a_clutch_are_part_of_it_when_there_are_many():
@@ -82,19 +83,38 @@ def test_kills_from_before_a_clutch_are_part_of_it_when_there_are_many():
     assert said(moment) == ('1v2', 'with 4 kills')
 
 
+def of(*rnd):
+    moment, = told(rnd)
+    return worth(moment)
+
+
 def test_the_better_the_more_it_is_worth():
-    def of(*rnd, squad=SQUAD):
-        moment, = told(rnd, squad=squad)
-        return worth(moment)
-    ace, slow = of(*ACE), of('red', *kills('red0', 10, 30, 50, 70, 90))
     four, three = (of('red', *kills('red0', *range(10, 10 + n)), *kills(
         'red2', *range(20, 25 - n), first=n)) for n in (4, 3))
-    assert ace > slow > of(*CLUTCH) >= GREAT > four > three > RECAP_WEIGHT
-    lost = of('blue', *kills('red0', 10, 11, 12, 13), *kills('blue4', 20, 30, 40, 50, 60))
-    assert lost == four - 6
-    # The spike won this one, not Mika.
-    hidden = of('red', (5, 'plant', 'red1'), *CLUTCH[1:-2])
-    assert hidden < of(*CLUTCH) - 20
+    assert of(*ACE) > of(*CLUTCH) >= GREAT > four > three > RECAP_WEIGHT
+    assert of(*ACE) > of('red', *kills('red0', 10, 30, 50, 70, 90)) >= GREAT    # not as fast
+    # In a round they lost it turned nothing.
+    assert told(('blue', *kills('red0', 10, 11, 12, 13), *kills('blue4', 20, 30, 40, 50, 60))) == []
+
+
+def test_the_same_kills_are_worth_more_from_behind():
+    three = kills('red0', 40, 42, 44, first=2)
+    behind = of('red', *[(t, 'blue2', f'red{n}') for t, n in ((10, 2), (11, 3), (12, 4))],
+                (20, 'red1', 'blue0'), (21, 'red1', 'blue1'), *three)
+    assert behind > RECAP_WEIGHT + 5
+    assert told(('red', (20, 'red2', 'blue0'), (21, 'red2', 'blue1'), *three)) == []
+
+
+@pytest.mark.parametrize('theirs', [1, 2])
+def test_a_clutch_never_loses_to_easy_kills(theirs):
+    """Not even one without a kill, which the spike won."""
+    fell = [(20 + n, 'blue4', f'red{n}') for n in (0, 2, 3, 4)]
+    hidden = of('red', *kills('red2', 5, 6, 7), (10, 'plant', 'red1'), *fell)
+    won = of('red', *kills('red2', 5, 6, 7), (10, 'plant', 'red1'), *fell,
+             *[(30 + n, 'red1', f'blue{3 + n}') for n in range(theirs)])
+    easy, = told(('red', *kills('red0', 10, 11, 12), (20, 'red2', 'blue3'), (21, 'red2', 'blue4')))
+    easy = easy._replace(turned=.3, took=0)
+    assert won > hidden > worth(easy)
 
 
 def test_a_night_with_nothing_special_has_no_reel():

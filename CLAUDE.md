@@ -1020,8 +1020,13 @@ Rules that are easy to break:
 - **It comes once, and the message itself says whether it did**, so there is no table for it.
   After a restart the recaps of the last `night_recaps.LATE` that have none get another chance.
   It goes away with its recap when they play on.
+- **A recap can be replaced while its reel is still being made.**
+  `Reels.follow` drops that one, and a reel only ever goes to the messages it was made for, never to whatever recap a night has by then.
 - **`worth` is the only place that ranks**, on the scale of `RECAP_WEIGHT`.
-  Another way to rank moments only has to replace that function.
+  What a moment is comes first: an ace, then a clutch by its size, then four kills, then three.
+  Within that, `win_chance.plays` says how much it turned the round, so kills against a team that was beaten anyway aren't shown, and neither are those of a round they lost.
+  Don't rank by the win chance alone: it puts three kills from behind above a 1v3, and nobody wants to see that.
+- **A clutch never loses to easy kills**, not even one that the spike won.
 - **Nobody gets a third clip before everyone with a good moment has one**, and a second one has to be `AGAIN` better than somebody else's first.
 - **A night without anything special gets no reel.**
   It takes one moment that is worth `GREAT`, or `ENOUGH` that are good.

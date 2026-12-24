@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 import pytest
+from PIL import Image
 
 import reel_video
 import replay_ground
@@ -13,10 +14,10 @@ import replay_sound
 from match_card import GOLD
 from reel_moments import TITLE_MS, find
 from reel_video import FADE_MS, MAP, ROWS, Clip, heard, render_reel
-from replay_chart import HEIGHT, THEM, US, WIDTH
+from replay_chart import HEIGHT, INK2, SPIKE_INK, THEM, US, WIDTH
 from replay_ground import SIZE, Ground, ground_for
 from replay_video import FPS, MAX_BYTES
-from round_replay import Cast, build, stories
+from round_replay import Cast, build
 from tests.matches import FakeArt
 from tests.replays import raw_match
 
@@ -40,7 +41,7 @@ def moments(*rounds, names=None):
     names = names or {'red0': 'Növa', 'red1': 'Mika of the hills'}
     cast = Cast(replay, names)
     who = {i: player[0] for i, player in enumerate(replay['players']) if player[0] in names}
-    return [(replay, moment) for moment in find('m1', stories(replay, cast), cast, who)]
+    return [(replay, moment) for moment in find('m1', replay, cast, who)]
 
 
 def clips(*rounds, **options):
@@ -90,17 +91,17 @@ def test_what_everyone_did_has_no_star():
 
 def test_the_spike_counts_down_once_it_is_planted():
     clip, = clips(LATE)
-    seen = []
 
-    class Pen:
-        def polygon(self, *_, **__):
-            pass
-
-        def text(self, _, text, **__):
-            seen.append(float(text))
-    for t, n in ((15_000, 0), (20_000, 1), (50_000, 4), (64_200, 6), (70_000, 6)):
-        clip._spike(Pen(), t, n)
-    assert seen == [45, 15, .8, .8]
+    def shown(t, n):
+        image = Image.new('RGB', (WIDTH, HEIGHT))
+        clip._countdown(image, t, n)
+        return image
+    assert not shown(15_000, 0).getbbox()
+    planted, later, defused, over = (
+        shown(t, n) for t, n in ((20_000, 1), (50_000, 4), (64_200, 6), (70_000, 6)))
+    assert planted.tobytes() != later.tobytes() and has(later, SPIKE_INK)
+    assert has(defused, INK2) and not has(defused, SPIKE_INK)
+    assert defused.tobytes() == over.tobytes()      # it stops with the round
 
 
 @pytest.mark.parametrize('rnd', [ACE, WIPED, LATE])
