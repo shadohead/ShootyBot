@@ -8,7 +8,8 @@ opened for other games and for the gym too, and stay open for days.
 Not every match has a replay and the bot may have missed some, so a player is told
 apart by how often something happens in a round and never by how often it happened.
 That has to be more than luck (``SURE``), measured by how much it changes from match
-to match. Records are what they are, but only of matches that were really seen.
+to match. Records are what they are, but only of matches that were really seen, and a
+count that misses some of them says so with a "+".
 
 No Discord, network, database or drawing here.
 """
@@ -37,6 +38,9 @@ MIN_MAP = 8                     # matches on a map before it is somebody's best 
 GREAT_CLUTCH = 3                # enemies left before winning alone is a record
 FAITHFUL = .3                   # of the kills with one gun before it is somebody's
 LONG_RUN, LONG_DAY = 4, 5       # results in a row, and matches in a day, that are a lot
+OUTNUMBERED = 4                 # against one enemy, when losing a round is worth remembering
+HABIT = 3                       # times before something is one
+VANDAL = 2_900                  # credits
 SMALL_HOURS = 6                 # until then a night belongs to the day before
 
 Row = Dict[str, Any]
@@ -76,6 +80,18 @@ class Pair(NamedTuple):
         return sum(self.record)
 
 
+class Fun(NamedTuple):
+    """What nobody asked for."""
+    spent: int                          # credits
+    whole: bool                         # or else some matches are missing from these numbers
+    facts: Tuple[Fact, ...]             # the best first
+
+    @property
+    def vandals(self) -> int:
+        """How many the credits would have bought."""
+        return self.spent // VANDAL
+
+
 class Squad(NamedTuple):
     """What the linked players of a server did together."""
     members: Tuple[int, ...]            # whoever was there most comes first
@@ -88,6 +104,7 @@ class Squad(NamedTuple):
     closest: Pair                       # the two with the most matches
     pairs: Tuple[Fact, ...]             # what there is to say of the others
     records: Tuple[Fact, ...]
+    fun: Optional[Fun]                  # None without a replay
 
 
 class Person(NamedTuple):
@@ -101,6 +118,7 @@ class Person(NamedTuple):
     maps: Tuple[Group, ...]
     titles: Tuple[Title, ...]
     facts: Tuple[Fact, ...]             # what else there is to tell, the best first
+    fun: Optional[Fun]
 
 
 class Year(NamedTuple):
@@ -142,6 +160,10 @@ class Seen(NamedTuple):
     results: Tuple[Optional[bool], ...]             # per round, as the squad lived it
     counts: Dict[int, Dict[str, float]]             # per player, by the key of a rule
     guns: Dict[int, Counter]
+    spent: Dict[int, Optional[int]]                 # credits
+    killers: Dict[int, Counter]                     # who killed them, as (number, agent)
+    thrown: Dict[int, Tuple[int, str]]              # how many they were against the last enemy
+    #                                                 who still won, and who that was
     clutches: Tuple[Tuple[int, int, int], ...]      # (enemies, round, player), only those won
     trades: Dict[Tuple[int, int], Tuple[int, int]]  # deaths avenged of how many, by pair
     assists: Dict[Tuple[int, int], int]
@@ -159,20 +181,25 @@ def _read(replay: dict, players: Dict[int, Row], squad: Container[int]) -> Optio
     if not ours:
         return None
     user_at = {i: user for user, i in at.items()}
-    counts, guns = {}, {}
+    counts, guns, spent, killers, thrown = {}, {}, {}, {}, {}
     for user, i in at.items():
         player = Player(facts, i, str)
         found = ((rule.key, rule.find(player)) for rule in RULES if rule.key in _COUNTED)
         counts[user] = {key: one[0] for key, one in found if one}
         guns[user] = Counter(k.weapon for k in facts.kills if k.killer == i and k.weapon)
+        spent[user] = (facts.totals[i] or {}).get("spent")
+        killers[user] = Counter((k.killer, facts.agent[k.killer]) for k in player.lost)
+        thrown[user] = max(((s.size, facts.agent[s.player]) for s in facts.stands
+                            if s.won and s.player in player.foes), default=(0, ""))
     deaths = Counter(d.victim for d in facts.deaths if d.killer is not None)
     helped, trades, assists = backing(facts), {}, {}
     for one, other in permutations(ours, 2):
         assists[one, other], avenged = helped.get((at[one], at[other]), (0, 0))
         trades[one, other] = avenged, deaths[at[other]]
-    return Seen(facts.rounds, flow(replay, facts.team[at[ours[0]]]).results, counts, guns,
-                tuple((s.size, s.round, user_at[s.player]) for s in facts.stands
-                      if s.won and s.player in user_at), trades, assists)
+    clutches = tuple((s.size, s.round, user_at[s.player]) for s in facts.stands
+                     if s.won and s.player in user_at)
+    return Seen(facts.rounds, flow(replay, facts.team[at[ours[0]]]).results, counts, guns, spent,
+                killers, thrown, clutches, trades, assists)
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +303,9 @@ KINDS: Tuple[Kind, ...] = (
     Kind("bystander", "saw {match} die a match"),
 )
 _RULES = {rule.key: rule for rule in RULES}
-_COUNTED = frozenset(kind.key for kind in KINDS if not kind.parts)
+# Accolades that are jokes, and better ones with a year behind them.
+JOKES = ("refund", "vegan", "temu", "beeping")
+_COUNTED = frozenset((*(kind.key for kind in KINDS if not kind.parts), *JOKES))
 # What there is to say of anybody, without comparing them.
 ANYBODYS = (("helper", "{match} assists a match"), ("support", "{total} rounds of vibes"))
 _NAMES = {**{key: title for key, title, *_ in PERSONAL}, **{rule.key: rule.title for rule in ANYBODY}}
@@ -454,6 +483,117 @@ def _pairs(matches: Matches) -> List[Pair]:
 
 
 # ---------------------------------------------------------------------------
+# What nobody asked for, of a squad or of one player
+# ---------------------------------------------------------------------------
+
+class _Part(NamedTuple):
+    """One player in one match."""
+    seen: Seen
+    user: int
+    row: Row
+
+    @property
+    def agent(self) -> str:
+        return self.row.get("agent") or ""
+
+    @property
+    def map(self) -> str:
+        return _map(self.row)
+
+    def count(self, key: str) -> int:
+        return self.seen.counts[self.user].get(key, 0)
+
+
+Many = Callable[[int], str]                 # a count, with a sign if some matches are missing
+
+
+def _nemesis(parts: Sequence[_Part], many: Many) -> List[Fact]:
+    """The agent who killed them most."""
+    killers: Counter = Counter()
+    for part in parts:
+        for (_, agent), n in part.seen.killers[part.user].items():
+            killers[agent] += n
+    return [Fact("victim", "Nemesis", many(n), f"deaths to {agent}", agent=agent)
+            for agent, n in killers.most_common(1)]
+
+
+def _usual(matches: Matches, seen: Dict[str, Seen], many: Many) -> List[Fact]:
+    """The score they lose with most."""
+    lost: Dict[Tuple[int, int], List[Row]] = {}
+    for key, squad in matches.items():
+        if key in seen and _any(squad).get("won") == 0:
+            won = [seen[key].results.count(side) for side in (True, False)]
+            lost.setdefault((min(won), max(won)), []).append(_any(squad))
+    (us, them), rows = max(lost.items(), key=lambda one: len(one[1]), default=((0, 0), []))
+    return [Fact("team:polite", "The usual", f"{us}-{them}", f"{many(len(rows))} times",
+                 map=_map(rows[-1]), tease=True)] if len(rows) >= HABIT else []
+
+
+def _thrown(parts: Sequence[_Part]) -> List[Fact]:
+    """The round they lost to the only enemy left."""
+    part = max(parts, key=lambda part: part.seen.thrown[part.user])
+    size, agent = part.seen.thrown[part.user]
+    return [Fact("team:robbed", "Somehow lost", f"{size}v1", f"to one {agent}, {part.map}", agent=agent,
+                 tease=True)] if size >= OUTNUMBERED else []
+
+
+def _jokes(parts: Sequence[_Part], many: Many, agents: Dict[int, str], zone: tzinfo) -> List[Fact]:
+    """What to tease a player with, each time whoever had the most of it."""
+    jokes = []
+
+    def tell(key: str, n: int, value: str, text: str, user: int, agent: str) -> None:
+        rule = _RULES[key]
+        if n >= max(rule.least, HABIT):
+            jokes.append(Fact(key, rule.title.format(agent=agent), value, text, (user,), agent, tease=True))
+
+    def in_all(key: str) -> Tuple[int, int]:
+        total: Counter = Counter()
+        for part in parts:
+            total[part.user] += part.count(key)
+        return total.most_common(1)[0]
+
+    user, n = in_all("refund")
+    tell("refund", n, many(n), "full buys without a kill", user, agents[user])
+    part = max(parts, key=lambda part: part.count("vegan"))
+    n, day = part.count("vegan"), _day(_night_of(coach.started(part.row), zone))
+    tell("vegan", n, f"{n} rounds", f"without a kill, {day}", part.user, part.agent)
+    part, foe, n = max(((part, foe, n) for part in parts
+                        for (_, foe), n in part.seen.killers[part.user].items()),
+                       key=lambda one: one[2], default=(parts[0], "", 0))
+    tell("chef", n, f"{n} deaths", f"to one {foe}, {part.map}", part.user, part.agent)
+    part = max(parts, key=lambda part: part.count("temu"))
+    n, kills = part.count("temu"), part.row.get("kills") or 0
+    tell("temu", n, f"{kills} kill{'s' * (kills != 1)}", f"the real one had {kills + n}", part.user, part.agent)
+    user, n = in_all("beeping")
+    tell("beeping", n, f"{many(n)} times", "blown up by the spike", user, agents[user])
+    return jokes
+
+
+def _fun(matches: Matches, seen: Dict[str, Seen], agents: Dict[int, str], zone: tzinfo,
+         alone: bool = False) -> Optional[Fun]:
+    """Counts and single moments, which are true but compare nobody. For a player ``alone``
+    what is the same for the whole squad comes last."""
+    parts = [_Part(seen[key], user, row) for key, squad in matches.items() if key in seen
+             for user, row in squad.items() if user in seen[key].counts]
+    spent = [part.seen.spent[part.user] for part in parts]
+    if not any(spent):
+        return None
+    whole = None not in spent and len(parts) == sum(map(len, matches.values()))
+
+    def many(n: int) -> str:
+        return f"{n:,}" if whole else f"{n:,}+"
+    nemesis, jokes = _nemesis(parts, many), _jokes(parts, many, agents, zone)
+    shared = [*_usual(matches, seen, many), *_thrown(parts)]
+    if alone:
+        facts = [fact._replace(users=()) for fact in (*nemesis, *jokes, *shared)]
+    else:
+        # Nobody is teased twice before the others had their turn.
+        once = [joke for k, joke in enumerate(jokes) if joke.users not in {one.users for one in jokes[:k]}]
+        facts = [*shared, *once, *nemesis, *(joke for joke in jokes if joke not in once)]
+    return Fun(sum(filter(None, spent)), whole, tuple(facts)) if facts else None
+
+
+# ---------------------------------------------------------------------------
 # One player
 # ---------------------------------------------------------------------------
 
@@ -494,7 +634,7 @@ def _person(user: int, games: Sequence[Row], agent: str, titles: Sequence[Title]
                           tease=True))
     return Person(user, agent, len(games), _rounds(games), sum(r.get("kills") or 0 for r in games),
                   record(games), tuple(grouped("agent", games)), maps, tuple(titles),
-                  tuple(facts + losses))
+                  tuple(facts + losses), _fun(own, seen, agents, zone, alone=True))
 
 
 # ---------------------------------------------------------------------------
@@ -579,8 +719,8 @@ def _nights(nights: Sequence[sessions.Played], zone: tzinfo) -> List[Fact]:
     return facts
 
 
-def _squad(nights: Sequence[sessions.Played], pairs: Sequence[Pair], seen: Dict[str, Seen],
-           zone: tzinfo) -> Optional[Squad]:
+def _squad(nights: Sequence[sessions.Played], pairs: Sequence[Pair], agents: Dict[int, str],
+           seen: Dict[str, Seen], zone: tzinfo) -> Optional[Squad]:
     matches = {key: squad for night in nights for key, squad in night.matches.items()}
     there = Counter(user for squad in matches.values() for user in squad)
     members = tuple(user for user, n in there.most_common() if n >= MIN_PART)
@@ -594,7 +734,7 @@ def _squad(nights: Sequence[sessions.Played], pairs: Sequence[Pair], seen: Dict[
         Counter(_night_of(coach.started(row), zone) for row in games), tuple(maps), pairs[0],
         _ties(pairs, [seen[key] for key in matches if key in seen]),
         (*_most_kills(matches, zone), *_clutch(matches, seen), *_turned(matches, seen),
-         *_nights(nights, zone), *_runs(games, zone)))
+         *_nights(nights, zone), *_runs(games, zone)), _fun(matches, seen, agents, zone))
 
 
 # ---------------------------------------------------------------------------
@@ -625,6 +765,6 @@ def look_back(number: int, rows: Dict[int, Iterable[Row]], load: Load, zone: tzi
     changes = {user: _changes(own, zone) for user, own in games.items()}
     titles = _hand_out(_offers(games, agents, seen, changes), games)
     pairs = _pairs(together)
-    return Year(number, _squad(nights, pairs, seen, zone) if pairs else None, {
+    return Year(number, _squad(nights, pairs, agents, seen, zone) if pairs else None, {
         user: _person(user, own, agents[user], titles[user], changes[user], pairs, agents, seen, zone)
         for user, own in games.items()})
