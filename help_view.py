@@ -19,8 +19,8 @@ watching, and a video of every round
 -# **3**(5)**/5** is 3 in, 5 with those who only full stack. **Bold** is in voice.""", """\
 **Everything else**
 `/shooty`, or a button under any recap. Only you see it, until you press 📣 Post.
--# Right-click somebody, then Apps, for their stats. `/shootysetup` is for this channel's \
-role and voice channel.""")
+-# Right-click somebody, then Apps, for their stats. `/shootysetup` says what this \
+channel is for, and has its role and voice channel.""")
 
 
 async def build_help() -> Built:

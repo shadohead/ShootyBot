@@ -35,7 +35,7 @@ def fresh_maps():
 
 def told(*rounds, names=None):
     replay = build(raw_match(*(rounds or (ROUND,))))
-    cast = Cast(replay, names or {'red0': 'Seleção', 'red1': 'spooky meme slam'})
+    cast = Cast(replay, names or {'red0': 'Coração', 'red1': 'sleepy goose run'})
     return replay, tell(replay, 1, cast), cast
 
 
@@ -195,11 +195,11 @@ def test_key_moments_stand_alone_and_keep_the_ending_for_last():
          (30, 'blue3', 'red1'), (40, 'blue3', 'red2'), (50, 'blue4', 'red3'), (60, 'blue4', 'red4')))
     lines = moments(story, cast)
     assert [m.t for m in lines] == sorted(m.t for m in lines)
-    assert lines[0].text == 'First blood: Seleção'
-    assert any(m.text == 'Seleção not traded, help 5 m away' for m in lines)
+    assert lines[0].text == 'First blood: Coração'
+    assert any(m.text == 'Coração not traded, help 5 m away' for m in lines)
     assert lines[-1].text == 'Up 5v3, lost the round' and lines[-1].t == story.end
     _, story, cast = told(('blue', (4, 'blue0', 'red0')))
-    assert [m.text for m in moments(story, cast)][0] == 'First death: Seleção, not traded, help 5 m away'
+    assert [m.text for m in moments(story, cast)][0] == 'First death: Coração, not traded, help 5 m away'
 
 
 def test_no_art_or_no_events_means_no_picture():
@@ -334,13 +334,13 @@ def test_everyone_starts_at_their_spawn_and_survivors_stay_put():
 def test_a_long_moment_parts_at_its_comma():
     d = ImageDraw.Draw(Image.new('RGB', (10, 10)))
     font = replay_chart._font(15)
-    assert replay_chart._wrap(d, 'Naginata not traded, help 10 m away', font, 254) == [
-        'Naginata not traded,', 'help 10 m away']
+    assert replay_chart._wrap(d, 'Halberda not traded, help 10 m away', font, 254) == [
+        'Halberda not traded,', 'help 10 m away']
     assert replay_chart._wrap(d, 'Spike down', font, 254) == ['Spike down']
 
 
 def test_names_the_font_cannot_draw_are_refused():
-    assert drawable('Seleção') and drawable('ming 2')
+    assert drawable('Coração') and drawable('nova 2')
     assert not drawable('🔥ming') and not drawable('a\nb') and not drawable('  ')
 
 

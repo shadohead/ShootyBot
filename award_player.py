@@ -16,6 +16,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Un
 
 from match_facts import (MULTIKILL, NEXT_TO, Death, Facts, Handled, Kill, Spot, company, flow,
                          metres)
+from win_chance import percent, play_of_the_match
 
 Words = Union[str, Tuple[str, ...]]     # more than one for when a name makes the first too wide
 Found = Tuple[float, Words]     # the number, and the words for it
@@ -148,6 +149,17 @@ def clutch(p: Player) -> Optional[Found]:
         return None
     best = max(won, key=lambda s: (s.size, s.round))
     return best.size + 0.5 * (len(won) - 1), f"won a 1v{best.size}, round {best.round}"
+
+
+def play(p: Player) -> Optional[Found]:
+    """What turned the match the most of all that their team did, so only one of them has
+    it, and how likely the round was to be won when it began."""
+    best = play_of_the_match(p.facts, p.team)
+    if best is None or best.player != p.i:
+        return None
+    deed = f"won {best.short}" if best.alone and not best.early else best.short
+    chance = percent(best.chance)
+    return 100 * best.worth, (f"{deed} at {chance} odds", f"{deed} from {chance}", deed)
 
 
 def first_kills(p: Player) -> Found:

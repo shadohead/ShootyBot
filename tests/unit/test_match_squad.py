@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import discord
 import pytest
 
 import match_squad
@@ -105,9 +106,12 @@ def test_who_is_asked_to_link_an_account(server, monkeypatch, queued, talking, a
     for i in talking:
         people[i].voice = SimpleNamespace(channel=channel)
     queue = SimpleNamespace(users={people[i] for i in queued})
-    monkeypatch.setattr(match_squad, 'context_manager', SimpleNamespace(
-        open_queues=lambda guild: [('channel', queue)]))
+    monkeypatch.setattr(match_squad, 'channel_games', SimpleNamespace(
+        queues=lambda guild: [('channel', queue)]))
     guild = SimpleNamespace(get_member=people.get)
     assert someone_to_link(guild, [1, 2]) == ask
     assert server.db.get_user(3) is None                # asking about somebody adds nobody
     assert not someone_to_link(None, [1, 2])
+    # Talking to a friend who plays something else is no reason to ask either.
+    people[3].activities = [discord.Game('League of Legends')]
+    assert someone_to_link(guild, [1, 2]) == (3 in queued and ask)

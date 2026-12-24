@@ -167,21 +167,21 @@ class ValorantClient(BaseAPIClient):
         """Get all linked Valorant accounts for a Discord user"""
         return data_manager.get_user(discord_id).get_all_accounts()
     
+    @staticmethod
+    def _games_open(member: discord.Member) -> List[str]:
+        """What Discord shows somebody playing, in small letters."""
+        # Somebody can also be a plain discord.User, which has no activities.
+        return [activity.name.lower() for activity in getattr(member, 'activities', None) or ()
+                if isinstance(activity, (discord.Game, discord.Activity)) and activity.name
+                and activity.type is discord.ActivityType.playing]
+
     def is_playing_valorant(self, member: discord.Member) -> bool:
-        """Check if a Discord member is currently playing Valorant"""
-        # Reaction users can be plain discord.User objects (no presence data)
-        if not getattr(member, 'activities', None):
-            return False
-        
-        for activity in member.activities:
-            if isinstance(activity, discord.Game):
-                if activity.name and 'valorant' in activity.name.lower():
-                    return True
-            elif isinstance(activity, discord.Activity):
-                if activity.name and 'valorant' in activity.name.lower():
-                    return True
-        
-        return False
+        """Whether Discord shows somebody with Valorant open."""
+        return any('valorant' in name for name in self._games_open(member))
+
+    def is_playing_something_else(self, member: discord.Member) -> bool:
+        """Whether Discord shows somebody playing, but not Valorant."""
+        return bool(self._games_open(member)) and not self.is_playing_valorant(member)
     
     @staticmethod
     def _unwrap(response: APIResponse) -> Any:

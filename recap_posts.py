@@ -2,69 +2,35 @@
 
 import asyncio
 import logging
-import time
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set
 
 import discord
 
 import match_recap
 import rank_ups
 import replay_posts
+from channel_game import channel_games
 from config import RECAP_ROUNDS
-from context_manager import context_manager
-from database import database_manager
 from match_squad import MIN_SQUAD
 from utils import SEND_ERRORS, log_error, once
-
-# What makes a channel a Valorant channel: the game set in /shootysetup, or, when a
-# server has none of those, a word in the channel's own name, best first.
-GAME_NAMES = frozenset({'VALORANT', 'VALO', 'VAL'})
-CHANNEL_WORDS = ('shooty', 'valorant')
-# Queues stay open until someone ends them, so without a Valorant channel a
-# recap only follows one that was used this recently.
-QUEUE_HOURS = 24
-
-
-def _valorant_channels(guild: discord.Guild) -> Tuple[List[Any], Set[int]]:
-    """A server's Valorant channels, and the ids of those set to another game."""
-    registered, other_games = [], set()
-    for settings in database_manager.get_all_channel_settings():
-        game = (settings.get('game_name') or '').strip().upper()
-        if game in GAME_NAMES:
-            channel = guild.get_channel(settings['channel_id'])
-            if channel is not None:
-                registered.append(channel)
-        elif game:
-            other_games.add(settings['channel_id'])
-    named = [channel for word in CHANNEL_WORDS for channel in guild.text_channels
-             if word in channel.name.lower() and channel.id not in other_games]
-    return registered or named, other_games
 
 
 def channels_for(guild: discord.Guild, members: List[Dict[str, Any]]) -> List[Any]:
     """The channels a recap belongs in, possibly none.
 
-    Only a server's Valorant channels, when it has any. Otherwise wherever the
-    players are queueing now: the queue with the most of them, but never one
-    left open days ago or set to another game. Never an unrelated channel.
+    Only channels for Valorant (``channel_game``): wherever two of the players are
+    queued, else the one queue any of them is in, else the server's best.
     """
     queued = []     # how many of the players queue there, when it was last used, the channel
-    for channel, context in context_manager.open_queues(guild):
+    for channel, context in channel_games.queues(guild):
         count = len({dm['member'].id for dm in members if dm['member'] in context.users})
         if count:
             queued.append((count, context.last_used(), channel))
     queued.sort(key=lambda entry: entry[:2], reverse=True)
-
-    valorant, other_games = _valorant_channels(guild)
-    if valorant:
-        ids = {channel.id for channel in valorant}
-        queued = [entry for entry in queued if entry[2].id in ids]
-        squads = [channel for count, _, channel in queued if count >= MIN_SQUAD]
-        # Only one of the players may be queued: the rest joined without a click.
-        return squads or [entry[2] for entry in queued[:1]] or valorant[:1]
-    since = time.time() - QUEUE_HOURS * 3600
-    return [channel for _, used, channel in queued
-            if used >= since and channel.id not in other_games][:1]
+    squads = [channel for count, _, channel in queued if count >= MIN_SQUAD]
+    # Only one of the players may be queued: the rest joined without a click.
+    return (squads or [channel for _, _, channel in queued[:1]]
+            or channel_games.valorant_channels(guild)[:1])
 
 
 async def _send(channel, recap: match_recap.Recap) -> discord.Message:
@@ -107,7 +73,7 @@ class RecapPosts:
         that failed in a way another try can mend."""
         channels = channels_for(guild, members)
         if not channels:
-            logging.info(f"No Valorant channel or queue in use for a recap in {guild.name}")
+            logging.info(f"No channel for Valorant to post a recap in: {guild.name}")
             return True
         try:
             recap = await match_recap.build(match, members, self.bot)

@@ -7,9 +7,9 @@ from random import Random
 import pytest
 
 import match_awards
-from award_player import Player
-from award_rules import (ALIKE, ALL_AWARD_KEYS, ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES,
-                         SQUAD_RULES)
+from award_player import Player, play
+from award_rules import (ALIKE, ALL_AWARD_KEYS, ANY_SQUAD, ANYBODY, PERSONAL, RULES, SQUAD_RULES,
+                         alike)
 from award_squad import Squad
 from match_awards import (EACH, LINE, ROOM, TITLE, Award, _award, _fitting, _of_the_squad,
                           accolades)
@@ -70,7 +70,7 @@ def test_one_players_two_are_about_different_things(results):
         for first, *more in give(game(results), squad)[1].values():
             for second in more:
                 assert first.text != second.text
-                assert KIND.get(first.key, first.key) != KIND.get(second.key, second.key)
+                assert not alike(first.key, second.key)
 
 
 def test_no_match_no_accolades():
@@ -106,6 +106,35 @@ def test_a_clutch_names_its_size_and_round():
          (50, 'red4', 'blue3'), (60, 'red4', 'blue4'))))
     assert texts(give(raw)[1][4]) == {'Clutch gene': 'won a 1v5, round 2',
                                       'Ace': '5 kills in round 2'}
+
+
+def test_the_play_of_the_match_says_how_unlikely_it_was():
+    """In a close match a clutch is worth more than in one that was over."""
+    raw = scored(raw_match(*[('red', *wipe('blue')), ('blue', *wipe('red'))] * 11,
+                           ('red', *((5 + k, 'blue0', f'red{k}') for k in range(4)),
+                            *((30 + 10 * k, 'red4', f'blue{k}') for k in range(5)))))
+    facts = Facts(build(raw))
+    found = {i: play(Player(facts, i, named)) for i in range(10)}
+    assert [i for i in RED if found[i]] == [4]
+    # What the other team did best is theirs.
+    assert all(found[i] is None for i in range(5, 10))
+    assert re.fullmatch(r'won a 1v5 from \d+%', _fitting(found[4][1]))
+
+
+def test_kills_that_turned_the_match_say_what_the_odds_were():
+    raw = scored(raw_match(*[('red', *wipe('blue')), ('blue', *wipe('red'))] * 11,
+                           ('red', *((5 + k, 'blue0', f'red{k}') for k in range(3)),
+                            *((30 + 5 * k, 'red4', f'blue{k}') for k in range(4)),
+                            (60, 'red3', 'blue4'))))
+    value, words = play(Player(Facts(build(raw)), 4, named))
+    assert value >= 50 and re.fullmatch(r'4 kills at \d+% odds', _fitting(words))
+
+
+def test_nobody_gets_the_play_of_the_match_and_what_it_was():
+    for key in ('clutch', 'ace', 'army', 'hat_trick', 'ninja'):
+        assert alike('play', key) and alike(key, 'play')
+    assert not alike('clutch', 'ace') and not alike('play', 'streak')
+    assert alike('kneecaps', 'legs') and alike('legs', 'record:legs')
 
 
 def test_a_favourite_gun_gets_a_title_of_its_own():

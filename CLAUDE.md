@@ -21,11 +21,13 @@ The bot follows a clean, modular architecture:
 - **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`); also the background sync of the match history (`history_sync.py`) and of videos and threads (`replay_jobs.py`), and posting the year (`year_recaps.py`)
 - **setup_view.py / valorant_view.py**: The `/shootysetup` panel and the account link form
 - **valorant_client.py**: Henrik API integration, account linking, and the stat line of each player in a match
+- **channel_game.py**: Which channels are for Valorant (see "Valorant and Everything Else")
 - **match_tracker.py**: Asks about the queues' players and finds their finished matches
 - **match_squad.py / match_recap.py / recap_message.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's message, where it goes, and who ranked up (see "Match Recap and Match Page")
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / round_strip.py / highlights.py / card_art.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **win_chance.py**: How likely a team is to win a round at every moment, and the play of the match (see "Match Recap and Match Page" and docs/win-chance.md)
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
@@ -234,9 +236,9 @@ in-progress session. Two cooperating mechanisms:
   updater first pulls it). **Bootstrap:** to activate a *new cadence* instantly
   (instead of waiting for the next self-heal run), run once: `sudo ./setup_systemd.sh`.
   Reinstalling units does NOT restart the bot, so it's safe mid-session.
-- **What counts as "in progress"** (`MatchTracker.is_stack_in_progress`): a queued
-  stack where someone has Valorant open, or a game was detected within
-  `RESTART_ACTIVITY_WINDOW_HOURS`. A queue that is only gathering, or was abandoned
+- **What counts as "in progress"** (`MatchTracker.is_stack_in_progress`): a stack
+  queued for Valorant where someone has it open, or a game was detected within
+  `RESTART_ACTIVITY_WINDOW_HOURS`. A queue for the gym never holds up an update. A queue that is only gathering, or was abandoned
   without playing, does NOT defer updates (a restart rebuilds it from reactions).
   This activity window only controls update timing; it never ends a session.
   Open queues remain saved until an explicit session or party command changes them.
@@ -279,6 +281,13 @@ Now the slash menu has `/st`, `/stsettings`, `/shooty` and `/shootysetup`, and r
   A button press shows nothing until the bot answers, and is lost after 3 seconds.
   The other side of that: a tap always looks like it worked, so a post that moved or ended loses its reactions (`_withdraw_reactions`).
 - **Adding 👍 or 5️⃣ joins or switches, taking it off leaves.**
+  Whoever started the queue, and everyone after 🔄, is in it without a 👍 of their own on the post.
+  So a 5️⃣ from somebody with no 👍 there switches them, and only somebody whose own 👍 is there stays with it.
+- **The bot's status counts each person once, and only in open queues** (`ShootyContext.is_open`).
+  A queue nobody used for `OPEN_HOURS`, or whose post was deleted, is kept but not counted: it once said 17 when 7 people were waiting.
+- **Undo brings people back and takes nobody out** (`restore_state`): whoever joined since stays.
+- **Never ask a queued user for their presence or voice.**
+  A reaction comes with a copy of the member that never changes again, so ask the server's own (`guild.get_member`).
 - **The bot adds its reactions in the background** (`offer_reactions`), because Discord takes about a second for four and `/st` shouldn't wait.
   Without the right to react the queue still works for anyone who adds an emoji by hand.
 - **A reaction is one request: the edit.** Use `get_partial_message`, never `fetch_message`, to edit the queue.
@@ -297,6 +306,25 @@ Now the slash menu has `/st`, `/stsettings`, `/shooty` and `/shootysetup`, and r
 - **Only the post that opens a session may ping the role.** Edits and reposts pass `AllowedMentions.none()`.
 - **`/st` with a time stores `scheduled_for` in the saved queue** and a 5 second loop announces it, so a restart doesn't lose it.
   The time is cleared and saved before the announcement is sent, and one more than 30 minutes late is dropped.
+
+### Valorant and Everything Else
+
+The queue is for anything: Valorant, League of Legends, the gym.
+It works the same everywhere, and what is about Valorant belongs only to channels that are for it.
+
+- **`channel_game.channel_games` is the only place that answers whether a channel is for Valorant.**
+  Recaps, polls, link buttons, "in progress" and the session counts all ask it; never look at a channel's name or setting anywhere else.
+- **What is set in `/shootysetup` wins, in both directions.** The panel offers the usual games in a select.
+- **Then comes what happened there** (`records`): a channel is for Valorant when its queues led to a match far more often than chance.
+  A queue led to one when two of its linked players were in the same match within `LEADS` of the second one's tap, and hadn't queued elsewhere since.
+  Chance is the same taps moved to the same hour of other weeks, because friends who go to the gym together also play together on many evenings.
+  Only the clearest channel of a server counts; a second one has to be set.
+- **Then its name**, with "shooty" or "valorant" in it, and only while the server has no channel set to Valorant.
+- **Any other channel gets nothing about Valorant.**
+  Somebody who opens a queue there and may set it up is asked once, privately, what it is for, if a queue there ever led to a match.
+- **It is worked out in a thread before the queues are restored, and once a day after that** (`learn`), so the answer is there right after an update.
+- **Who gets a recap doesn't depend on their queue.** Somebody queued for the gym who played with people from a Valorant queue is in its recap.
+- **A session is saved with its game** (`sessions.game_name`), and only one for Valorant adds to `total_sessions`.
 
 ### Session persistence (restart-safe)
 - **`/st` and explicit reposts own the active message ID.** Never infer ownership
@@ -520,7 +548,7 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   stack members **concurrently** with `force_refresh=True` (the poll is the freshness
   source; the 60s response cache would only delay detection). The interval is adaptive:
   60s baseline, 30s while any queued member's Discord presence shows Valorant open
-  (presence is gateway data — free). Full match details are fetched at most once per new
+  (presence is gateway data - free). Only queues for Valorant are asked about. Full match details are fetched at most once per new
   match id, then stat rows are recorded for every linked player in the match
   (`record_match_stats_for_players`). The tracker iterates only in-memory contexts with
   queued members (never `get_context()` per text channel), and persists its state only
@@ -530,13 +558,9 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
   Queues stay open until ended, and those checks were more than half of all requests.
 - **A match counts as seen only once its recap could be made.**
   When its details aren't ready the next check tries again, until the match is too old for a recap.
-- **Match recaps only go to a Valorant channel** (`recap_posts.channels_for`).
-  Channels set to VALORANT in `/shootysetup` win; without one, channels with "shooty" or "valorant" in their name.
-  A queue in any other channel does not redirect the recap there while the guild has a Valorant channel.
-  With neither, it goes to the one queue holding the most of the match's players, and only if someone used that queue in the last `QUEUE_HOURS`.
-  Queues stay open until ended, so a forgotten one in another channel would otherwise keep attracting recaps.
-  A channel set to another game never gets one.
-  Otherwise it goes nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
+- **Match recaps only go to a channel for Valorant** (`recap_posts.channels_for`, see "Valorant and Everything Else").
+  Of several, the ones whose queue holds players of the match get it, and otherwise the best one.
+  With none it goes nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
 - **Sessions persist until explicitly ended**: idle time, offline presence and
   queue age never end a session or clear its players. Startup recovery accepts open
   sessions of any age, including their saved guests. Only **End** in `/stsettings`,
@@ -839,6 +863,8 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`card_art.py`** - the game's pictures for one drawing (`Art`), and where in a portrait the head is (`HEADS`).
 - **`canvas.py`** - what every card is drawn on, used like Pillow's own `Image` and `ImageDraw`.
 - **`match_page.py`** - draws the page's views.
+- **`win_chance.py`** - pure: the chance to win a round after every kill, plant and defuse (`courses`), what that did to the match, and the plays that moved it most (`plays`).
+  `play_of_the_match` is our team's best, for the page and for an accolade, or none when nobody of ours turned much.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`match_squad.py`** - who of the match is linked in this server, and who else was on their team.
 - **`match_recap.py`** - the headline, and the recap in words only.
@@ -851,12 +877,14 @@ Rules that are easy to break:
 
 - **Every number comes from `match_facts.Facts`**, so the card, the page and the words can't disagree.
   Kills, deaths, assists, score and damage are the scoreboard's own (`totals` in the replay); the rest is counted from the rounds.
+- **The chance to win is an average of what teams made of such a moment**, so never word it as what somebody should have done, and never add it up into a rating of a player.
+  Its numbers were fitted to real matches and belong together, so don't nudge one: `docs/win-chance.md` has how they were made, how well they hold and where they are weak.
 - **A number that can't be known is None and drawn as `-`.**
   With any untimed kill or missing round, trades, openings, KAST and the accolades that count rounds are left out for the whole match.
   A column of the scoreboard in which nobody has a number is left out.
 - **An accolade is always true, and a player's first one is never a put-down.**
   The second one may tease (`Rule.tease`), but only about something unusual.
-  Each goes to whoever stands out most in it, and a player's two are about different things (`ALIKE`).
+  Each goes to whoever stands out most in it, and a player's two are about different things (`alike`).
   Two players only share one when there is nothing else left to say of them (`ANYBODY`).
 - **To add an accolade, add a `Rule` to `award_rules` rather than branching.**
   Measure its `usual` and `great` over real matches, so that it doesn't turn up every time, and draw its icon in `award_icons` under the same key (`ALL_AWARD_KEYS` has every one there is).
@@ -949,7 +977,10 @@ Rules that are easy to break:
   Queues stay open for days and are opened again in the middle of an evening, so they say nothing about it.
   It is matches two linked players of the server played on the same team, less than `sessions.GAP` apart.
   Squads that play at the same time have a night each.
-- **It is over when nobody who played has the game open**, and they all left voice 15 minutes ago (`LEFT`), or nothing happened for 90 (`QUIET`).
+- **It is over when fewer than two who played are left**, because the next match takes two.
+  Once they were seen to close the game or to leave voice that is 15 minutes after the last match (`LEFT`), and otherwise 90 (`QUIET`).
+  One of them playing on alone doesn't delay it, and neither does somebody in voice who plays something else.
+  What they do is watched from the first match on.
   Three hours after the last match it is over in any case.
 - **The recap ends nothing**: no queue, and nobody is taken out of one.
   When they go on playing, a new recap takes the place of the old one, which is deleted.
@@ -1231,6 +1262,7 @@ The measurements behind the rules are in `docs/coaching-design.md`.
   Its picture stays the same upload, which Discord only does when the edit lists it by id *and* file name and the gallery names it as `attachment://`; a new upload would make it load again.
   A posted review belongs to everyone, so a press there brings a private copy with the round in it.
 - `coach_moments` reads the saved replay (`round_replay`), says what happened and asks one question.
+  Of two rounds of the same kind it takes the one that moved the chance to win more (`win_chance`).
   It can't see aim or utility, so it never judges them.
 - The practice cues are `coach_view.CUES`, one line per goal stat.
 - Pictures are 300 points wide, about a card on a phone, with no text under 12.

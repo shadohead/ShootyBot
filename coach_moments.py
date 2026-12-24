@@ -8,7 +8,9 @@ instead of judged.
 
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
+from match_facts import Facts
 from round_replay import Cast, Story, stories
+from win_chance import Course, courses
 
 MOMENTS = 3
 NEAR = 10                       # metres to a teammate who counts as close by
@@ -26,6 +28,8 @@ class Moment(NamedTuple):
     good: bool
     won: Optional[bool]
     weight: int
+    swing: float = 0            # what it did to the chance of winning the round, which
+                                # tells rounds apart that are the same otherwise
 
 
 # What to look for when a stat is the goal, or was far below usual.
@@ -57,18 +61,25 @@ def moments(replay: Dict[str, Any], puuids: Iterable[str]) -> List[Moment]:
     if puuid is None:
         return []
     cast = Cast(replay, {puuid: 'You'})         # told from this player's side
+    chances = courses(Facts(replay), cast.us)
     return [m for story in stories(replay, cast)
-            for m in _round(story, replay['rounds'][story.number - 1]['e'], index[puuid])]
+            for m in _round(story, replay['rounds'][story.number - 1]['e'], index[puuid],
+                            chances.get(story.number))]
 
 
-def _round(story: Story, events: List[Dict[str, Any]], me: int) -> List[Moment]:
+def _round(story: Story, events: List[Dict[str, Any]], me: int, told: Optional[Course]
+           ) -> List[Moment]:
     found: List[Moment] = []
+    steps = told.steps if told else ()
+    gained = sum(max(step.after - step.before, 0) for step in steps if step.player == me)
+    dropped = next((step.before - step.after for step in steps if step.victim == me), 0)
     # Once a round is decided, what still happens in it says nothing.
     beats = [(i, b) for i, b in enumerate(story.beats) if b.t <= story.end]
 
     def add(kind, step, what, ask, weight, good=False):
         found.append(Moment(story.number, story.beats[step].t, kind, what, ask, good,
-                            story.won, weight + (0 if good or story.won else 5)))
+                            story.won, weight + (0 if good or story.won else 5),
+                            gained if good else dropped))
 
     kills = [(i, b) for i, b in beats if b.kind == 'kill' and b.actor == me and b.good]
     death = next(((i, b) for i, b in beats if b.kind == 'kill' and b.victim == me), None)
@@ -143,7 +154,7 @@ def choose(found: List[Moment], goal: Optional[str] = None,
         rounds = {m.round for m in picked}
         fits = [m for m in found if m.round not in rounds and wanted(m)]
         if fits and len(picked) < MOMENTS:
-            picked.append(max(fits, key=lambda m: (m.weight, m.round)))
+            picked.append(max(fits, key=lambda m: (m.weight, m.swing, m.round)))
 
     for key in (goal, focus):
         for kind in KINDS.get(key or '', ()):

@@ -21,7 +21,8 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   Only whoever opened it sees it, until they press **Post**.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 
-There are four commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, and `/shootysetup` for a channel's ping role, voice channel, party size and game.
+There are four commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, and `/shootysetup` for what a channel is for, its ping role, voice channel and party size.
+The queue works the same for League of Legends or the gym, and everything about Valorant stays out of those channels.
 Right-clicking a member and opening **Apps** shows their stats privately.
 
 ## Setup
