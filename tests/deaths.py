@@ -14,7 +14,7 @@ import death_view
 from replay_assets import MapArt
 from round_replay import REPLAY_VERSION
 from tests import seasons
-from tests.replays import FakeAssets
+from tests.matches import FakeArt
 
 MAP = 'Testmap'
 CORNER, PORCH = (900, 900), (5200, 5000)        # the two places, in world units
@@ -28,7 +28,7 @@ ROUNDS = 20                     # the player's team attacks in the first half
 MATES, FOES = range(1, 5), range(5, 10)
 
 
-class Assets(FakeAssets):
+class Assets(FakeArt):
     """62 metres across, with the wall in the middle. In the game x goes down the map."""
 
     def map_art(self, name):

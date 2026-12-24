@@ -16,9 +16,10 @@ import discord
 import chart_runtime
 import death_map
 import replay_store
+from card_art import Art
 from database import database_manager
 from death_spots import Battles, Fight, Found
-from match_card import Art, printable
+from match_card import printable
 from position_geometry import geometry_cache
 from replay_assets import assets
 from replay_ground import Ground

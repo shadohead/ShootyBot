@@ -10,9 +10,10 @@ from io import BytesIO
 from typing import Callable, List, NamedTuple, Sequence
 
 from canvas import Canvas, Look, small
+from card_art import Art, face
 from death_spots import Battles, Found, Spot
 from map_scene import OWN, Scene, cross, sight
-from match_card import RECAP, Art, face
+from match_card import RECAP
 from replay_chart import THEM, _fit, _font
 from replay_ground import CELL
 
@@ -139,7 +140,7 @@ def render(found: Found, battles: Battles, name: str, art: Art) -> BytesIO:
     look = RECAP
     canvas = Canvas(WIDE, TALL, look)
     habit, own = found.habit, found.own
-    portrait = face(art, found.agent, 48)
+    portrait = face(art, found.agent, 48, look)
     around = [((x + i) * CELL, (y + i) * CELL) for spot in (habit, own) if spot
               for x, y in spot.cells for i in (0, 1)]
     scene = Scene(battles.ground, look, TALL,

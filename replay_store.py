@@ -132,6 +132,17 @@ def load(db, match_id):
     return json.loads(zlib.decompress(row["data"]))
 
 
+def saved_ids(db):
+    """The ids of all matches ``load`` has a replay for."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            return {row["match_id"] for row in conn.execute(
+                "SELECT match_id FROM match_replays WHERE version=?", (REPLAY_VERSION,))}
+        finally:
+            conn.close()
+
+
 def ranked_on(db, name):
     """The ids of the ranked matches on a map whose replay is saved, oldest first."""
     with db._lock:

@@ -7,8 +7,8 @@ from PIL import Image
 
 import death_map
 from canvas import real
+from card_art import Art
 from death_spots import Battles, Fight, Found, Spot
-from match_card import Art
 from replay_ground import Ground
 from tests import deaths
 from tests.drawings import check_words, words_of

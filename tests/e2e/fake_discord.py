@@ -573,6 +573,14 @@ class FakeDiscord:
             'flags': 0, 'mentions': [], 'mention_roles': [], 'mention_everyone': False, 'tts': False,
             'edited_timestamp': None, 'timestamp': '2026-12-21T00:00:00+00:00'})
 
+    async def shows(self, uid, *activities):
+        """Somebody's Discord shows these activities from now on, and nothing else."""
+        await self.dispatch('PRESENCE_UPDATE', {
+            'user': {'id': str(uid)}, 'guild_id': str(GUILD), 'status': 'online',
+            'activities': [{'type': 0, 'name': 'VALORANT', 'created_at': 1, 'id': 'x', **activity}
+                           for activity in activities],
+            'client_status': {'desktop': 'online'}})
+
     async def react(self, uid, message, emoji, added=True):
         data = {'user_id': str(uid), 'channel_id': str(CHANNEL), 'message_id': message['id'],
                 'guild_id': str(GUILD), 'emoji': {'id': None, 'name': emoji}, 'type': 0, 'burst': False}
