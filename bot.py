@@ -3,12 +3,13 @@ import sys
 import os
 import time
 from logging.handlers import RotatingFileHandler
-from typing import List, Optional
+from typing import Dict, List, Optional
 import discord
 from discord.ext import commands, tasks
 import asyncio
 
 import chart_runtime
+from channel_game import channel_games
 from config import BOT_TOKEN, COMMAND_PREFIX, LOG_LEVEL, MESSAGES, APP_VERSION
 from context_manager import context_manager
 from database import database_manager
@@ -66,21 +67,15 @@ class ShootyBot(commands.Bot):
         """Count channels whose stack is actually mid-session.
 
         Used to decide whether an auto-update may restart now. Only stacks that
-        are playing count (see ``MatchTracker.is_stack_in_progress``): a queue
-        that is just gathering, or was abandoned without playing, loses nothing
-        on a restart (party state is rebuilt from reactions), and counting it
+        are playing Valorant count (see ``MatchTracker.is_stack_in_progress``): a
+        queue for something else, one that is just gathering, or one that was
+        abandoned without playing loses nothing on a restart, and counting it
         would wedge the update guard for as long as the queue lingers. Without a
-        running match tracker, fall back to counting any queued channel.
+        running match tracker, fall back to counting any queue for Valorant.
         """
-        active = 0
-        for channel_id, context in context_manager.contexts.items():
-            stack_users = context.bot_soloq_user_set | context.bot_fullstack_user_set
-            if not stack_users:
-                continue
-            if self.match_tracker is None or self.match_tracker.is_stack_in_progress(
-                    channel_id, stack_users):
-                active += 1
-        return active
+        return sum(self.match_tracker is None
+                   or self.match_tracker.is_stack_in_progress(channel.id, context.users)
+                   for guild in self.guilds for channel, context in channel_games.queues(guild))
 
     @tasks.loop(minutes=2)
     async def health_check_task(self) -> None:
@@ -99,6 +94,9 @@ class ShootyBot(commands.Bot):
                 f.write(f"{self.count_active_sessions()} {now}")
         except Exception as e:
             logging.error(f"Failed to update active-session file: {e}")
+
+        # Nobody has to do anything for a queue to be too old to count.
+        await self.update_status_with_queue_count()
 
     @health_check_task.before_loop
     async def before_health_check(self) -> None:
@@ -186,6 +184,9 @@ class ShootyBot(commands.Bot):
         # Sync commands
         await self.sync_commands()
 
+        # Before anything asks what a channel is for.
+        await channel_games.learn()
+
         # Recover durable queue state once, reconciling offline reactions.
         # Reconnects must preserve already-live state and tracker tasks.
         try:
@@ -250,24 +251,21 @@ class ShootyBot(commands.Bot):
             logging.warning("Bot will continue without match tracking")
 
     async def update_status_with_queue_count(self) -> None:
-        """Update bot status with total queue count and voice chat users across all channels."""
-        try:
-            total_queued = 0
-            total_voice = 0
-            total_max_size = 0
-            active_channels = 0
+        """Say in the bot's status how many people are queued and in voice.
 
-            # Calculate total across all active contexts
-            for context in context_manager.contexts.values():
-                unique_count = context.get_unique_user_count()
-                if unique_count > 0:
-                    total_queued += unique_count
-                    total_max_size += context.get_party_max_size()
-                    active_channels += 1
-                
-                # Count users in voice channel for this context
-                voice_count = context.get_voice_channel_user_count()
-                total_voice += voice_count
+        Everyone counts once, however many queues they are in, and only in queues
+        that are still open to join (``ShootyContext.is_open``)."""
+        try:
+            coming: Dict[int, int] = {}         # everyone queued, and with how many
+            for channel_id, context in context_manager.contexts.items():
+                if context.is_open() and self.get_channel(channel_id):
+                    for user in context.users:
+                        coming[user.id] = max(coming.get(user.id, 0),
+                                              1 + context.get_plus_ones(user))
+            total_queued = sum(coming.values())
+            # Several channels can be set to the same voice channel.
+            total_voice = sum({context.voice_channel_id: context.get_voice_channel_user_count()
+                               for context in context_manager.contexts.values()}.values())
 
             # Update status based on queue state
             if total_queued > 0:

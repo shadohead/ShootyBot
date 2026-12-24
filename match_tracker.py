@@ -1,17 +1,19 @@
 """Notices when people in a queue finish a match, and has its recap posted.
 
-Everyone queued with a linked account is asked about through Henrik's small
-rank history. Only a match that is new there is looked up in full, once.
+Only queues for Valorant count here (``channel_game``), so nobody is asked about for
+being at the gym. Everyone queued with a linked account is asked about through
+Henrik's small rank history. Only a match that is new there is looked up in full, once.
 """
 
 import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import discord
 
+from channel_game import channel_games
 from context_manager import ShootyContext, context_manager
 from database import database_manager
 from match_squad import MIN_SQUAD, members_in
@@ -43,7 +45,8 @@ class MatchTracker:
         self.bot = bot
         self.posts = RecapPosts(bot)
         self.nights = nights or NightRecaps(bot)
-        self.tracked_members: Dict[int, Optional[str]] = {}         # member id to last match id
+        # Server and member id to last match id. A match is news in each server.
+        self.tracked_members: Dict[Tuple[int, int], Optional[str]] = {}
         self.recent_matches: Dict[int, Dict[str, datetime]] = {}    # server id, match id, when posted
         self.stack_last_activity: Dict[int, datetime] = {}          # channel id to last match
         self.stack_has_played: Dict[int, bool] = {}
@@ -69,6 +72,7 @@ class MatchTracker:
         logging.info(f"Checking the queues for finished matches every {self.check_interval}s")
         while self.running:
             try:
+                await channel_games.learn()
                 await self._check_all_servers()
                 self._forget_empty_queues()
                 self._save_state_to_database()
@@ -115,15 +119,15 @@ class MatchTracker:
     async def _check_server_matches(self, guild: discord.Guild) -> None:
         """Ask about everyone queued in a server who has a linked account."""
         members = {}
-        for channel, context in context_manager.open_queues(guild):
+        for channel, context in channel_games.queues(guild):
             if not self._is_due(channel.id, context):
                 continue
             for user in context.users:
                 if user.bot or not valorant_client.get_all_linked_accounts(user.id):
                     continue
-                if valorant_client.is_playing_valorant(user):
+                if self._anyone_playing([user]):
                     self._any_tracked_playing = True
-                self.tracked_members.setdefault(user.id, None)
+                self.tracked_members.setdefault((guild.id, user.id), None)
                 members.setdefault(user.id, user)
         if members:
             await self._check_recent_matches(guild, list(members.values()))
@@ -148,13 +152,13 @@ class MatchTracker:
                 latest = history[0] if history else {}
                 match_id, started = latest.get('match_id'), latest.get('started_at')
                 if (not match_id or match_id in unreadable
-                        or self.tracked_members.get(member.id) == match_id):
+                        or self.tracked_members.get((guild.id, member.id)) == match_id):
                     continue
                 if (match_id not in server_matches and started and started >= cutoff
                         and not await self._found_match(guild, match_id)):
                     unreadable.add(match_id)        # not seen yet, so the next check tries again
                     continue
-                self.tracked_members[member.id] = match_id
+                self.tracked_members[guild.id, member.id] = match_id
                 self._state_dirty = True
             except Exception as e:
                 log_error(f"checking matches for {member.display_name}", e)
@@ -190,7 +194,7 @@ class MatchTracker:
                        members: List[Dict[str, Any]]) -> None:
         """Remember that the queues these players are in have played."""
         started = parse_henrik_timestamp((match.get('metadata') or {}).get('game_start', ''))
-        for channel, context in context_manager.open_queues(guild):
+        for channel, context in channel_games.queues(guild):
             if sum(dm['member'] in context.users for dm in members) >= MIN_SQUAD:
                 self.stack_last_activity[channel.id] = started or datetime.now(timezone.utc)
                 self.stack_has_played[channel.id] = True
@@ -207,9 +211,13 @@ class MatchTracker:
                                       or channel_id in self.stack_last_activity):
                 self.reset_stack_tracking(channel_id)
 
-    @staticmethod
-    def _anyone_playing(users) -> bool:
-        return any(valorant_client.is_playing_valorant(user) for user in users if not user.bot)
+    def _anyone_playing(self, users: Iterable[Any]) -> bool:
+        """Whether any of them has the game open. What a queue holds is whoever a
+        reaction came with, who never hears of a game again, so ask the server's
+        own members."""
+        ids = {user.id for user in users if not user.bot}
+        return any(valorant_client.is_playing_valorant(member) for guild in self.bot.guilds
+                   for member in map(guild.get_member, ids) if member)
 
     def reset_stack_tracking(self, channel_id: int) -> None:
         """Forget what a channel's queue has played, in the database too.
@@ -244,7 +252,7 @@ class MatchTracker:
                 datetime.now(timezone.utc) - timedelta(hours=self.MATCH_CUTOFF_HOURS)))
             for guild in self.bot.guilds:
                 for user_id, saved in database_manager.get_all_tracked_users(guild.id).items():
-                    self.tracked_members[user_id] = saved.get('last_match_id')
+                    self.tracked_members[guild.id, user_id] = saved.get('last_match_id')
             for channel_id, saved in database_manager.get_all_stack_states().items():
                 context = context_manager.contexts.get(channel_id)
                 if context is None or not context.users:
@@ -265,11 +273,11 @@ class MatchTracker:
         if not (self._state_dirty or force):
             return
         try:
-            for guild in self.bot.guilds:
-                for user_id, match_id in self.tracked_members.items():
-                    if guild.get_member(user_id):
-                        database_manager.save_match_tracker_state(
-                            user_id, guild.id, {'last_match_id': match_id})
+            for (guild_id, user_id), match_id in self.tracked_members.items():
+                guild = self.bot.get_guild(guild_id)
+                if guild and guild.get_member(user_id):
+                    database_manager.save_match_tracker_state(
+                        user_id, guild_id, {'last_match_id': match_id})
             for channel_id in self._stack_states_to_delete - set(self.stack_has_played):
                 database_manager.remove_stack_state(channel_id)
             self._stack_states_to_delete.clear()

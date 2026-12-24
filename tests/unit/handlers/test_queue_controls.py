@@ -116,7 +116,8 @@ async def test_setup_controls_need_manage_channels(world, monkeypatch):
     size = setup_view.SetupSize(5)
     size.item._values = ['9']
     await size.callback(interaction)
-    await setup_view.SetupGame().callback(interaction)
-    assert world.context.get_party_max_size() == before
-    interaction.response.send_modal.assert_not_awaited()
+    game = setup_view.SetupGame()
+    game.item._values = ['GYM']
+    await game.callback(interaction)
+    assert world.context.get_party_max_size() == before and world.context.game_name is None
     assert interaction.response.send_message.await_count == 2

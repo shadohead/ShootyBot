@@ -588,12 +588,25 @@ class FakeDiscord:
         """The reactions on a post, in the order they were added."""
         return [emoji for (mid, emoji), uids in self.reactors.items() if mid == message['id'] and uids]
 
+    async def delete(self, message):
+        """Somebody deletes a post."""
+        del self.messages[int(message['id'])]
+        await self.dispatch('MESSAGE_DELETE', {
+            'id': message['id'], 'channel_id': message['channel_id'], 'guild_id': str(GUILD)})
+
     async def join_voice(self, uid, channel=VOICE):
         await self.dispatch('VOICE_STATE_UPDATE', {
             'guild_id': str(GUILD), 'channel_id': str(channel) if channel else None, 'user_id': str(uid),
             'member': self.member(uid), 'session_id': f'v{uid}', 'deaf': False, 'mute': False,
             'self_deaf': False, 'self_mute': False, 'self_video': False, 'suppress': False,
             'request_to_speak_timestamp': None})
+
+    async def plays(self, uid, *games):
+        """What Discord shows somebody playing from now on."""
+        await self.dispatch('PRESENCE_UPDATE', {
+            'guild_id': str(GUILD), 'user': {'id': str(uid)}, 'status': 'online',
+            'client_status': {'desktop': 'online'},
+            'activities': [{'name': game, 'type': 0, 'created_at': 1} for game in games]})
 
     async def until(self, condition, what, timeout=30):
         """Wait for a request to make ``condition()`` true. A busy computer can take
