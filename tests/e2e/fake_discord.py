@@ -390,8 +390,24 @@ class FakeDiscord:
         self.pings.append(self._pinged(body))
         return message
 
+    def _kept(self, message, body, files):
+        """The uploads an edit leaves on a message: all of them, or with new files or a
+        list only those it names, as Discord does it."""
+        there = self.uploads.get(int(message['id']), {})
+        if 'attachments' not in body:
+            return {} if files else there
+        listed = {int(a['id']): a.get('filename') for a in body['attachments']}
+        kept = {7000 + n: name for n, name in enumerate(there)}
+        for number, name in listed.items():
+            if number >= len(files):                    # the others are the new files
+                if number not in kept:
+                    raise Rejected("ATTACHMENT_NOT_FOUND")
+                if name != kept[number]:                # or attachment:// doesn't find it
+                    raise Rejected("UNFURLED_MEDIA_ITEM_REFERENCED_ATTACHMENT_NOT_FOUND")
+        return {name: there[name] for number, name in kept.items() if number in listed}
+
     def _edit(self, message, body, files=None):
-        kept = self.uploads.get(int(message['id']), {}) if 'attachments' not in body else {}
+        kept = self._kept(message, body, files or {})
         check_uploads(body, files or {}, kept)
         self.uploads[int(message['id'])] = {**kept, **(files or {})}
         was_v2 = bool(message['flags'] & V2_FLAG)
