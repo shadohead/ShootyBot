@@ -190,11 +190,12 @@ async def build(match: Dict[str, Any], members: List[Dict[str, Any]],
     # Both can wait for the network, so neither waits for the other.
     notes, (promoted, pending) = await asyncio.gather(
         _notes(match_id, names, client), rank_ups.check(squad, match_id))
-    card = await match_card(match, names, notes, rank_ups.by_puuid(squad, promoted))
+    guild = members[0]['member'].guild if members else None
+    card = await match_card(match, names, notes, rank_ups.by_puuid(squad, promoted), guild)
     score = card.scene.played if card else _score(match, squad)
     where = metadata.get('map') or "an unknown map"
     invite = len(squad) > len(members) > 0 and await asyncio.to_thread(
-        someone_to_link, members[0]['member'].guild, [dm['member'].id for dm in members])
+        someone_to_link, guild, [dm['member'].id for dm in members])
     return Recap(
         match_id, headline(score, where) if score else f"**Match over** on {plain(where)}",
         score.won if score else None, squad, promoted, pending, notes, kind(metadata), card,

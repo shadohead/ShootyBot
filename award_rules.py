@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, FrozenSet, NamedTuple, Optional, Tuple
 import award_player as player
 import award_squad as squad
 from award_player import Found
+from records import RECORD_KEYS
 
 PER = 20                        # counts are compared as if every match had this many rounds
 
@@ -181,7 +182,9 @@ ANYBODY = Rule("support", "🏅", "Moral support", player.vibes, 0, 1, 0, totals
 ALIKE = (("ace", "army", "multikills", "hat_trick", "blink"),
          ("victim", "giant", "complicated", "chef"), ("attack", "defense"),
          ("clutch", "last_alive"), ("survived", "steady"), ("far", "kobe"), ("kneecaps", "legs"),
-         ("soulmates", *(rule.key for rule in GUN_RULES)))
+         ("soulmates", *(rule.key for rule in GUN_RULES)),
+         ("record:deaths", "first_deaths"), ("record:legs", "legs"), ("record:assists", "helper"),
+         ("team:record_rounds", "team:run"), ("team:record_losses", "team:nap"))
 KIND: Dict[str, str] = {key: keys[0] for keys in ALIKE for key in keys}
 
 # What a whole squad did together: one round, one run, or the match as a joke. How
@@ -210,5 +213,5 @@ SQUAD_RULES: Tuple[Rule, ...] = (
 ANY_SQUAD = Rule("team:effort", "💪", "Team effort", squad.effort, 0, 1, 0, totals=True)
 
 # The key of everything that can ever be given out. Each needs a drawing in award_icons.
-ALL_AWARD_KEYS: FrozenSet[str] = frozenset(
-    [rule.key for rule in (*RULES, *ANYBODY, *SQUAD_RULES, ANY_SQUAD)] + [key for key, *_ in PERSONAL])
+ALL_AWARD_KEYS: FrozenSet[str] = RECORD_KEYS.union(
+    (rule.key for rule in (*RULES, *ANYBODY, *SQUAD_RULES, ANY_SQUAD)), (key for key, *_ in PERSONAL))

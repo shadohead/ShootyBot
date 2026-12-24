@@ -132,6 +132,17 @@ def load(db, match_id):
     return json.loads(zlib.decompress(row["data"]))
 
 
+def saved_ids(db):
+    """The ids of all matches ``load`` has a replay for."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            return {row["match_id"] for row in conn.execute(
+                "SELECT match_id FROM match_replays WHERE version=?", (REPLAY_VERSION,))}
+        finally:
+            conn.close()
+
+
 # --- threads ----------------------------------------------------------------
 
 _THREADS = "SELECT match_id, guild_id, thread_id, posted, done FROM round_threads "
