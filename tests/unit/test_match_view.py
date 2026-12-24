@@ -14,6 +14,7 @@ import match_awards
 import match_recap
 import match_view
 import rank_ups
+import replay_view
 from coach_recap import Note
 from match_awards import Award
 from match_card import Panel
@@ -21,7 +22,7 @@ from match_view import AdvancedStatsButton, MatchViewButton, build_page, headlin
 from match_facts import Facts, chances, flow, support, together
 from round_replay import build
 from tests.layouts import controls, shown
-from tests.matches import FakeArt, game, scored, surrendered
+from tests.matches import FakeArt, game, scored, surrendered, wipe
 from tests.replays import raw_match
 from trend_view import DYNAMIC_ITEMS as TREND_ITEMS
 from valorant_client import valorant_client
@@ -437,6 +438,27 @@ async def test_the_scores_can_be_read_without_seeing_the_picture(saved):
     gallery = next(i for i in page.walk_children() if isinstance(i, discord.ui.MediaGallery))
     text = gallery.items[0].description
     assert text.startswith('Ming: ') and len(text.splitlines()) == 10 and 'ACS' in text
+
+
+async def test_the_play_of_the_match_is_told_in_words_too(saved):
+    clutch = ('red', *[(5 + i, f'blue{i}', f'red{i + 1}') for i in range(4)],
+              *((60 + i, 'red0', f'blue{i}') for i in range(5)))
+    saved['m2'] = build(scored(raw_match(('red', *wipe('blue')), clutch, match_id='m2')))
+    said = {}
+    for match_id in ('m1', 'm2'):
+        page, _ = await build_page(match_id, 'rounds', None, client())
+        gallery = next(i for i in page.walk_children() if isinstance(i, discord.ui.MediaGallery))
+        said[match_id] = gallery.items[0].description
+    assert said['m1'] == "Rounds of this match"         # a match nobody turned
+    assert said['m2'].startswith("Rounds of this match. Play of the match: Ming won a 1v5 in round 2, ")
+
+
+async def test_two_of_us_can_face_off(saved):
+    for linked, offered in ((('red0', 'red1', 'blue0'), True), (('red0', 'blue0'), False)):
+        replay_view.database_manager.get_linked_accounts.return_value = [
+            {'puuid': puuid, 'discord_id': k, 'username': 'x'} for k, puuid in enumerate(linked, 1)]
+        page, _ = await build_page('m1', 'scores', None, client())
+        assert ('shooty:faceoff:open:m:m1' in controls(page)) == offered
 
 
 async def test_a_match_without_a_replay_says_so(saved):

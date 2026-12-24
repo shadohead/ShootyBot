@@ -30,7 +30,7 @@ def heard(*events, winner='red', us='red', change=None):
     if change:
         change(raw['rounds'][0])
     replay = build(raw)
-    cast = Cast(replay, {f'{us}0': 'Seleção'})
+    cast = Cast(replay, {f'{us}0': 'Coração'})
     story = tell(replay, 1, cast)
     pace = Pace(story)
     return story, pace, sorted(cues(story, cast, pace))

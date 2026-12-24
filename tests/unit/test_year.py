@@ -1,5 +1,6 @@
 """What there is to say of a year: which matches count, and that luck is never a title."""
 
+import copy
 import random
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -273,6 +274,104 @@ def test_pairs():
 
 
 # ---------------------------------------------------------------------------
+# What nobody asked for
+# ---------------------------------------------------------------------------
+
+def test_what_they_spent_and_what_it_would_have_bought():
+    made = Made(TWO).evenings(2025)
+    found = told(made)
+    # 3,000 credits a round.
+    assert found.squad.fun.spent == 2 * 24 * 20 * 3000 and found.squad.fun.whole
+    assert found.people[NOVA].fun.spent == 24 * 20 * 3000
+    assert found.people[NOVA].fun.vandals == 24 * 20 * 3000 // 2900
+    assert facts(found.squad.fun.facts)['The usual'][2:4] == ('7-13', '8 times')
+
+
+def test_a_count_says_when_matches_are_missing_from_it():
+    made = Made(TWO).evenings(2025)
+    gone = made.match(at(8, 3), LOST)
+    found = told(made, load=lambda key: None if key == gone else made.replay(key))
+    assert not found.squad.fun.whole and not found.people[MIKA].fun.whole
+    assert facts(found.squad.fun.facts)['The usual'].text == '8+ times'
+    for title in ('Nemesis', 'I want a refund'):
+        assert facts(found.squad.fun.facts)[title].value.endswith('+')
+    # Somebody whose matches are all there has exact numbers.
+    made.rows[JUNO] = []
+    made.match(at(8, 5), squad=[NOVA, MIKA, JUNO], puuids={JUNO: 'red2'})
+    assert told(made, load=lambda key: None if key == gone else made.replay(key)).people[JUNO].fun.whole
+
+
+def test_without_a_replay_there_is_nothing_nobody_asked_for():
+    found = told(Made(TWO).evenings(2025), load=lambda _: None)
+    assert found.squad.fun is None and found.people[NOVA].fun is None
+
+
+def test_a_round_lost_to_the_only_enemy_left():
+    made = Made({**TWO, JUNO: 'red2'}).evenings(2025)
+    alone = [(10 + k, f'red{k}', f'blue{k + 1}') for k in range(4)] + [
+        (30 + k, 'blue0', f'red{k}') for k in range(5)]
+    raw = scored(raw_match(('blue', *alone), *(
+        ('red', *wipe('blue')) if won == 'r' else ('blue', *wipe('red')) for won in WON[1:])))
+    made.match(at(8, 3), raw=raw, map_name='Pearl')
+    made.rows[JUNO][-1].update(team='blue', won=0, puuid='blue0')
+    found = told(made)
+    for fun in (found.squad.fun, found.people[NOVA].fun):
+        thrown = facts(fun.facts)['Somehow lost']
+        assert (thrown.value, thrown.text, thrown.users) == ('5v1', f'to one {thrown.agent}, Pearl', ())
+    assert 'Somehow lost' not in facts(found.people[JUNO].fun.facts)        # who won it
+
+
+def one_sided():
+    """red0 gets every kill of their team, and blue0 every one of theirs."""
+    return scored(raw_match(*(
+        ('red', *((10 + 5 * k, 'red0', f'blue{k}') for k in range(5))) if won == 'r' else
+        ('blue', *((10 + 5 * k, 'blue0', f'red{k}') for k in range(5))) for won in WON)))
+
+
+def test_the_worst_match_of_somebody():
+    made = Made(TWO).evenings(2025)
+    made.match(at(8, 3), raw=one_sided(), map_name='Pearl', agent='Sage')
+    mine = facts(told(made).people[MIKA].fun.facts)
+    vegan, chef = mine['Went vegan'], mine['Personal chef']
+    assert (vegan.value, vegan.text, vegan.agent) == ('20 rounds', 'without a kill, Aug 3', 'Sage')
+    assert chef.value == '7 deaths' and chef.text.endswith(', Pearl') and chef.agent == 'Sage'
+    squads = facts(told(made).squad.fun.facts)
+    assert squads['Went vegan'].users == (MIKA,)
+    assert 'Went vegan' not in facts(told(Made(TWO).evenings(2025)).squad.fun.facts)
+
+
+def test_whoever_has_the_same_agent_and_twice_the_kills_is_the_real_one():
+    made = Made(TWO).evenings(2025)
+    raw = one_sided()
+    raw['players']['all_players'][5]['character'] = raw['players']['all_players'][1]['character']
+    assert raw['players']['all_players'][5]['puuid'] == 'blue0'
+    made.match(at(8, 3), raw=raw, agent='Sage', kills=0)
+    temu = facts(told(made).people[MIKA].fun.facts)['Temu Sage']
+    assert (temu.value, temu.text) == ('0 kills', 'the real one had 35')
+
+
+def test_who_stays_with_the_spike():
+    raw = scored(raw_match(('red', (30, 'plant', 'red0'), (75.2, 'red1', 'red1')), *(
+        ('red', *wipe('blue')) if won == 'r' else ('blue', *wipe('red')) for won in WON[1:])))
+    made = Made(TWO).evenings(2025)
+    for k, value in enumerate((None, None, '3 times')):
+        made.match(at(8, 3 + k), raw=copy.deepcopy(raw))
+        beep = facts(told(made).people[MIKA].fun.facts).get("Didn't hear it beep")
+        assert (beep and beep.value) == value
+
+
+def test_nobody_is_teased_twice_before_the_others():
+    made = Made(TWO).evenings(2025)
+    made.match(at(8, 3), raw=one_sided())
+    order = [fact.users for fact in told(made).squad.fun.facts]
+    teased = [users for users in order if users]
+    assert set(teased[:2]) == {(NOVA,), (MIKA,)} and len(teased) > 2
+    assert order[-len(teased[2:]):] == teased[2:]           # after everything else
+    # Their own year has no need for names.
+    assert not any(fact.users for fact in told(made).people[NOVA].fun.facts)
+
+
+# ---------------------------------------------------------------------------
 # All of it
 # ---------------------------------------------------------------------------
 
@@ -282,8 +381,9 @@ def test_everything_that_can_be_said_has_a_drawing():
     for k in range(6):
         made.match(at(12, 5, 14) + timedelta(hours=k), LOST)
     found = told(made)
-    keys |= {fact.key for fact in (*found.squad.records, *found.squad.pairs)}
-    keys |= {fact.key for person in found.people.values() for fact in person.facts}
+    keys |= {fact.key for fact in (*found.squad.records, *found.squad.pairs, *found.squad.fun.facts)}
+    keys |= {fact.key for person in found.people.values() for fact in (*person.facts, *person.fun.facts)}
+    keys |= set(year.JOKES) | {'chef', 'team:robbed'}
     assert keys <= set(KEYS)
 
 

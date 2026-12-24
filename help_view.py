@@ -17,10 +17,13 @@ watching, and a video of every round
 👍 I'm in · 5️⃣ only if we full stack · 🔄 post it again · 📣 mention everyone
 `/stsettings` has guests, party size, start time, removing people and ending it
 -# **3**(5)**/5** is 3 in, 5 with those who only full stack. **Bold** is in voice.""", """\
+**Who was better?**
+`/faceoff` puts two to five of you against each other, in everything or in one stat
+
 **Everything else**
 `/shooty`, or a button under any recap. Only you see it, until you press 📣 Post.
--# Right-click somebody, then Apps, for their stats. `/shootysetup` is for this channel's \
-role and voice channel.""")
+-# Right-click somebody, then Apps, for their stats. `/shootysetup` says what this \
+channel is for, and has its role and voice channel.""")
 
 
 async def build_help() -> Built:

@@ -36,7 +36,13 @@ jobs:
           cache: pip
 
       - name: Install ffmpeg
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+        # A download that hangs is started over instead of using up the job's time.
+        run: |
+          for try in 1 2 3; do
+            sudo timeout 120 sh -c 'apt-get update -q &&
+              apt-get install -y -q --no-install-recommends ffmpeg' && exit
+          done
+          exit 1
 
       - name: Install the bot's packages
         run: pip install -r requirements.txt

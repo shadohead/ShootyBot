@@ -80,6 +80,7 @@ def mock_discord_context():
     ctx.channel.id = 111222333
     ctx.guild = Mock()
     ctx.guild.id = 987654321
+    ctx.guild.text_channels = []
     ctx.send = AsyncMock()
     ctx.reply = AsyncMock()
     # A prefix command: no interaction. Left to AsyncMock, the synchronous

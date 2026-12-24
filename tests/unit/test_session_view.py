@@ -110,7 +110,8 @@ async def test_a_session_and_everyone_in_it(db):
     for name in ('Nova', 'Mika', 'Juno', 'Remy', 'Zed'):
         assert re.search(rf"{name}: \d+/\d+/\d+, \d+ ACS", words), name
     # Their rounds are a press away, and a match with a thread leads there.
-    assert labels(view) == ["1. Ascent", "2. Haven", "3. Lotus", "My stats", "Link my Riot account"]
+    assert labels(view) == ["1. Ascent", "2. Haven", "3. Lotus", "My stats", "Face-off",
+                            "Link my Riot account"]
     assert list(controls(view))[:3] == [f'shooty:replay:evening-{k}' for k in range(3)]
     assert [f.filename for f in files] == ['session-1.jpg', 'session-2.jpg']
     assert not re.search(r"red\d|blue\d", str(view.to_components()))        # nobody's PUUID
@@ -256,7 +257,7 @@ async def test_a_channel_without_pictures_gets_the_recap_in_words(db):
     message, = channel.posted
     text = shown(message['view'])
     assert 'files' not in message and "Won 13-7 on Ascent" in text and "Gold 1 +20 RR" in text
-    assert labels(message['view']) == ["1. Ascent", "My stats"] and len(db.drawn) == 1
+    assert labels(message['view']) == ["1. Ascent", "My stats", "Face-off"] and len(db.drawn) == 1
     with pytest.raises(discord.Forbidden):
         await post_night(Channel(anything=False).send, 'evening-0', GUILD, CLIENT)
 
@@ -333,8 +334,8 @@ async def test_opening_a_session_and_going_back(db, old):
     await item.callback(asked)
     opened = asked.edit_original_response.call_args.kwargs['view']
     assert "Session recap: 1 win" in shown(opened)
-    assert labels(opened) == ["1. Ascent", "All sessions"]
-    back = list(controls(opened))[-1]
+    assert labels(opened) == ["1. Ascent", "All sessions", "Face-off"]
+    back = list(controls(opened))[-2]
     match_, asked = press(SessionsButton, back, (), 1)
     await (await SessionsButton.from_custom_id(asked, None, match_)).callback(asked)
     assert "Page 2 of 2" in shown(asked.edit_original_response.call_args.kwargs['view'])

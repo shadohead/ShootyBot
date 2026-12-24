@@ -56,7 +56,7 @@ async def build_map(chosen: str, guild: Optional[discord.Guild], posted: bool = 
             maps[name] = maps.get(name, 0) + 1
     if not maps:
         built = _notice("**No ranked games together yet**, so there's nothing to say about a map.")
-        built[0].place = Place('map')
+        built[0].place = Place('ourmaps')
         return built
     name = chosen if chosen in maps else next(iter(maps))
     found = await asyncio.to_thread(map_brief.known, name, puuids, 2)
@@ -87,16 +87,16 @@ async def build_map(chosen: str, guild: Optional[discord.Guild], posted: bool = 
         for other, games in maps.items()]
     items.append(discord.ui.ActionRow(MenuButton() if posted else MapSelect(options[:OPTIONS])))
     view = _card(*items)
-    view.place = Place('map', state=name if files else None)
+    view.place = Place('ourmaps', state=name if files else None)
     return view, files
 
 
-class MapSelect(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:map:pick'):
+class MapSelect(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:ourmaps:pick'):
     """Goes to another map."""
 
     def __init__(self, options: Optional[List[discord.SelectOption]] = None) -> None:
         super().__init__(discord.ui.Select(
-            custom_id="shooty:map:pick", placeholder="Another map",
+            custom_id="shooty:ourmaps:pick", placeholder="Another map",
             options=options or [discord.SelectOption(label="-")]))
 
     @classmethod
@@ -105,7 +105,7 @@ class MapSelect(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:map
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.client.get_cog('MenuCommands').turn(
-            interaction, Place('map', interaction.user.id, interaction.data['values'][0]))
+            interaction, Place('ourmaps', interaction.user.id, interaction.data['values'][0]))
 
 
 DYNAMIC_ITEMS = (MapSelect,)

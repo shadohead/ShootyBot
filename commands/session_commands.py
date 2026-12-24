@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import time
 from datetime import datetime, timedelta
@@ -9,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from base_commands import BaseCommandCog
+from channel_game import VALORANT, channel_games
 from config import MAX_SCHEDULED_HOURS, MESSAGES
 from context_manager import context_manager
 from data_manager import data_manager
@@ -17,6 +19,7 @@ from handlers.reaction_handler import (offer_reactions, party_lock, refresh_part
                                        retire_party_message, serialized_party_command)
 from handlers.schedule import SCHEDULE_TIMEZONE, parse_schedule_time
 from recap_posts import channels_for
+from setup_view import question_layout
 
 
 async def schedule_autocomplete(interaction: discord.Interaction, current: str
@@ -74,6 +77,12 @@ class SessionCommands(BaseCommandCog):
         except Exception as e:
             self.logger.error(f"Error starting session: {e}")
             await self.send_error_embed(ctx, "Session Start Failed", "Failed to start session. Please try again.")
+            return
+        # Only somebody who can answer is asked, and only they see it.
+        if (ctx.interaction and ctx.interaction.permissions.manage_channels
+                and channel_games.should_ask(ctx.guild, ctx.channel.id)):
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.interaction.followup.send(view=question_layout(), ephemeral=True)
 
     async def _open_session(self, ctx: commands.Context, scheduled_for: Optional[int] = None) -> None:
         """Post a new queue with its starter in it. The caller holds the party lock."""
@@ -102,10 +111,11 @@ class SessionCommands(BaseCommandCog):
             await self._end_current_session(shooty_context)
 
         # Create new session in data manager
+        valorant = channel_games.is_valorant(ctx.guild, channel_id)
         session = data_manager.create_session(
             channel_id=channel_id,
             started_by=ctx.author.id,
-            game_name=shooty_context.game_name,
+            game_name=VALORANT if valorant else shooty_context.game_name,
             party_size=shooty_context.party_max_size
         )
         shooty_context.current_session_id = session.session_id
@@ -125,7 +135,8 @@ class SessionCommands(BaseCommandCog):
         shooty_context.scheduled_for = scheduled_for
         context_manager.save_context(channel_id)
         offer_reactions(message, shooty_context)
-        data_manager.get_user(ctx.author.id).increment_session_count()
+        if valorant:        # it is shown among their Valorant stats
+            data_manager.get_user(ctx.author.id).increment_session_count()
 
         await self.bot.update_status_with_queue_count()
 

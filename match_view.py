@@ -20,11 +20,13 @@ import chart_runtime
 import map_brief
 from card_art import Art
 from coach_recap import Note
+from faceoff import MATCH
 from match_awards import accolades
 from match_card import Scene, described, in_words, printable, render_card
 from match_facts import Facts, Flow, flow, support, together
-from match_page import VIEWS, Page, render_view
+from match_page import VIEWS as DRAWN, Page, render_view
 from match_squad import one_party
+from menu import FaceoffButton
 from record_history import records
 from replay_assets import assets
 from replay_view import _card, _plain, _tell
@@ -32,7 +34,9 @@ from round_replay import build
 from trend_view import _timezone, show
 from utils import log_error, parse_henrik_timestamp
 from valorant_client import valorant_client
+from win_chance import play_of_the_match
 
+VIEWS = {**DRAWN, "map": "Map"}         # the last one is made by map_brief
 ART_SECONDS = 3                 # to wait for pictures that aren't saved yet
 CARD_SECONDS = 10               # for the whole card, then the recap goes without
 _MISSING = ("**No stats for this match.**\n"
@@ -150,7 +154,10 @@ async def match_card(match: Dict[str, Any], names: Dict[str, str],
 def _in_words(view: str, page: Page) -> str:
     """What a view's picture shows, for who can't see it."""
     if view != "scores":
-        return f"{VIEWS[view]} of this match"
+        best = (play_of_the_match(page.facts, page.facts.team[page.ours[0]]) if view == "rounds"
+                else None)
+        return f"{VIEWS[view]} of this match" + (
+            f". Play of the match: {page.names[best.player]} {best.words}" if best else "")
     rows = []
     for i in page.ours + page.theirs:
         line = page.facts.lines[i]
@@ -184,13 +191,16 @@ async def build_page(match_id: str, view: str, guild: Optional[discord.Guild],
                    await chart_runtime.render_cached(key, render_view, view, page))
         files.append(discord.File(picture, filename=f"match-{view}.png"))
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
-            f"attachment://match-{view}.png", description=_in_words(view, page))))
+            f"attachment://match-{view}.png",
+            description=await asyncio.to_thread(_in_words, view, page))))
     except Exception as e:
         log_error("drawing a match page", e)
         files = []
         items.append(discord.ui.TextDisplay("-# This view couldn't be drawn just now."))
     items.append(discord.ui.ActionRow(*(
         MatchViewButton(match_id, name, current=name == view) for name in VIEWS)))
+    if sum(map(cast.ours, cast.linked)) > 1:
+        items.append(discord.ui.ActionRow(FaceoffButton(MATCH, match_id)))
     return _card(*items), files
 
 
