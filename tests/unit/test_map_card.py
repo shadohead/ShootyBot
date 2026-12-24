@@ -6,11 +6,11 @@ import pytest
 from PIL import Image
 
 import map_card
+from canvas import Look, real
 from map_card import Heat, Mark, Match, Sheet, Site, render, render_heat, render_match
 from map_facts import ATTACK, CAREFUL, DEFENSE, FIGHT, PLANT, Line
 from map_scene import OWN
-from match_card import GOLD
-from replay_chart import THEM, US
+from palette import GOLD, THEM, US
 from tests import maps
 from tests.maps import SPOTS, place
 
@@ -58,7 +58,7 @@ def test_the_crosses_of_one_place_dont_cover_the_mark_of_another(ground):
     alone = opened(render(hold, ground))
     both = opened(render(hold._replace(lines=hold.lines + LINES[1:2],
                                        marks=hold.marks + (Mark(falls=((at, at),) * 3),)), ground))
-    x, y = map_card.Scene(ground, map_card.RECAP, 630, map_card._whole(ground)).at(at)
+    x, y = map_card.Scene(ground, Look(), 630, map_card._whole(ground)).at(at)
     around = (x - 20, y - 20, x + 20, y + 20)
     assert has(alone, OWN, around, 900) and has(both, OWN, around, 900)
 
@@ -67,13 +67,13 @@ def test_the_source_stands_on_what_uses_its_numbers(ground):
     corner = (0, 580, 200, 630)
     for line, mark, credited in zip(LINES, MARKS, (True, False, True)):
         picture = opened(render(Sheet('Testmap', '', (line,), (mark,), SITES), ground))
-        assert has(picture, map_card.RECAP.faint, corner) == credited
+        assert has(picture, Look.faint, corner) == credited
 
 
 def test_names_keep_off_each_other_and_stay_on_the_picture(ground, monkeypatch):
     """Two places next to each other at the edge of the map."""
-    boxes, box = [], map_card.RECAP.box
-    monkeypatch.setattr(map_card.RECAP, 'box', lambda d, place, *more: boxes.append(place) or box(d, place, *more))
+    boxes, box = [], Look.box
+    monkeypatch.setattr(Look, 'box', lambda look, d, place, *more: boxes.append(place) or box(look, d, place, *more))
     marks = [Mark(frozenset({(x, 13)})) for x in (13, 14)]
     lines = [LINES[1]._replace(place=name) for name in ('Defender Spawn', 'Attacker Spawn')]
     render(Sheet('Testmap', '', tuple(lines), tuple(marks), SITES), ground)
@@ -87,7 +87,7 @@ def test_long_words_stay_inside(ground):
             for line in LINES]
     picture = opened(render(Sheet('A very long name of a map', '10 of 31 won together', tuple(long), MARKS,
                                   SITES), ground))
-    assert not has(picture, map_card.RECAP.ink, (1068, 0, 1080, 630), 1)
+    assert not has(picture, Look.ink, (1068, 0, 1080, 630), 1)
 
 
 def test_a_heat_map_has_everybody_and_us(ground):
@@ -121,4 +121,4 @@ def test_a_long_match_fits(ground, rounds):
                                         ('12 in the first 10 seconds', '4 in A Main'),
                                         ((SITES[0][1], (400, 200)),), SITES), ground))
     ink = picture.crop((900, 0, 1620, 945)).point(lambda v: 255 if v > 200 else 0).getbbox()
-    assert ink[1] > 15 and ink[3] < 930 and ink[2] <= 1620 - 900 - 50
+    assert ink[1] > 15 and ink[3] < 930 and ink[2] <= 1620 - 900 - real(Look.margin)

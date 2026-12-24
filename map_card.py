@@ -12,12 +12,13 @@ Nothing explains a colour or a mark.
 from io import BytesIO
 from typing import FrozenSet, NamedTuple, Optional, Sequence, Tuple
 
-from canvas import Canvas, small
+from canvas import Canvas, Look, small
 from map_facts import ATTACK, CAREFUL, DEFENSE, FIGHT, PLANT, Line, percent
 from map_scene import OWN, Point, Scene, cross, sight
-from match_card import GOLD, PAD, RECAP, SMALL
+from match_card import PAD, SMALL
+from palette import GOLD, THEM, US
 from replay_assets import MAP_PIXELS
-from replay_chart import THEM, US, _fit, _font
+from replay_chart import _fit, _font
 from replay_ground import CELL, SIZE, Ground
 from vstats import smooth
 
@@ -152,8 +153,8 @@ def _map(canvas: Canvas, ground: Ground, sheet: Sheet) -> None:
 
 
 def render(sheet: Sheet, ground: Ground) -> bytes:
-    look = RECAP
-    canvas = Canvas(WIDE, TALL, look)
+    canvas = Canvas(WIDE, TALL)
+    look = canvas.look
     d = canvas.d
     _map(canvas, ground, sheet)
     look.heading(d, (_LEFT, 54), sheet.map_name, 56, width=_ACROSS)
@@ -195,7 +196,7 @@ def _heated(ground: Ground, grid, sites) -> Scene:
     """A map with the ``grid`` over all of its art as a glow."""
     import numpy as np
     from PIL import Image
-    scene = Scene(ground, RECAP, _MAP, _whole(ground))
+    scene = Scene(ground, Look(), _MAP, _whole(ground))
     glow = smooth(grid, BLUR)
     glow /= max(glow.max(), 1e-9)
     levels, colours = zip(*HEAT)
@@ -214,8 +215,8 @@ def _heated(ground: Ground, grid, sites) -> Scene:
 def render_heat(heat: Heat, ground: Ground) -> bytes:
     import numpy as np
     from PIL import Image
-    look = RECAP
-    canvas = Canvas(WIDE, _TOP + _MAP, look)
+    canvas = Canvas(WIDE, _TOP + _MAP)
+    look = canvas.look
     d = canvas.d
     look.heading(d, (look.margin, 40), f"Early deaths on {heat.side}", 36)
     d.text((WIDE - look.margin, 40), SOURCE, font=_font(26), fill=look.faint, anchor="rm")
@@ -260,7 +261,7 @@ def _site(canvas: Canvas, site: Site, y: float) -> None:
 def render_match(match: Match, ground: Ground) -> bytes:
     """Where the spike went down in a match and what came of it, next to where we died
     early."""
-    canvas = Canvas(WIDE, TALL, RECAP)
+    canvas = Canvas(WIDE, TALL)
     look, d = canvas.look, canvas.d
     scene = Scene(ground, look, _SEEN, _whole(ground))
     scene.lines(match.falls, THEM)
