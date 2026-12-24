@@ -2,12 +2,14 @@
 
 import asyncio
 import contextlib
+import time
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
 
 import chart_runtime
+import live_store
 import match_tracker
 import match_view
 import rank_ups
@@ -233,6 +235,17 @@ async def test_a_recap_discord_did_not_take_comes_later(server, tracked):  # noq
         assert await check() is True
         *others, post = server.visible()
         assert others == before and text_of(post) == "💀 **Defeat 1-2** on Testmap"
+
+
+async def test_the_recap_takes_the_brief_of_its_map_away(server, tracked):  # noqa: F811
+    async with tracked() as check:
+        brief = server.visible()[-1]
+        db = match_tracker.database_manager
+        live = live_store.add(db, GUILD, CHANNEL, 'Testmap', [MING])
+        live_store.save(db, live._replace(message_id=int(brief['id'])))
+        (await valorant_client.get_match_details('match-9'))['metadata']['game_start'] = time.time() - 60
+        assert await check() is True
+        await server.until(lambda: brief not in server.visible(), "the brief leaves")
 
 
 @pytest.mark.parametrize('lost', [1, 2], ids=['the card', 'and the words'])

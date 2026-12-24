@@ -122,7 +122,7 @@ COGS = ["commands.session_commands", "commands.party_commands", "commands.admin_
         "commands.menu_commands", "commands.faceoff_commands", "handlers.reaction_handler",
         "handlers.schedule", "handlers.queue_controls", "handlers.history_sync",
         "handlers.replay_jobs", "handlers.year_recaps", "handlers.presence_recorder",
-        "handlers.map_numbers"]
+        "handlers.map_numbers", "handlers.live_matches"]
 
 
 class TestCogLoading:

@@ -23,6 +23,8 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   There is also a button for it under a session's recap and on a match's stats page.
 - **Maps**: **Our maps** in the menu says where to plant, which spots to fight from and where to be careful, on each side of every map the squad plays, and puts where everybody dies early next to where the squad does.
   **Map** on a match's stats page sets what came of every plant next to how often everybody wins it.
+  When two or more of the squad start a match, a short version for its map is posted by itself, and goes away when the recap comes.
+  For that, one of them has to have their Riot account linked in Discord's own settings, under Connections.
   What everybody does comes from [vstats.gg](https://www.vstats.gg), a few files a day.
 - **Everything else**: `/shooty`, or a button under any recap, opens a private menu: stats, games, maps, goal, trends, what goes with winning, the stack, the leaderboard, past sessions, the year and linked accounts.
   Only whoever opened it sees it, until they press **Post**.

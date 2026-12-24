@@ -182,6 +182,7 @@ class MatchTracker:
                 return False
             self.recent_matches[guild.id][match_id] = datetime.now(timezone.utc)
             database_manager.save_posted_recap(guild.id, match_id)
+            self.bot.dispatch('match_recap', guild, match, [dm['member'].id for dm in members])
             self._note_activity(guild, match, members)
             self.nights.match_found(guild)
         return True

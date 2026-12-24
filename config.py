@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Information
-APP_VERSION = "3.13.0"
+APP_VERSION = "3.14.0"
 
 # Discord Configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -42,6 +42,9 @@ TRENDS_TIMEZONE = os.getenv("TRENDS_TIMEZONE", "US/Pacific")
 # match list, so a long gap can lose deathmatch games for good. 0 turns this
 # off, and the analysis of past games (match_backfill) with it.
 TRENDS_SYNC_INTERVAL_HOURS = float(os.getenv("TRENDS_SYNC_INTERVAL_HOURS", "3"))
+
+# Post what is worth knowing about a map when a match on it starts. 0 turns it off.
+MAP_BRIEFS = os.getenv("MAP_BRIEFS", "1") != "0"
 
 # Post the rounds worth watching under each match recap. 0 turns it off.
 RECAP_ROUNDS = os.getenv("RECAP_ROUNDS", "1") != "0"

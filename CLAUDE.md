@@ -39,6 +39,7 @@ The bot follows a clean, modular architecture:
 - **round_picks.py**: Which rounds are worth watching, and the headline of each (see "Every Round's Video")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
+- **live_game.py / live_store.py / live_view.py / handlers/live_matches.py**: The brief of a map when a match on it starts (see "When a Match Starts")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
 - **death_spots.py / death_map.py / map_scene.py / death_view.py / maps_view.py**: Where a player keeps dying on a map (see "Where a Player Keeps Dying")
 - **vstats.py / map_facts.py / map_card.py / map_brief.py / our_maps_view.py / ability_use.py / handlers/map_numbers.py**: What everybody's games say about a map next to how the squad plays it (see "What to Do on a Map")
@@ -1331,6 +1332,31 @@ Read it with `SELECT first_seen, people, example FROM presence_notes ORDER BY fi
 - It stops for good at `MAX_NOTES` kinds.
 - **`after` in `on_presence_update` is the live member**, so two changes at the same moment are seen as one.
 
+### When a Match Starts
+
+`handlers/live_matches.py` posts a map's brief (`map_brief`) when a match on it starts, unless `MAP_BRIEFS=0`.
+What Riot's presence was really seen to say (December 2026): nothing but the party in the menu, then "Competitive (Lotus) 0 - 0" with the map and the score together.
+The other shapes `live_game.read` understands, such as agent select, are guesses that were never seen so far (`presence_notes` would have them).
+
+- **A start is seen in Discord's presence only** (`live_game.just_started`), as Henrik has nothing about a running match.
+  It takes a score of 0 - 0, or without a score somebody who was seen in the menu before.
+  The timer in the presence started over with each match that was seen, but nothing relies on it.
+- **One linked player's presence speaks for the squad** (`live_game.squad`): the others in the same Valorant queue or voice channel count when they show the same map, or have the game open and show nothing about it.
+  It takes `MIN_SQUAD` of them with a Riot account linked in the bot.
+- **What a queue is for is asked in one place** (`_queues`), and where to post is up to `recap_posts.channels_for`.
+- **There is one message per match**, silent, and its row in `live_matches` is written before it is sent, so a restart or a flickering presence never leads to a second one.
+  The same map isn't briefed twice in an evening.
+- **Late is worse than never**: after the first round nothing is posted any more.
+- **When a match shows but not its map**, the message asks "Which map?" after `ASK_SECONDS`, with a button per map that came up in the last ranked matches.
+  One tap by anybody, or the map showing after all, turns it into the brief.
+  After the first round, or `QUESTION_SECONDS`, the question leaves and an answer isn't taken any more.
+- **It leaves with the recap** (`match_recap`, an event `match_tracker` dispatches), or when the next match starts.
+  A recap that comes late only takes messages from before its match ended.
+  Unrated matches never get one, so `tidy` looks every minute for messages older than `MATCH_SECONDS`.
+  A row stays until its message is gone, however old it is, because nothing else knows where that is.
+- **Never add anything about the match itself**, like its score or who the opponents are.
+  Riot's rules for third-party tools allow general advice and one's own past matches, but no scouting and nothing that uses live data to help.
+
 ### Coaching
 
 The page **My goal** is one stat, twenty ranked games, one honest answer.
@@ -1503,6 +1529,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
 - `VSTATS` (default `1`, `0` stops reading what everybody's games say about a map from vstats.gg).
 - `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, their thread, and the reel of a night).
+- `MAP_BRIEFS` (default `1`, `0` stops posting a map's brief when a match on it starts).
 - `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
   With `0` none are kept and past matches get none.
 
