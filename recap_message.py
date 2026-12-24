@@ -10,7 +10,7 @@ the same one take turns.
 import asyncio
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
+from typing import Callable, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import unquote, urlsplit
 from weakref import WeakValueDictionary
 
@@ -47,33 +47,48 @@ def custom_ids(message: discord.Message) -> Set[str]:
     return found - {None}
 
 
-def _as_posted(message: discord.Message) -> discord.ui.LayoutView:
-    """The layout of a message, ready to be sent again.
+class Upload(NamedTuple):
+    """A file that stays on a message through an edit. Discord wants to know both."""
+    id: int
+    filename: str
+
+    def to_dict(self) -> dict:
+        return self._asdict()
+
+
+def _as_posted(message: discord.Message) -> Tuple[discord.ui.LayoutView, List[Upload]]:
+    """The layout of a message, ready to be sent again, and the files it shows.
 
     Discord hands out its pictures as links, which would make them pictures from
     somewhere else. By their file names they stay the message's own."""
-    layout = discord.ui.LayoutView.from_message(message, timeout=None)
+    layout, uploads = discord.ui.LayoutView.from_message(message, timeout=None), []
     for part in layout.walk_children():
         if isinstance(part, discord.ui.MediaGallery):
+            files = [Upload(item.media.attachment_id,
+                            unquote(PurePosixPath(urlsplit(item.media.url).path).name))
+                     for item in part.items]
             part.items = [discord.MediaGalleryItem(
-                f"attachment://{unquote(PurePosixPath(urlsplit(item.media.url).path).name)}",
-                description=item.description, spoiler=item.spoiler) for item in part.items]
-    return layout
+                f"attachment://{file.filename}", description=item.description,
+                spoiler=item.spoiler) for item, file in zip(part.items, files)]
+            uploads += files
+    return layout, uploads
 
 
 Edit = Callable[[discord.ui.LayoutView], Optional[List[discord.File]]]
 
 
-async def change(message: Union[discord.Message, discord.PartialMessage], edit: Edit) -> None:
+async def change(message: Union[discord.Message, discord.PartialMessage], edit: Edit,
+                 add: bool = False) -> None:
     """Edit a posted recap: ``edit`` gets its layout and changes what it wants to.
-    If it returns pictures, those take the place of the ones there were."""
+    If it returns files, those take the place of the ones there were, or with ``add``
+    go with them."""
     async with _turns.setdefault(message.id, asyncio.Lock()):
-        layout = _as_posted(await message.fetch())
+        layout, uploads = _as_posted(await message.fetch())
         files = edit(layout)
         # Its buttons are found by their custom ids, so nothing waits for a click on this one.
         layout.stop()
         await message.edit(view=layout, allowed_mentions=discord.AllowedMentions.none(),
-                           **({'attachments': files} if files else {}))
+                           **({'attachments': uploads * add + files} if files else {}))
 
 
 def put_buttons(layout: discord.ui.LayoutView, buttons: list) -> None:

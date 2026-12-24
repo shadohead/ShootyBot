@@ -23,6 +23,7 @@ from maps_view import DYNAMIC_ITEMS as MAPS_DYNAMIC_ITEMS
 from menu import DYNAMIC_ITEMS as MENU_DYNAMIC_ITEMS, menu_opener
 from match_view import DYNAMIC_ITEMS as MATCH_DYNAMIC_ITEMS
 from chart_runtime import warm_up as warm_up_charts
+from faceoff_view import DYNAMIC_ITEMS as FACEOFF_DYNAMIC_ITEMS
 from insight_view import DYNAMIC_ITEMS as INSIGHT_DYNAMIC_ITEMS
 from player_view import DYNAMIC_ITEMS as PLAYER_DYNAMIC_ITEMS
 from queue_view import DYNAMIC_ITEMS as QUEUE_DYNAMIC_ITEMS
@@ -154,7 +155,8 @@ class ShootyBot(commands.Bot):
             *VALORANT_DYNAMIC_ITEMS, *ACCOUNT_DYNAMIC_ITEMS, *PLAYER_DYNAMIC_ITEMS,
             *GAMES_DYNAMIC_ITEMS, *MAPS_DYNAMIC_ITEMS, *MATCH_DYNAMIC_ITEMS, *TREND_DYNAMIC_ITEMS,
             *INSIGHT_DYNAMIC_ITEMS, *STACK_DYNAMIC_ITEMS, *REPLAY_DYNAMIC_ITEMS,
-            *COACH_DYNAMIC_ITEMS, *SESSION_DYNAMIC_ITEMS, *YEAR_DYNAMIC_ITEMS)
+            *COACH_DYNAMIC_ITEMS, *SESSION_DYNAMIC_ITEMS, *YEAR_DYNAMIC_ITEMS,
+            *FACEOFF_DYNAMIC_ITEMS)
         # Finish warming the shared Agg renderer before accepting interactions.
         try:
             await chart_runtime.render(warm_up_charts)
@@ -366,6 +368,7 @@ class ShootyBot(commands.Bot):
             "commands.party_commands",
             "commands.admin_commands",
             "commands.menu_commands",
+            "commands.faceoff_commands",
             "handlers.reaction_handler",
             "handlers.schedule",
             "handlers.queue_controls",

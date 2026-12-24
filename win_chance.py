@@ -13,6 +13,7 @@ No Discord, network, database or drawing here.
 """
 
 import math
+from collections import Counter
 from functools import lru_cache
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -37,6 +38,8 @@ _GEAR = 500                     # so that a pistol without armour isn't next to 
 _LATE_MS = 2_000                # how far a plant can be recorded after time was up
 _DEFUSING_MS = 7_000            # a defuse is worth what it was when it was started
 LEAST = .5                      # worth of a play that is still worth telling of
+TURNED = .6                     # how far a round has to turn for that to be news
+ACE = 5                         # kills in a round
 BY_TWO = 12                     # rounds of a half in the modes with overtime
 SPIKE_RUSH = 3                  # and in the one mode without halves, which goes to four
 
@@ -221,9 +224,10 @@ class Play(NamedTuple):
     round: int
     t: int                      # ms into the round when it began
     player: int
-    kills: int
+    kills: int                  # in it
+    total: int                  # and in the whole round, which is what people remember
     alone: int                  # how many were left when they were the last one, else 0
-    early: bool                 # it began before that
+    early: bool                 # kills from before that are part of it
     defused: bool               # it ended with their defuse
     left: int                   # enemies still standing at the end of it
     chance: float               # their team had of winning the round when it began
@@ -233,7 +237,7 @@ class Play(NamedTuple):
 
     @property
     def _killed(self) -> str:
-        return "an ace" if self.kills >= 5 else "a kill" if self.kills == 1 else f"{self.kills} kills"
+        return "an ace" if self.total >= ACE else "a kill" if self.total == 1 else f"{self.total} kills"
 
     @property
     def deed(self) -> str:
@@ -270,10 +274,12 @@ def percent(chance: float) -> str:
     return f"{max(1, min(round(100 * chance), 99))}%"
 
 
-def _best(told: Course, player: int, mates: Sequence[int], size: int) -> Optional[Play]:
+def _best(told: Course, player: int, mates: Sequence[int], size: int, total: int
+          ) -> Optional[Play]:
     """The stretch of a round that ``player`` added most to the chance in, without what
     the others added meanwhile. ``size`` is how many they were alone against, if they
-    were: from then on everything is theirs, waiting for the spike included."""
+    were: from then on everything is theirs, waiting for the spike included. ``total``
+    is how many they killed in the round."""
     steps, best = told.steps, None
     alone = len(steps)
     if size:
@@ -293,9 +299,10 @@ def _best(told: Course, player: int, mates: Sequence[int], size: int) -> Optiona
             kills += mine and step.kind == "kill"
             worth = (step.after - chance - others) * (1 + told.stakes)
             if (k > alone or mine and step.kind != "plant") and (best is None or worth > best.worth):
-                best = Play(told.round, start.t, player, kills, size if k > alone else 0,
-                            first < alone < k, mine and step.kind == "defuse", step.them, chance,
-                            step.after, worth)
+                clutch = size if k > alone else 0
+                best = Play(told.round, start.t, player, kills, total, clutch,
+                            first < alone < k or total >= ACE > clutch > 0,
+                            mine and step.kind == "defuse", step.them, chance, step.after, worth)
     return best
 
 
@@ -303,7 +310,9 @@ def plays(facts: Facts, team: str) -> List[Play]:
     """The best play of everyone on ``team`` in each round it won, the best one first."""
     squad = [i for i, side in enumerate(facts.team) if side == team]
     stands = {(s.round, s.player): s.size for s in facts.stands}
-    found = (_best(told, i, [mate for mate in squad if mate != i], stands.get((told.round, i), 0))
+    kills = Counter((kill.round, kill.killer) for kill in facts.kills)
+    found = (_best(told, i, [mate for mate in squad if mate != i], stands.get((told.round, i), 0),
+                   kills[told.round, i])
              for told in courses(facts, team).values() if told.won for i in squad)
     return sorted(filter(None, found), key=lambda play: -play.worth)
 
@@ -312,3 +321,14 @@ def plays(facts: Facts, team: str) -> List[Play]:
 def play_of_the_match(facts: Facts, team: str) -> Optional[Play]:
     """The best one of ``team``, or None when nobody of theirs turned much."""
     return next((play for play in plays(facts, team)[:1] if play.worth >= LEAST), None)
+
+
+def deeds(facts: Facts, team: str) -> Dict[int, Play]:
+    """The play that says best how a round was won, by its number: the play of the match,
+    else an ace, else the one worth most. Two kills are only news when somebody on
+    ``team`` got them, so rounds without anything better are left out."""
+    best = play_of_the_match(facts, team)
+    found = [play for side in sorted(set(facts.team)) for play in plays(facts, side)
+             if play.total > (1 if side == team else 2) or play.alone or play.defused]
+    return {play.round: play for play in sorted(
+        found, key=lambda play: (play == best, play.total >= ACE, play.worth))}

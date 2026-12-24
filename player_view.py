@@ -1,5 +1,5 @@
-"""A player's card, two players next to each other, and the leaderboard: a
-picture each, from the games that are already saved.
+"""A player's card and the leaderboard: a picture each, from the games that are
+already saved.
 
 The saved games are shown at once. Henrik is asked for the rank and the newest
 games meanwhile, and the card is drawn again when that took longer than a
@@ -31,7 +31,7 @@ from match_awards import Award, accolades
 from match_card import printable
 from match_facts import Facts
 from menu import Place
-from player_card import Entry, Fighter, Gallery, Overview, Rank
+from player_card import Entry, Gallery, Overview, Rank
 from replay_assets import assets
 from replay_view import _card, _plain
 from trend_view import (Builder, PlayerData, _display_name, load_player_data, missing_history_text,
@@ -323,44 +323,6 @@ class PlayerButton(discord.ui.DynamicItem[discord.ui.Button],
     async def callback(self, interaction: discord.Interaction) -> None:
         await show(interaction, *player_builders(self.user_id, self.shown, interaction.guild,
                                                  interaction.client))
-
-
-# ---------------------------------------------------------------------------
-# Two of them
-# ---------------------------------------------------------------------------
-
-async def build_compare(user_ids: Tuple[int, int], guild: Optional[discord.Guild],
-                        client: discord.Client, live: bool = True) -> Built:
-    loaded = await asyncio.gather(*(_load(i, guild, client, live) for i in user_ids),
-                                  *(_ranks(i, live) for i in user_ids))
-    players, ranks = loaded[:2], [next(iter(r.values()), None) for r in loaded[2:]]
-    for player in players:
-        nothing = _nothing(player)
-        if nothing:
-            return nothing
-    games = [p.games for p in players]
-    analysed = [await asyncio.to_thread(_detailed, p.data.puuids, p.games) for p in players]
-    duels = [facts.versus(key, analysed if key == "clutch" else games) for key in facts.VERSUS]
-    fighters = [Fighter(p.called, p.main, rank) for p, rank in zip(players, ranks)]
-    names = [p.data.name for p in players]
-    words = [f"{names[0]} against {names[1]}. {player_card.verdict(names, duels)}"]
-    words += [f"{duel.measure.label}: {duel.measure.text(duel.values[0])} against "
-              f"{duel.measure.text(duel.values[1])}" for duel in duels]
-    version = _version(*players)
-    items: list = []
-    files = await _picture(
-        items, "\n".join(words), version and ("compare", version, tuple(ranks)),
-        Gallery(_backdrop(players[0]), [p.main for p in players]),
-        player_card.render_versus, fighters, duels, facts.together(*games))
-    card = _card(*items)
-    card.place = Place('versus', user_ids[1], '')
-    return card, files
-
-
-def compare_builders(user_ids: Tuple[int, int], guild: Optional[discord.Guild],
-                     client: discord.Client) -> Tuple[Builder, Builder]:
-    return (lambda: build_compare(user_ids, guild, client),
-            lambda: build_compare(user_ids, guild, client, live=False))
 
 
 # ---------------------------------------------------------------------------

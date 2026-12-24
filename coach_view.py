@@ -37,7 +37,7 @@ import trends
 from database import database_manager
 from insight_view import _plural
 from menu import Place
-from recap_message import custom_ids
+from recap_message import Upload, custom_ids
 from replay_assets import assets
 from replay_view import ReplayState, _card, _plain, build_round
 from round_replay import clock
@@ -720,15 +720,6 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
 _ROUND_RE = (r'shooty:coach:(?P<action>watch|hide):(?P<match_id>[\w-]{1,48}):'
              r'(?P<round>\d{1,3})(?::\d{1,3})?')
 _GO_RE = r'shooty:coach:go:(?P<action>\w+):(?P<player>\d+)(?::(?P<value>[\w-]{1,48}))?'
-
-
-class Upload(NamedTuple):
-    """A file that stays on a message through an edit. Discord wants to know both."""
-    id: int
-    filename: str
-
-    def to_dict(self) -> dict:
-        return self._asdict()
 
 
 def _as_it_is(message: discord.Message) -> Built:

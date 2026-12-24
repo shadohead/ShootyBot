@@ -181,16 +181,14 @@ def scenery(image, splash, tall: int) -> None:
                     shade.resize((WIDTH, tall)))
 
 
-def hero(image, portrait, middle: float, tall: int, mirrored: bool = False) -> None:
+def hero(image, portrait, middle: float, tall: int) -> None:
     """An agent in front of the scenery, from the head to about the hip."""
-    from PIL import Image, ImageChops, ImageOps
+    from PIL import Image, ImageChops
     if portrait is None:
         return
     shown = tall - 14                               # of an agent of 1.75 times ``tall``
     body = without_edges(portrait)
     body = body.crop((0, 0, body.width, round(body.height * shown / (tall * 1.75))))
-    if mirrored:
-        body = ImageOps.mirror(body)
     fade, foot = Image.new("L", (1, body.height)), body.height * 90 / shown
     fade.putdata([round(255 * min(1, (body.height - y) / foot)) for y in range(body.height)])
     body.putalpha(ImageChops.multiply(body.getchannel("A"), fade.resize(body.size)))

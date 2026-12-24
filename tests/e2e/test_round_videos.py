@@ -125,7 +125,11 @@ async def test_the_best_round_won_and_the_worst_one_lost_share_a_row(server, pla
         gallery, = [c for c in walk(card['components']) if c['type'] == 12]
         assert ['round-2.mp4' in str(gallery['items'][0]), 'round-3.mp4' in str(gallery['items'][1])] == [True] * 2
         assert list(server.uploads[int(card['id'])]) == ['round-2.mp4', 'round-3.mp4']
-        assert '🏅 **Round 2' in text_of(card) and '🔍 **Round 3' in text_of(card)
+        assert '🏅 **Round 2: Ming got an ace**' in text_of(card)
+        assert '🔍 **Round 3: Lost from 5v3**' in text_of(card)
+        # The thread says the same about them, and that these two are worth it.
+        posts = '\n'.join(map(text_of, server.in_thread(server.visible()[-2])))
+        assert '🟩 **Round 2: Ming got an ace** ⭐' in posts and '🟥 **Round 3: Lost from 5v3** ⭐' in posts
 
 
 async def test_two_channels_share_one_thread(server, long_match, videos):
@@ -412,7 +416,7 @@ async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, 
     gate = asyncio.Event()
 
     async def render(replay, story, cast):
-        if 14 < story.number < ROUNDS:              # the last one is the one to watch
+        if 14 < story.number < ROUNDS - 1:          # the last two are the ones to watch
             await gate.wait()
         return tiny_video(MB)
     videos.render = staticmethod(render)
@@ -438,7 +442,7 @@ async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, 
         cast = cast_for(replay, client.guilds[0], client)
         assert all(videos.library.has('match-2', title(n, cast)) for n in range(1, 27) if n != 5)
         # Only what was missing, and the two rounds of the other match.
-        assert sorted(videos.made) == [1, 2, *range(15, ROUNDS)]
+        assert sorted(videos.made) == [1, 2, *range(15, ROUNDS - 1)]
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'),

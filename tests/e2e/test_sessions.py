@@ -97,7 +97,7 @@ async def test_a_night_is_summed_up_by_itself(server, playing):              # n
         assert 'Session recap: 2 wins' in text_of(recap) and server.pings[-1] == set()
         words = picture(recap)
         assert words.count('Won on Ascent') == 2 and 'Ming: ' in words and 'Gold 2 +41 RR' in words
-        assert labels(recap) == ['My stats'] and 'red0' not in str(recap)
+        assert labels(recap) == ['My stats', 'Face-off'] and 'red0' not in str(recap)
         # The queue is as it was: nothing but a person ends one.
         assert '**2/5**' in lines(queue) and server.emojis(queue)
         assert client.contexts.get_context(200).current_session_id
@@ -181,7 +181,7 @@ async def test_looking_back(server, playing):                                # n
         await server.click(ALEX, card, 'shooty:post')
         await server.until(server.visible, "the posted session")
         posted, = server.visible()
-        assert not private(posted) and labels(posted) == ['My stats']
+        assert not private(posted) and labels(posted) == ['My stats', 'Face-off']
         await server.click(ALEX, card, 'session:list')
         await server.until(lambda: 'Sessions' in text_of(card), "the way back")
 

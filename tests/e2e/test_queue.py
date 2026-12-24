@@ -787,10 +787,11 @@ async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, 
         await server.until(lambda: server.visible()[-1] is not recap, "the rounds")
         post = server.visible()[-1]
         assert 'Rounds to watch: Testmap, won 2-1' in text_of(post)
-        # Rounds 1 and 3 were won without much happening, so they stay out.
-        assert '🔍 **Round 2, attack: Lost from 5v3' in text_of(post)
-        assert 'Round 1' not in text_of(post) and '🏅' not in text_of(post)
-        assert 'round-2.mp4' in media(post) and 'round-1' not in media(post)
+        # Nobody died in round 3, so there is nothing of it to show.
+        assert [line.split(':')[0] for line in text_of(post).split('\n')[1:3]] == [
+            '🏅 **Round 1, attack', '🔍 **Round 2, attack']
+        assert '🔍 **Round 2, attack: Lost from 5v3**' in text_of(post)
+        assert 'round-1.mp4' in media(post) and 'round-2.mp4' in media(post)
         assert post['flags'] & 4096                                         # no notification
         assert str(post['message_reference']['message_id']) == recap['id']
 

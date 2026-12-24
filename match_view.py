@@ -19,11 +19,13 @@ import discord
 import chart_runtime
 from card_art import Art
 from coach_recap import Note
+from faceoff import MATCH
 from match_awards import accolades
 from match_card import Scene, described, in_words, printable, render_card
 from match_facts import Facts, Flow, flow, support, together
 from match_page import VIEWS, Page, render_view
 from match_squad import one_party
+from menu import FaceoffButton
 from record_history import records
 from replay_assets import assets
 from replay_view import _card, _plain, _tell
@@ -194,6 +196,8 @@ async def build_page(match_id: str, view: str, guild: Optional[discord.Guild],
         items.append(discord.ui.TextDisplay("-# This view couldn't be drawn just now."))
     items.append(discord.ui.ActionRow(*(
         MatchViewButton(match_id, name, current=name == view) for name in VIEWS)))
+    if sum(map(cast.ours, cast.linked)) > 1:
+        items.append(discord.ui.ActionRow(FaceoffButton(MATCH, match_id)))
     return _card(*items), files
 
 

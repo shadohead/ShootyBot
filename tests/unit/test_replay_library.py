@@ -77,7 +77,10 @@ def test_the_fingerprint_follows_every_file_that_draws_or_mixes(tmp_path, monkey
     for name, counts in (('replay_sound', True), ('replay_chart', True), ('replay_ground', True),
                          ('replay_pace', True), ('replay_magnifier', True), ('round_replay', True),
                          ('replay_video', True), ('replay_assets', True), ('config', False),
-                         ('replay_view', False), ('match_tracker', False), ('database', False)):
+                         ('reel_video', False), ('reel_moments', False),
+                         ('replay_view', False), ('match_tracker', False), ('database', False),
+                         # What only says which rounds to watch, and in what words.
+                         ('round_picks', False), ('win_chance', False)):
         with open(tmp_path / f'{name}.py', 'a') as file:
             file.write('\n# another line\n')
         after = look()

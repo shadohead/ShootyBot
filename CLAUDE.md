@@ -15,7 +15,7 @@ The bot follows a clean, modular architecture:
 - **database.py**: SQLite database layer optimized for Raspberry Pi with ACID compliance
 - **context_manager.py**: State management with database persistence
 - **data_manager.py**: Players with their linked accounts, and queue sessions, as the rest of the bot sees them
-- **commands/**: Command cogs: the queue (`session_commands.py`, `party_commands.py`), `/shootysetup` (`admin_commands.py`) and the menu (`menu_commands.py`, see "Commands and the Menu")
+- **commands/**: Command cogs: the queue (`session_commands.py`, `party_commands.py`), `/shootysetup` (`admin_commands.py`), `/faceoff` (`faceoff_commands.py`) and the menu (`menu_commands.py`, see "Commands and the Menu")
 - **menu.py / games_view.py / accounts_view.py / help_view.py**: The menu under every private card, and the pages for a player's games, their linked accounts and how it all works
 - **queue_view.py**: The private settings panel that `/stsettings` opens (see "The Queue")
 - **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`); also the background sync of the match history (`history_sync.py`) and of videos and threads (`replay_jobs.py`), and posting the year (`year_recaps.py`)
@@ -29,10 +29,13 @@ The bot follows a clean, modular architecture:
 - **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / round_strip.py / highlights.py / card_art.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **win_chance.py**: How likely a team is to win a round at every moment, and the play of the match (see "Match Recap and Match Page" and docs/win-chance.md)
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
-- **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
+- **player_facts.py / player_card.py / player_view.py**: The stats page and the leaderboard (see "Player Card and Leaderboard")
+- **faceoff.py / faceoff_lines.py / faceoff_card.py / faceoff_view.py**: Two to five players against each other, by every stat or by one (see "Face-Off")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
+- **reel_moments.py / reel_video.py / night_reel.py**: The best moments of a night as one video in its recap (see "Reel of the Night")
 - **year.py / year_card.py / year_view.py / handlers/year_recaps.py**: The year of a server and of each player, and posting it on New Year's Day (see "The Year")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
+- **round_picks.py**: Which rounds are worth watching, and the headline of each (see "Every Round's Video")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
@@ -255,11 +258,12 @@ in-progress session. Two cooperating mechanisms:
 ### Commands and the Menu
 
 There were about forty commands, and the people using the bot found that far too many.
-Now the slash menu has `/st`, `/stsettings`, `/shooty` and `/shootysetup`, and right-clicking a member has **Shooty stats**.
+Now the slash menu has `/st`, `/stsettings`, `/shooty`, `/faceoff` and `/shootysetup`, and right-clicking a member has **Shooty stats**.
 
 - **What is worth seeing is posted by itself**: match recaps with their rounds, the recap of a night, and the year.
   Everything else is a page only its reader sees, so it can't clutter a channel.
   Before adding a command, add it to a recap or make it a page (`menu.OWN`, `menu.THEIRS` and `MenuCommands.page`).
+  `/faceoff` is one because the owner asked for it: it takes names, and its answer is for the channel.
 - **A card is a page when its view has a `place`** (`menu.Place`).
   `trend_view.show` and `privately` put the menu under it whenever only one person sees it, and never under a card in a channel.
 - **`Place.state` is what is chosen on the card**, so that 📣 **Post** posts it the way it looks.
@@ -848,6 +852,8 @@ The first has the result and every round.
 The second has the team against the other one, the squad with their numbers, openings and trades included, rank-ups and the coach's lines.
 The third has a tile for everyone, with their agent's portrait, their name on it and two accolades, and a gold one for the whole squad.
 Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
+With two or more linked players in the match there is also a **Face-off** button (see "Face-Off").
+It is there because the row under a recap can be full, and because the page opens under every old recap too.
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
 
 - **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
@@ -866,6 +872,7 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`match_page.py`** - draws the page's views.
 - **`win_chance.py`** - pure: the chance to win a round after every kill, plant and defuse (`courses`), what that did to the match, and the plays that moved it most (`plays`).
   `play_of_the_match` is our team's best, for the page and for an accolade, or none when nobody of ours turned much.
+  `deeds` has the play that tells each round, for the page and for the rounds under a recap, so both say the same.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`match_squad.py`** - who of the match is linked in this server, and who else was on their team.
 - **`match_recap.py`** - the headline, and the recap in words only.
@@ -938,12 +945,12 @@ Rules that are easy to break:
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
 - **The coach's lines in a player's row** (far above usual, far below, how the goal stands) come from `coach_recap.notes` (see "Coaching"); the card goes out without them when that is slow or fails.
 
-### Player Card, Comparison and Leaderboard
+### Player Card and Leaderboard
 
 The stats page is one picture with three views on buttons: Overview, Agents and maps, and Guns.
-The comparison puts two players next to each other, and the leaderboard ranks the server, with a select for the stat and one for the gun.
+The leaderboard ranks the server, with a select for the stat and one for the gun.
 
-- **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, two players, and the ranking.
+- **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, and the ranking.
 - **`player_card.py`** - draws all of it with Pillow, in the match card's look and with its pieces.
 - **`player_view.py`** - loads the rows, fetches the art, and has the messages, their buttons and selects.
 
@@ -951,7 +958,7 @@ Rules that are easy to break:
 
 - **All linked accounts count as one player**, and only full-length competitive games count (`coach.ranked_games`).
 - **A stat is summed over games**, never an average of averages, and one that can't be known is None and drawn as `-`.
-- **Up, "to work on" and a lead in a comparison need two standard errors** (`NOTABLE`), with the coach's own measure of luck.
+- **Up and "to work on" need two standard errors** (`NOTABLE`), with the coach's own measure of luck.
   By luck alone that marks about one stat in twenty.
   Anything less is shown without a verdict, so don't call it a trend.
 - **A stat that is clearly down is shown as openly as one that is up**, in plain words and never as a joke.
@@ -960,7 +967,40 @@ Rules that are easy to break:
 - **Ids**: `shooty:player:<view>:<user>`, `shooty:leaderboard` and `shooty:leaderboard:gun`.
   `shooty:leaderboard` is also under the embeds from before the picture.
   Those can't turn into one, so they answer privately, and `_RENAMED` knows the values they send.
-- **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW`, `VERSUS` or `BOARD`.
+- **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW` or `BOARD`, or give it a `Stat` in `faceoff.STATS`.
+
+### Face-Off
+
+Who was better, two to five of them, by every stat or by one: `/faceoff`, a **Face-off** button on the match page and under a session's recap, and a page of the menu about somebody else.
+It isn't the "Head to head" of the match page, which is us against the opponents.
+Two players look at each other with the stats between them, or with one stat as large as it gets, and more stand on a podium.
+
+- **`faceoff.py`** - pure: the stats (`STATS`), what each player has in one (`bout`), who won it and who won the most.
+- **`faceoff_lines.py`** - pure: the cheeky line at the bottom.
+- **`faceoff_card.py`** - draws it, in the look of the recap (`match_card.RECAP`).
+- **`faceoff_view.py`** - finds the games, and has the message, its selects, and the question behind the button.
+
+Rules that are easy to break:
+
+- **A night or a match only counts the matches all of them were in**, on the same team.
+  Everybody had the same rounds there, so multikills, clutches and assists are counted.
+  Over games of their own they are rates, and it says how many games each one has.
+- **Without such a match it is about each one's last 20 games, and says so.**
+  Saved matches don't go back forever, so it says there is none on record, never that they didn't play together.
+- **Whoever has the better number as it is shown wins the stat**, and equal ones are a tie.
+  There is no measure of luck, because it is a joke about one night, so no word of it may say who is the better player.
+- **A stat somebody has too little of (`Stat.enough`) has a `-`**, and is left out when fewer than two have it.
+  A match that isn't analysed counts for nobody in the stats that need it.
+- **A line is true of the numbers it stands under**, by its condition (`Line.when`).
+  One about the loser is only used when a single player came last, and it has to fit in `FITS` characters.
+- **The result belongs to the channel, and choosing doesn't.**
+  Anybody can switch the stat or the games under it, in that same message.
+  The button asks in private who is in it, and whoever was there themselves always is.
+- **Ids**: `shooty:faceoff:open:<n or m>:<match>` is the button, and the selects are `shooty:faceoff:<stat, games, about or who>:<games>:<match>:<stat>:<group>`.
+  The group is an id of `insight_stacks`, and a night is named by one of its matches, so an old face-off stays about its night.
+  A posted one has no menu, and the page's state in `shooty:post:versus:...` is the same as in the selects.
+- **To add a stat**, add a `Stat` where more is better, and lines for it in `LINES`.
+- **An agent looks to the side `LOOKS_RIGHT` says**, so check the portrait of a new one.
 
 ### Session Recap
 
@@ -1002,6 +1042,43 @@ Rules that are easy to break:
 - **A channel that refuses the picture gets the recap in words**, so keep `_in_words` complete.
 - **Ids**: `shooty:session:open:<page>` and `shooty:session:list:<page>`, and a night is named by any of its matches.
   Up to version 3.3 a channel stood before the page and the values were ids of `/st` sessions, which `session_view.find` still understands.
+
+### Reel of the Night
+
+Soon after a night's recap its best moments join it as one video: aces, clutches, many kills at once, a spike defused in the last moment, and at most one thing to laugh about.
+Each clip starts with a card that says who and what, and then shows that part of the map from close up.
+
+- **`reel_moments.py`** - pure: finds the moments of a match (`find`), says how good one is (`worth`), picks the ones for a reel (`choose`), and decides which parts of a round a clip shows and how fast (`parts`).
+- **`reel_video.py`** - draws the clips and their sound, in a worker process.
+- **`night_reel.py`** - looks a night's moments up and puts the reel into the recap.
+
+Rules that are easy to break:
+
+- **The recap never waits for its reel.**
+  It is posted first, and the reel is added to that message, below the pictures and above the buttons.
+  `recap_message.change(..., add=True)` keeps the files that are there.
+- **It comes once, and the message itself says whether it did**, so there is no table for it.
+  After a restart the recaps of the last `night_recaps.LATE` that have none get another chance.
+  It goes away with its recap when they play on.
+- **A recap can be replaced while its reel is still being made.**
+  `Reels.follow` drops that one, and a reel only ever goes to the messages it was made for, never to whatever recap a night has by then.
+- **`worth` is the only place that ranks**, on the scale of `RECAP_WEIGHT`.
+  What a moment is comes first: an ace, then a clutch by its size, then four kills, then three.
+  Within that, `win_chance.plays` says how much it turned the round, so kills against a team that was beaten anyway aren't shown, and neither are those of a round they lost.
+  Don't rank by the win chance alone: it puts three kills from behind above a 1v3, and nobody wants to see that.
+- **A clutch never loses to easy kills**, not even one that the spike won.
+- **Nobody gets a third clip before everyone with a good moment has one**, and a second one has to be `AGAIN` better than somebody else's first.
+- **A night without anything special gets no reel.**
+  It takes one moment that is worth `GREAT`, or `ENOUGH` that are good.
+- **A clip is drawn, not cut out of a round's video.**
+  It uses the same `Pace`, `Painter` and sounds, so a change to those changes the reel too.
+  What lies between two kills is hurried through in `WAIT_MS` and is silent.
+- **All sounds are mixed at once by `replay_sound.save`**, with the levels of a round, so nothing gets louder at a cut.
+- **Only linked players and their steady teammates count.**
+  An ace of somebody they were matched with isn't theirs.
+- **It never takes a worker from a round somebody waits for**: `REEL` comes after `MATCH` and before `IDLE` in `replay_studio`.
+  It isn't kept in the library, and its modules are not part of the library's `fingerprint`.
+- `RECAP_ROUNDS=0` turns it off together with the round videos.
 
 ### The Year
 
@@ -1168,6 +1245,7 @@ In quiet times the videos of past matches are made too, but not posted.
 - **`replay_worker.py`** - a script that makes videos in a process of its own; it knows nothing of Discord or the database.
 - **`replay_studio.py`** - starts and stops those processes, and decides whose video is next.
 - **`replay_library.py`** - the videos on disk, under `DATA_DIR/replay_videos/<code fingerprint>/<match>/`.
+- **`round_picks.py`** - pure: the words and the weight of every round (`retold`), and the two to show under a recap (`to_watch`).
 - **`replay_posts.py`** - what follows a recap, the rounds to watch and the thread with all of them, and the buttons that lead there.
 - **`replay_filler.py`** - past matches in idle time, started by `handlers/replay_jobs.py`.
 
@@ -1187,9 +1265,10 @@ In quiet times the videos of past matches are made too, but not posted.
 
 **Keeping them**
 
-- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` imports).
+- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` and `replay_video` import).
   So a change to the picture or the sound needs no version bump: the old videos are deleted at the next start and made again.
   That is an hour or so of idle work, and an old round takes a few seconds again until then.
+  What only chooses rounds or words them stays out of those modules, `round_replay` included, or a new headline would cost every video.
 - **The cap holds** (`REPLAY_VIDEOS_GB`): room is made before a video goes in, by the matches unused the longest.
   A match filled in idle time counts as used when it was played, so filling never pushes out a newer match for an older one, and it stops where the library is full.
   Nothing is added when the disk has less than `FREE_BYTES` left; a video is then still shown, and remembered in memory for a while.
@@ -1206,8 +1285,12 @@ In quiet times the videos of past matches are made too, but not posted.
   On a recap without a thread it opens one there, and whoever pressed it gets the way there privately.
 - When a recap goes to several channels, the first that can have a thread gets it and the others lead there.
 - **Where there can't be a thread** (a voice channel, no permission, a card about several matches), the button shows one round with a menu of the others.
-- **Each recap is followed by the rounds worth watching** (`RECAP_ROUNDS=0` turns them and the thread off): the best round won and the most telling one lost, picked by `round_replay.recap_rounds`.
-  A round under `RECAP_WEIGHT` is left out, but a match always gets its most telling one if any can be shown.
+- **Each recap is followed by the rounds worth watching** (`RECAP_ROUNDS=0` turns them and the thread off): the play of the match, or without one the round won that turned the most, and the round lost that did (`round_picks.to_watch`).
+  There are always two, next to each other, as long as two can be shown.
+  When both would be about the same kind of play, another loss that turned about as much (`CLOSE`) has the second place.
+- **A round has one headline everywhere**, in the match page's words: what a player did, and what the round was won or lost from when that is news (`TURNED`).
+  Without a play worth telling it is what went wrong for us, as `round_replay.tell` says it.
+  The stars in the thread and in the menu go by the same weight.
   They are a silent reply posted once the videos are made; the recap never waits for it.
 
 **Posting and filling**
@@ -1376,7 +1459,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
-- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, and their thread).
+- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, their thread, and the reel of a night).
 - `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
   With `0` none are kept and past matches get none.
 
