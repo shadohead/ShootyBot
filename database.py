@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Tuple
 from threading import RLock
 import coach_store
+import live_store
 import match_failures
 import position_store
 import presence_notes
@@ -95,6 +96,7 @@ class DatabaseManager:
                 match_failures.init_schema(conn)
                 coach_store.init_schema(conn)
                 presence_notes.init_schema(conn)
+                live_store.init_schema(conn)
 
                 # Users table
                 conn.execute("""

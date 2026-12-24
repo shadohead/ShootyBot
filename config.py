@@ -43,6 +43,10 @@ TRENDS_TIMEZONE = os.getenv("TRENDS_TIMEZONE", "US/Pacific")
 # off, and the analysis of past games (match_backfill) with it.
 TRENDS_SYNC_INTERVAL_HOURS = float(os.getenv("TRENDS_SYNC_INTERVAL_HOURS", "3"))
 
+# Post what is worth knowing about a map when a match on it starts. Off until the
+# notes about Discord's presence (presence_notes) show that a start can be seen.
+MAP_BRIEFS = os.getenv("MAP_BRIEFS", "0") != "0"
+
 # Post the rounds worth watching under each match recap. 0 turns it off.
 RECAP_ROUNDS = os.getenv("RECAP_ROUNDS", "1") != "0"
 # Disk space for finished round videos, in GB (about 30 matches each). The

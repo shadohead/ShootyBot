@@ -32,6 +32,7 @@ The bot follows a clean, modular architecture:
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
+- **live_game.py / live_store.py / live_view.py / handlers/live_matches.py**: The brief of a map while its match loads, off by default (see "When a Match Starts")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
@@ -1133,6 +1134,28 @@ Read it with `SELECT first_seen, people, example FROM presence_notes ORDER BY fi
 - It stops for good at `MAX_NOTES` kinds.
 - **`after` in `on_presence_update` is the live member**, so two changes at the same moment are seen as one.
 
+### When a Match Starts
+
+`handlers/live_matches.py` posts a map's brief (`map_brief`) while the match on it is loading.
+It is off unless `MAP_BRIEFS=1`, because the shapes `live_game.read` understands come from one published screenshot ("Competitive (Sunset) 10 - 9").
+Compare them with the `presence_notes` table before turning it on.
+
+- **A start is seen in Discord's presence only** (`live_game.just_started`), as Henrik has nothing about a running match.
+  It takes a score of 0 - 0, or without a score somebody who was seen in the menu before.
+  The timer in the presence is the party's age, so it can't tell.
+- **One linked player's presence speaks for the squad** (`live_game.squad`): the others in the same Valorant queue or voice channel count when they show the same map, or have the game open and show nothing about it.
+  It takes `MIN_SQUAD` of them with a Riot account linked in the bot.
+- **What a queue is for is asked in one place** (`_queues`), and where to post is up to `recap_posts.channels_for`.
+- **There is one message per match**, silent, and its row in `live_matches` is written before it is sent, so a restart or a flickering presence never leads to a second one.
+  The same map isn't briefed twice in an evening.
+- **Late is worse than never**: after the first round nothing is posted any more.
+- **When a match shows but not its map**, the message asks "Which map?" after `ASK_SECONDS`, with a button per map that came up in the last ranked matches.
+  One tap by anybody, or the map showing after all, turns it into the brief.
+- **It leaves with the recap** (`match_recap`, an event `match_tracker` dispatches), or when the next match starts.
+  A recap that comes late only takes messages from before its match ended.
+- **Never add anything about the match itself**, like its score or who the opponents are.
+  Riot's rules for third-party tools allow general advice and one's own past matches, but no scouting and nothing that uses live data to help.
+
 ### Coaching
 
 The page **My goal** is one stat, twenty ranked games, one honest answer.
@@ -1237,6 +1260,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
 - `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, and their thread).
+- `MAP_BRIEFS` (default `0`, `1` posts a map's brief when a match on it starts).
 - `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
   With `0` none are kept and past matches get none.
 
