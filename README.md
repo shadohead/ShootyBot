@@ -6,7 +6,7 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
 - **Match recaps**: when a match ends, three pictures tell it at a glance: the score and every round, the squad with their numbers, openings and trades and who ranked up, and everyone's agent with two accolades, each with its own icon.
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
 - **Session recaps**: when everyone is done for the night, a picture of it follows by itself: every match, everyone's totals with an arrow where they were far from their usual, what stood out, and what it did to their rank.
-- **The year**: on New Year's Day the squad's year follows by itself: every night they played, their maps, duos and records, and two titles for everyone.
+- **The year**: on New Year's Day the squad's year follows by itself: every night they played, their maps, duos and records, what nobody asked for, and two titles for everyone.
   **My year** under it shows whoever presses it their own.
 - **Coaching**: **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
   It also shows on the map where the player keeps dying, once that is clearly more than luck, with the rounds it happened in.
@@ -22,7 +22,8 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   Only whoever opened it sees it, until they press **Post**.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
 
-There are four commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, and `/shootysetup` for a channel's ping role, voice channel, party size and game.
+There are four commands: `/st`, `/stsettings` for the queue that is open, `/shooty`, and `/shootysetup` for what a channel is for, its ping role, voice channel and party size.
+The queue works the same for League of Legends or the gym, and everything about Valorant stays out of those channels.
 Right-clicking a member and opening **Apps** shows their stats privately.
 
 ## Setup

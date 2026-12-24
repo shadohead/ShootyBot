@@ -143,6 +143,7 @@ async def restore_party_state_from_reactions(bot: commands.Bot) -> int:
 
             shooty_context.channel = channel
             shooty_context.current_st_message_id = message_id
+            shooty_context.deleted_message_id = None if message else message_id
             for attr in ("bot_soloq_user_set", "bot_fullstack_user_set",
                          "plus_ones", "reaction_users", "scheduled_for", "last_active"):
                 setattr(shooty_context, attr, getattr(staged, attr))
@@ -354,6 +355,10 @@ def apply_party_reaction(context, user, emoji, added):
         if emoji == EMOJI["THUMBS_UP"]:
             context.add_soloq_user(user)
         else:
+            # Whoever started the queue is in without a 👍 of their own, and after
+            # 🔄 everyone is. For them this is the one that counts.
+            if user.id not in context.reaction_users.get(EMOJI["THUMBS_UP"], ()):
+                context.remove_soloq_user(user)
             context.add_fullstack_user(user)
     else:
         if emoji == EMOJI["THUMBS_UP"]:
@@ -498,6 +503,22 @@ class ReactionHandler(commands.Cog):
         await self.bot.update_status_with_queue_count()
 
     @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        await self._deleted(payload.channel_id, {payload.message_id})
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        await self._deleted(payload.channel_id, payload.message_ids)
+
+    async def _deleted(self, channel_id: int, message_ids: Set[int]) -> None:
+        """Somebody deleted posts. Without its own, nobody can see a queue or get
+        out of it, so it no longer counts as open. It isn't ended by that."""
+        context = context_manager.contexts.get(channel_id)
+        if context is not None and context.current_st_message_id in message_ids:
+            context.deleted_message_id = context.current_st_message_id
+            await self.bot.update_status_with_queue_count()
+
+    @commands.Cog.listener()
     async def on_voice_state_update(
         self,
         member: discord.Member,
@@ -512,7 +533,7 @@ class ReactionHandler(commands.Cog):
         refreshed_any = False
         for shooty_context in context_manager.contexts.values():
             # Skip channels that have no active message to update
-            if not shooty_context.current_st_message_id:
+            if shooty_context.current_st_message_id in (None, shooty_context.deleted_message_id):
                 continue
 
             # Only act if this member is currently queued in this context

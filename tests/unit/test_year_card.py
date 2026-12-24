@@ -12,7 +12,7 @@ from tests.drawings import check_words, written
 from tests.matches import FakeArt
 from tests.replays import FakeAssets
 from tests.years import Made
-from year import Fact, Group, Pair, Person, Record, Squad, Title, Year, look_back
+from year import Fact, Fun, Group, Pair, Person, Record, Squad, Title, Year, look_back
 from year_card import (CROWD, player_art, player_in_words, render_player, render_squad, squad_art,
                        squad_in_words)
 
@@ -32,18 +32,27 @@ TIES = (Fact("trades", "Bodyguard", "1,147 avenged", "{0} for {1}", (0, 1)),
         Fact("wingman", "Personal assistant", "1,401 assists", "{0} for {1}", (1, 0)),
         Fact("soulmates", "Good together", "126-121-12", "{0} and {1}", (0, 1)),
         Fact("left_chat", "Better apart", "172-193-12", "{0} and {1}", (1, 0), tease=True))
+FUN = Fun(146_040_100, False, (
+    Fact("team:polite", "The usual", "7-13", "121+ times", map="Fracture", tease=True),
+    Fact("team:robbed", "Somehow lost", "5v1", "to one Deadlock, Fracture", agent="Deadlock", tease=True),
+    Fact("refund", "I want a refund", "11,054+", "full buys without a kill", (0,), "Jett", tease=True),
+    Fact("vegan", "Went vegan", "17 rounds", "without a kill, Sep 28", (1,), "Omen", tease=True),
+    Fact("chef", "Personal chef", "13 deaths", "to one Deadlock, Fracture", (0,), "Sova", tease=True),
+    Fact("temu", "Temu Deadlock", "15 kills", "the real one had 34", (1,), "Deadlock", tease=True),
+    Fact("beeping", "Didn't hear it beep", "118+ times", "blown up by the spike", (0,), "Jett", tease=True),
+    Fact("victim", "Nemesis", "11,349+", "deaths to Deadlock", agent="Deadlock")))
 
 
-def person(user, agents=4, facts=FACTS):
+def person(user, agents=4, facts=FACTS, fun=FUN):
     return Person(user, AGENTS[user % 9], 1235, 24829, 22890, Record(608, 617, 10),
                   tuple(Group(agent, 310, Record(1, 2, 0), 1.0, 130.0) for agent in AGENTS[:agents]),
-                  (Group("Fracture", 100, Record(60, 40, 0), 1.0, 130.0),), TITLES, facts)
+                  (Group("Fracture", 100, Record(60, 40, 0), 1.0, 130.0),), TITLES, facts, fun)
 
 
-def a_year(people, maps=12, ties=TIES, records=FACTS):
+def a_year(people, maps=12, ties=TIES, records=FACTS, fun=FUN):
     squad = Squad(tuple(range(people)), 130, 1263, 25439, 115739, {}, tuple(
         Group(name, 100, Record(60, 40, 10), 1.0, 130.0) for name in ("Fracture", "Ascent", "Summit")[:maps] * 4)[:maps],
-        Pair((0, 1), Record(600, 600, 10)), ties, records)
+        Pair((0, 1), Record(600, 600, 10)), ties, records, fun)
     return Year(2025, squad, {user: person(user) for user in range(people)})
 
 
@@ -62,25 +71,31 @@ def test_the_squads_pictures_fit_and_are_never_taller_than_discord_shows(monkeyp
     called, drawn = {user: LONG[(user + people) % 4] for user in range(people)}, []
     check_words(monkeypatch, lambda: drawn.extend(render_squad(year, called, art)))
     assert all(wide == real(WIDTH) and tall <= real(TALLEST) for wide, tall in sizes(drawn))
-    assert len(drawn) == 4 + -(-people // 8) == len(squad_in_words(year, called)) <= 10
+    assert len(drawn) == 5 + -(-people // 8) == len(squad_in_words(year, called)) <= 10
 
 
-@pytest.mark.parametrize('maps, ties, records', [(1, 0, 1), (2, 1, 2), (5, 2, 3), (7, 3, 7), (11, 4, 8)])
-def test_however_little_there_is(monkeypatch, maps, ties, records):
-    year = a_year(3, maps, TIES[:ties], FACTS[:records])
+def fun(*kept):
+    return FUN._replace(facts=FUN.facts[slice(*kept)])
+
+
+@pytest.mark.parametrize('maps, ties, records, some', [
+    (1, 0, 1, None), (2, 1, 2, fun(1)), (5, 2, 3, fun(3)), (7, 3, 7, fun(-2, None)), (11, 4, 8, fun(2, None))])
+def test_however_little_there_is(monkeypatch, maps, ties, records, some):
+    year = a_year(3, maps, TIES[:ties], FACTS[:records], some)
     art = squad_art(year).fetch(FakeArt())
     drawn = []
     check_words(monkeypatch, lambda: drawn.extend(render_squad(year, names(3, "Ming"), art)))
+    assert len(drawn) == 5 + bool(some) == len(squad_in_words(year, names(3, "Ming")))
     assert max(tall for _, tall in sizes(drawn)) <= real(TALLEST)
 
 
-@pytest.mark.parametrize('agents, facts', [(1, 1), (2, 3), (3, 5), (9, 8)])
-def test_a_players_pictures_fit(monkeypatch, agents, facts):
-    one = person(0, agents, FACTS[:facts])
+@pytest.mark.parametrize('agents, facts, some', [(1, 1, None), (2, 3, fun(1)), (3, 5, fun(5)), (9, 8, FUN)])
+def test_a_players_pictures_fit(monkeypatch, agents, facts, some):
+    one = person(0, agents, FACTS[:facts], some)
     art = player_art(one).fetch(FakeArt())
     called, drawn = names(2, LONG[facts // 2 % 4]), []
     check_words(monkeypatch, lambda: drawn.extend(render_player(2025, one, called, art)))
-    assert len(drawn) == 2 == len(player_in_words(2025, one, called))
+    assert len(drawn) == 2 + bool(some) == len(player_in_words(2025, one, called))
     assert max(tall for _, tall in sizes(drawn)) <= real(TALLEST)
 
 
@@ -91,8 +106,8 @@ def test_it_can_be_drawn_without_any_art():
             return None
         map_splash = agent_portrait = weapon_icon = agent_icon
     year = a_year(CROWD + 1)
-    assert len(render_squad(year, names(8, "Ming"), squad_art(year).fetch(Nothing()))) == 5
-    assert len(render_player(2025, person(0), names(2, "Ming"), player_art(person(0)).fetch(Nothing()))) == 2
+    assert len(render_squad(year, names(8, "Ming"), squad_art(year).fetch(Nothing()))) == 6
+    assert len(render_player(2025, person(0), names(2, "Ming"), player_art(person(0)).fetch(Nothing()))) == 3
 
 
 def test_nothing_is_cut_short_or_too_small_to_read(monkeypatch):
@@ -101,7 +116,8 @@ def test_nothing_is_cut_short_or_too_small_to_read(monkeypatch):
     texts = [text.words for text in seen]
     assert not [words for words in texts if "…" in words]
     for wanted in ("2025", "130", "nights", "Records", "Biggest comeback", "won 25-23 on Fracture",
-                   "1,210", "matches together", "Ming for Ming", "New sheriff in town"):
+                   "1,210", "matches together", "Ming for Ming", "New sheriff in town", "Nobody asked, but",
+                   "We spent at least", "146,040,100", "That's 50,358 Vandals", "to one Deadlock, Fracture"):
         assert wanted in texts, wanted
     assert min(text.size for text in seen) * 600 / WIDTH > 12        # as wide as on a computer
 
@@ -111,9 +127,11 @@ def test_a_real_one_with_every_day_in_it():
     year = look_back(2024, made.rows, made.replay, pytz.timezone('US/Pacific'))
     called = {1: "Nova", 2: "Mika"}
     drawn = render_squad(year, called, squad_art(year).fetch(FakeArt()))
-    assert len(drawn) == 5
+    assert len(drawn) == 6
     words = "\n".join(squad_in_words(year, called))
     assert "2024: 15 nights, 45 matches" in words and "Nova and Mika: 45 matches together" in words
+    assert "Nobody asked, but\nWe spent 5,400,000 credits. That's 1,862 Vandals.\nThe usual: 7-13, 15 times" in words
     words = "\n".join(player_in_words(2024, year.people[1], called))
     assert "Partner in crime: Mika, 45 matches, 30-15 together" in words
+    assert "\nSpent 2,700,000 credits. That's 931 Vandals.\n" in words
     assert "red0" not in words

@@ -110,3 +110,22 @@ def test_reading_does_not_change_the_replay():
     before = copy.deepcopy(replay)
     coach_moments.moments(replay, ['red0'])
     assert replay == before
+
+
+def test_of_two_rounds_alike_the_one_that_cost_more_is_watched():
+    """Both times they died first and nobody traded it. The first time the round was
+    still open, the second time it was a pistol against rifles."""
+    lost = ('blue', *[(9 + i, f'blue{i}', f'red{i}') for i in range(5)])
+
+    def poor(raw):
+        for n, rnd in enumerate(raw['rounds']):
+            for stats in rnd['player_stats']:
+                red = stats['player_puuid'].startswith('red')
+                stats['economy'] = {'loadout_value': 300 if n and red else 4000, 'remaining': 0,
+                                    'weapon': {'name': 'Classic'}, 'armor': {'name': None}}
+    raw = raw_match(lost, lost)
+    poor(raw)
+    even, eco = [m for m in coach_moments.moments(build(raw), ['red0']) if m.kind == 'first']
+    assert (even.weight, even.round, eco.round) == (eco.weight, 1, 2)
+    assert even.swing > eco.swing > 0
+    assert choose([even, eco])[0] == even

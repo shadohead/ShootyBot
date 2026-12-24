@@ -77,7 +77,7 @@ async def test_the_year_comes_by_itself_and_once(server, played):            # n
         words = picture(post)
         assert f'{YEAR}: 8 nights, 24 matches' in words
         assert 'Ming and Alex\\_: 24 matches together' in words or 'Ming and Alex_: 24' in words
-        assert len(server.uploads[int(post['id'])]) == 5
+        assert len(server.uploads[int(post['id'])]) == 6
         assert ids(post) == [MINE] and 'red0' not in str(post)
         await check(client, new_year(hour=13))
     async with played() as client:

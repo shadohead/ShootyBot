@@ -98,9 +98,9 @@ class TestRoster:
         assert parse_roster('["a#b#c"]')[0].riot_ids == (('a#b', 'c'),)
 
     def test_names_keep_their_spelling_and_ids_stay_url_safe(self):
-        member = parse_roster('["Seleção#NA1"]')[0]
-        assert (member.name, member.id) == ('Seleção', 'selecao')
-        assert parse_roster('["spooky meme slam#kewk"]')[0].id == 'spooky-meme-slam'
+        member = parse_roster('["Coração#NA1"]')[0]
+        assert (member.name, member.id) == ('Coração', 'coracao')
+        assert parse_roster('["sleepy goose run#honk"]')[0].id == 'sleepy-goose-run'
         assert parse_roster('[{"name": "한글", "accounts": ["x#y"]}]')[0].id == 'player'
 
     def test_members_whose_names_collide_get_distinct_ids(self):

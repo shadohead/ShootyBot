@@ -25,7 +25,7 @@ class Tracks:
 
     def at(self, t):
         spots = {**self.others, **self.where[max((k for k in self.where if k <= t), default=min(self.where))]}
-        return {i: Spot(at, None, 0) for i, at in spots.items()}
+        return {i: Spot(at, None) for i, at in spots.items()}
 
 
 def magnifiers(*kills, others=()):

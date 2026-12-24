@@ -328,6 +328,13 @@ def _clutch(p):
     p.bar(*[(-x, y) for x, y in back], width=10)
 
 
+@_icon("play", RARE)
+def _play(p):
+    """Play it again: the star of the match, with a play button on it."""
+    p.star(50, 53, 48, inner=.6)
+    p.poly((38, 33), (70, 54), (38, 75), fill=p.accent, gap=5)
+
+
 @_icon("army", RARE)
 def _army(p):
     """A helmet with a star on it, over eyes that mean it."""

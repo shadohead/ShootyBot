@@ -11,6 +11,7 @@ import discord
 
 import match_recap
 import rank_ups
+import channel_game
 import recap_posts
 from coach_recap import Note
 from context_manager import ContextManager, ShootyContext
@@ -61,8 +62,8 @@ def route():
         database = MagicMock()
         database.get_all_channel_settings.return_value = [
             {'channel_id': c.id, 'game_name': game} for c, game in (games or [])]
-        with patch('recap_posts.context_manager', contexts), \
-                patch('recap_posts.database_manager', database):
+        with patch('channel_game.context_manager', contexts), \
+                patch('channel_game.database_manager', database):
             found = recap_posts.channels_for(guild, [{'member': A}, {'member': B}])
         return [c.name for c in found]
     return _route
@@ -76,7 +77,7 @@ def test_queue_in_another_channel_does_not_pull_the_recap_there(route):
     assert route([FITNESS, SHOOTY], [(FITNESS, [A, B])]) == ['shooty-games']
 
 
-def test_registered_channel_beats_channel_names(route):
+def test_a_registered_channel_makes_names_unnecessary(route):
     channels = [FITNESS, SHOOTY, LFG]
     assert route(channels, [(SHOOTY, [A, B])], [(LFG, 'VALORANT'), (FITNESS, None)]) == ['lfg']
 
@@ -93,20 +94,19 @@ def test_queued_valorant_channel_beats_other_valorant_channels(route):
 
 
 @pytest.mark.parametrize('queued', [[A], [A, B]])
-def test_without_a_valorant_channel_the_recap_follows_the_queue(route, queued):
-    assert route([FITNESS, LFG], [(LFG, queued)]) == ['lfg']
+def test_a_queue_nobody_knows_to_be_for_valorant_gets_no_recap(route, queued):
+    """It used to, for the first day, which is how one ended up in #fitness."""
+    assert route([FITNESS, LFG], [(FITNESS, queued)]) == []
 
 
-def test_without_a_valorant_channel_an_old_queue_gets_nothing(route):
-    """Queues stay open until ended, so a forgotten one must not attract recaps."""
-    old, recent = (FITNESS, [A, B], 72), (LFG, [A], 5)
-    assert route([FITNESS, LFG], [old]) == []
-    assert route([FITNESS, LFG], [old, recent]) == ['lfg']
-
-
-def test_without_a_valorant_channel_only_one_queue_gets_the_recap(route):
-    assert route([FITNESS, LFG], [(FITNESS, [A], 0), (LFG, [A, B], 2)]) == ['lfg']
-    assert route([FITNESS, LFG], [(FITNESS, [A, B], 6), (LFG, [A, B], 2)]) == ['lfg']
+def test_a_channel_where_queues_lead_to_matches_gets_the_recap(route, monkeypatch):
+    """Whatever it is called, and however long ago its queue was opened."""
+    monkeypatch.setattr(channel_game.channel_games, 'records',
+                        {LFG.id: channel_game.Record(159, 92), FITNESS.id: channel_game.Record(40, 38)})
+    gym = (FITNESS, [A, B], 0)
+    assert route([FITNESS, LFG], [gym, (LFG, [A], 72)]) == ['lfg']
+    assert route([FITNESS, LFG], [gym]) == ['lfg']
+    assert route([FITNESS, LFG], [gym, (LFG, [A, B])], [(LFG, 'Rocket League')]) == []
 
 
 def test_a_channel_set_to_another_game_never_gets_a_recap(route):

@@ -121,7 +121,8 @@ class Magnifiers:
         for k in range(steps + 1):
             t, _ = pace.at(max(0, one.start + (one.end - one.start) * k / steps))
             people += [ground.pixel(s.at) for s in tracks.at(t).values()]
-        floor = [ground.pixel(((x + .5) * CELL, (y + .5) * CELL)) for x, y in ground.walk]
+        floor = [ground.pixel(((x + .5) * CELL, (y + .5) * CELL)) for x, y in ground.walk
+                 if x % 2 == y % 2 == 0]                # a quarter of it is enough to compare
         room = SIZE - GLASS - _EDGE
 
         def cost(at):
