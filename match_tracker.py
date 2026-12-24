@@ -16,6 +16,7 @@ import discord
 from channel_game import channel_games
 from context_manager import ShootyContext, context_manager
 from database import database_manager
+from handlers.reaction_handler import party_busy, party_lock, refresh_party_message
 from match_squad import MIN_SQUAD, members_in
 from night_recaps import NightRecaps
 from recap_posts import RecapPosts
@@ -40,6 +41,9 @@ class MatchTracker:
     # A break between two games is still playing. Never a limit on how long a
     # session may stay open.
     ACTIVITY_WINDOW_HOURS = 1.5
+    # After the start of a queue's last match and the last tap on it. Nobody ever
+    # came back to one after that: the next evening starts with a new /st.
+    EMPTY_AFTER_HOURS = 4
 
     def __init__(self, bot: discord.Client, nights: Optional[NightRecaps] = None) -> None:
         self.bot = bot
@@ -75,6 +79,7 @@ class MatchTracker:
             try:
                 await channel_games.learn()
                 await self._check_all_servers()
+                await self._empty_finished_queues()
                 self._forget_empty_queues()
                 self._save_state_to_database()
                 await asyncio.sleep(self._current_check_interval())
@@ -202,12 +207,37 @@ class MatchTracker:
                 self.stack_has_played[channel.id] = True
                 self._state_dirty = True
 
-    def _forget_empty_queues(self) -> None:
-        """Forget what was noted about queues users have emptied.
+    def _is_finished(self, channel_id: int, context: ShootyContext) -> bool:
+        """Whether a queue's people have played, and stopped long ago."""
+        played = self.stack_last_activity.get(channel_id)
+        return (played is not None and bool(context.users) and context.scheduled_for is None
+                and time.time() - max(played.timestamp(), context.last_used())
+                > self.EMPTY_AFTER_HOURS * 3600 and not self._anyone_playing(context.users))
 
-        Only that. A queue has no age or presence limit, and nothing but the
-        commands may end a session or take people out of it.
+    async def _empty_finished_queues(self) -> None:
+        """Take everyone out of the queues that have played and are done, so that
+        nobody is counted who went to bed.
+
+        Only those: a queue that never played has no age limit, and the session goes
+        on either way. Undo clear in the settings brings everyone back.
         """
+        for guild in self.bot.guilds:
+            for channel, context in list(channel_games.queues(guild)):
+                if party_busy(context) or not self._is_finished(channel.id, context):
+                    continue
+                try:
+                    async with party_lock(context):
+                        logging.info(f"Emptying the queue in channel {channel.id}: "
+                                     f"{len(context.users)} people, done playing")
+                        context.backup_state()
+                        context.reset_users()
+                        await refresh_party_message(channel, context)
+                except Exception as e:
+                    log_error(f"emptying the queue in channel {channel.id}", e)
+                await self.bot.update_status_with_queue_count()
+
+    def _forget_empty_queues(self) -> None:
+        """Forget what was noted about queues with nobody in them."""
         for channel_id, context in list(context_manager.contexts.items()):
             if not context.users and (channel_id in self.stack_has_played
                                       or channel_id in self.stack_last_activity):

@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import discord
@@ -873,6 +874,69 @@ async def test_the_gym_and_valorant_keep_out_of_each_others_way(server, launch, 
             context = client.contexts.get_context(CHANNEL)
             assert client.db.get_session(context.current_session_id)['game_name'] == 'VALORANT'
         client.match_tracker = None
+
+
+@pytest.mark.parametrize('hours, kept_by', [
+    (5, None), (3, 'time'), (5, 'a tap'), (5, 'the game'), (5, 'no match'), (5, 'the gym'),
+    (5, 'a set time')])
+async def test_a_queue_that_is_done_playing_is_emptied(server, launch, monkeypatch, hours, kept_by):
+    """People stood in it all night and the next day. Nobody plays from it again."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        await settled(client)
+        context = client.contexts.get_context(CHANNEL)
+        session_id = context.current_session_id
+        tracker = client.match_tracker = MatchTracker(client)
+        if kept_by != 'no match':
+            tracker.stack_last_activity[CHANNEL] = datetime.now(timezone.utc)
+        later = time.time() + hours * 3600
+        monkeypatch.setattr('match_tracker.time', SimpleNamespace(time=lambda: later))
+        if kept_by == 'a tap':
+            context.last_active[ALEX] = int(later) - 3600
+        if kept_by == 'the game':
+            await server.plays(ALEX, 'VALORANT')
+            await server.until(lambda: client.get_guild(GUILD).get_member(ALEX).activities, "still playing")
+        if kept_by == 'the gym':
+            context.game_name = 'GYM'
+            client.contexts.save_context(CHANNEL)
+        if kept_by == 'a set time':
+            context.scheduled_for = int(later) + 3600
+        await tracker._empty_finished_queues()
+        assert {user.id for user in context.users} == ({MING, ALEX} if kept_by else set())
+        if not kept_by:
+            assert 'sadge' in text_of(queue) and context.current_session_id == session_id
+            await server.until(lambda: server.presences[-1].startswith('/shooty | v'), "nobody")
+            panel = await open_panel(server)
+            await server.click(MING, panel, 'b:restore')
+            await server.until(lambda: '**2/5**' in lines(queue), "both are back")
+            await settled(client)
+        client.match_tracker = None
+
+
+async def test_a_queue_that_is_done_playing_is_emptied_after_a_restart(server, launch, monkeypatch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        await settled(client)
+        tracker = MatchTracker(client)
+        tracker.stack_has_played[CHANNEL] = True
+        tracker.stack_last_activity[CHANNEL] = datetime.now(timezone.utc)
+        tracker._save_state_to_database(force=True)
+    later = time.time() + 5 * 3600
+    monkeypatch.setattr('match_tracker.time', SimpleNamespace(time=lambda: later))
+    async with launch() as client:
+        tracker = MatchTracker(client)
+        tracker._load_state_from_database()
+        assert '**2/5**' in lines(queue)
+        await tracker._empty_finished_queues()
+        await server.until(lambda: 'sadge' in text_of(queue), "empty")
+        await settled(client)
+    async with launch() as client:
+        assert 'sadge' in text_of(queue)
+        await server.click(MING, await open_panel(server), 'b:restore')
+        await server.until(lambda: '**2/5**' in lines(queue), "both are back")
+        await settled(client)
 
 
 @pytest.mark.parametrize('may_answer', [True, False])

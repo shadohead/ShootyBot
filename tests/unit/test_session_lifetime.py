@@ -1,4 +1,5 @@
-"""Open sessions survive idle time, offline presence and process restarts."""
+"""Open sessions survive idle time, offline presence and process restarts, and so
+does a queue that hasn't played."""
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -15,9 +16,8 @@ from tests.unit.test_party_snapshot_recovery import world  # noqa: F401 (fixture
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('has_played', [False, True])
 @pytest.mark.parametrize('has_users', [False, True])
-async def test_idle_polling_preserves_session_and_queue(world, monkeypatch, has_played, has_users):
+async def test_idle_polling_preserves_session_and_queue(world, monkeypatch, has_users):
     w = world
     if has_users:
         w.context.add_soloq_user(w.people[1])
@@ -30,8 +30,6 @@ async def test_idle_polling_preserves_session_and_queue(world, monkeypatch, has_
         side_effect=lambda context: context.reset_users())
     tracker = MatchTracker(w.bot)
     tracker._state_dirty = True
-    tracker.stack_has_played[123] = has_played
-    tracker.stack_last_activity[123] = discord.utils.utcnow()
     monkeypatch.setattr('match_tracker.context_manager', w.cm)
     # Exercise the background loop, including its persistence step, with real
     # SQLite and no network requests or wall-clock waiting.

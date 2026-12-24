@@ -251,7 +251,7 @@ in-progress session.
   `ACTIVITY_WINDOW_HOURS`. Only background work asks (the analysis of past matches,
   and round videos on a small machine), to stay out of the way.
   It never delays an update and never ends a session.
-  Open queues remain saved until an explicit session or party command changes them.
+  Open queues remain saved until a session or party command changes them, or they are done playing.
 - **Tracker state is per session**: `MatchTracker.reset_stack_tracking()` wipes a
   channel's `has_played`/`last_activity` (memory + `stack_state` row) on every new
   `/st` and whenever a stack ends. On startup, `stack_state` rows are only loaded
@@ -573,8 +573,13 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 - **Match recaps only go to a channel for Valorant** (`recap_posts.channels_for`, see "Valorant and Everything Else").
   Of several, the ones whose queue holds players of the match get it, and otherwise the best one.
   With none it goes nowhere: never guess an unrelated channel (a first-text-channel fallback once put recaps in a fitness channel).
+- **A queue that is done playing is emptied** (`MatchTracker._empty_finished_queues`),
+  `EMPTY_AFTER_HOURS` after its last match started and after the last tap, unless somebody still has the game open or a time is set.
+  In the first year and a half of saved queues nobody ever played from one again after that, and people were counted in them for a day.
+  Its session goes on, and **Undo clear** brings everyone back.
+  A queue that hasn't played is never touched.
 - **Sessions persist until explicitly ended**: idle time, offline presence and
-  queue age never end a session or clear its players. Startup recovery accepts open
+  queue age never end a session, or clear the players of a queue that hasn't played. Startup recovery accepts open
   sessions of any age, including their saved guests. Only **End** in `/stsettings`,
   `$stend` or an explicit new `/st` ends one. The recap of a night never does.
 - **4xx responses are returned, not retried** - only 429 (after waiting) and 5xx/network
@@ -1037,7 +1042,7 @@ Rules that are easy to break:
   One of them playing on alone doesn't delay it, and neither does somebody in voice who plays something else.
   What they do is watched from the first match on.
   Three hours after the last match it is over in any case.
-- **The recap ends nothing**: no queue, and nobody is taken out of one.
+- **The recap ends nothing**: no queue, and nobody is taken out of one because of it.
   When they go on playing, a new recap takes the place of the old one, which is deleted.
 - **It comes once.**
   `night_recaps` in the database has the last match each posted recap covers, and `utils.once` stops Discord from posting it twice.
