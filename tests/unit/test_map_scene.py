@@ -60,8 +60,8 @@ def test_marks_have_an_edge_and_each_its_shape(mark):
 
 
 def test_a_line_is_strongest_where_it_hits():
-    shown = scene(CORNER, GROUND.place(2900, 900))
-    start, hit = GROUND.place(2900, 900), CORNER
+    start, hit = GROUND.place(900, 2900), CORNER
+    shown = scene(start, hit)
     shown.lines([(start, hit)], RED)
     by_start, by_hit = (colour(shown, [a + (b - a) * part for a, b in zip(start, hit)])
                         for part in (.1, .9))

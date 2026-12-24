@@ -66,6 +66,7 @@ async def restored(item):
                                               'month', '90d').encode()),
     Place('stack', 0, stack_view.StackState(99999).encode()),
     Place('sessions', 0, '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f'), Place('goal', 0, ''),
+    Place('maps', 0, 'Icebox'),
     *(Place('insights', ME, insight_view.InsightState(ME, view).normalized().encode())
       for view in insight_view.VIEWS)], ids=lambda p: f'{p.page} {p.state}')
 async def test_a_page_is_posted_the_way_it_looks(place):

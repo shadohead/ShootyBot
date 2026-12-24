@@ -5,27 +5,31 @@ fights break out anywhere."""
 import json
 import random
 import zlib
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 
 from PIL import Image
 
+import death_view
 from replay_assets import MapArt
 from round_replay import REPLAY_VERSION
+from tests import seasons
 from tests.replays import FakeAssets
 
 MAP = 'Testmap'
 CORNER, PORCH = (900, 900), (5200, 5000)        # the two places, in world units
 CALLOUTS = [dict(superRegionName=area, regionName=name, location=dict(x=x, y=y))
-            for area, name, x, y in (('A', 'Site', 3000, 500), ('A', 'Corner', *CORNER),
-                                     ('B', 'Porch', *PORCH), ('B', 'Site', 1500, 5000),
-                                     ('Attacker Side', 'Spawn', 5900, 300))]
+            for area, name, x, y in (('A', 'Site', 500, 3000), ('A', 'Corner', *CORNER),
+                                     ('B', 'Porch', *PORCH), ('B', 'Site', 5000, 1500),
+                                     ('Attacker Side', 'Spawn', 300, 5900))]
 GEOMETRY = {'maps': [dict(displayName=MAP, callouts=CALLOUTS)]}
-WALL = 3000, 3200               # from top to bottom, most of the way across
+WALL = 3000, 3200               # from one x to the other, most of the way across
 ROUNDS = 20                     # the player's team attacks in the first half
 MATES, FOES = range(1, 5), range(5, 10)
 
 
 class Assets(FakeAssets):
-    """62 metres across, with the wall in the middle."""
+    """62 metres across, with the wall in the middle. In the game x goes down the map."""
 
     def map_art(self, name):
         if not self.maps:
@@ -43,7 +47,7 @@ def near(rnd, place, metres=3):
 
 
 def anywhere(rnd):
-    return [rnd.randint(50, 6200), rnd.choice((rnd.randint(50, 2900), rnd.randint(3300, 6200)))]
+    return [rnd.choice((rnd.randint(50, 2900), rnd.randint(3300, 6200))), rnd.randint(50, 6200)]
 
 
 def kill(t, killer, victim, where, weapon='Vandal'):
@@ -68,8 +72,8 @@ def replay(number, puuid='mine', deaths=0, kills=0, defending=0, seed=0, fights=
         if n < kills:
             fight(0, 5, p0=near(rnd, PORCH))
         if n < deaths or half <= n < half + defending:
-            fight(6, 0, p0=near(rnd, CORNER), p6=near(rnd, (3000, 500)),
-                  **{f'p{i}': near(rnd, (5000, 2000)) for i in MATES})
+            fight(6, 0, p0=near(rnd, CORNER), p6=near(rnd, (500, 3000)),
+                  **{f'p{i}': near(rnd, (2000, 5000)) for i in MATES})
         for _ in range(fights):
             ours, theirs = (sorted(alive & set(team)) for team in ((0, *MATES), FOES))
             if ours and theirs:
@@ -92,3 +96,27 @@ def save(db, match_id, started_at, document):
         conn.execute("INSERT OR REPLACE INTO match_replays VALUES (?,?,?,?)", (
             match_id, REPLAY_VERSION, started_at, zlib.compress(json.dumps(document).encode())))
     conn.close()
+
+
+def rows(games, puuid='mine', first=0, days_ago=30):
+    """What the history says about games on this map, for ``seasons.store``."""
+    start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=days_ago)
+    return [dict(row, map=MAP, match_id=f'd{row["match_id"][1:]}')
+            for row in seasons.season(games, start=start, first=first, puuid=puuid)]
+
+
+def play(db, user, games, puuid='mine', first=0, name='Mine', **how):
+    """Saves games on this map, and their replays, for a player in all of them."""
+    played = rows(games, puuid, first)
+    seasons.store(db, user, played, puuid, name)
+    for number, row in enumerate(played, first):
+        save(db, row['match_id'], row['started_at'], replay(number, puuid, **how))
+    return played
+
+
+def stand_in(monkeypatch, db, maps=True):
+    """Have the bot look for habits in ``db`` and on this map."""
+    monkeypatch.setattr(death_view, 'database_manager', db)
+    monkeypatch.setattr(death_view, 'assets', Assets(maps))
+    monkeypatch.setattr(death_view, '_battles', OrderedDict())
+    monkeypatch.setattr(death_view.geometry_cache, 'snapshot', lambda: GEOMETRY)

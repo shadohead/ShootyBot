@@ -32,6 +32,7 @@ The bot follows a clean, modular architecture:
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
+- **death_spots.py / death_map.py / map_scene.py / death_view.py / maps_view.py**: Where a player keeps dying on a map (see "Where a Player Keeps Dying")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -1159,13 +1160,40 @@ The measurements behind the rules are in `docs/coaching-design.md`.
 - **A round plays inside the review** (`coach_view.WatchButton`), under the words about it, and one at a time.
   Never open another message for it.
   The review is not built again for that: `_as_it_is` sends its message back the way it is, with one more part (`PLAYING`).
-  Its picture stays the same upload, which Discord only does when the edit lists it by id *and* file name and the gallery names it as `attachment://`; a new upload would make it load again.
+  Its pictures stay the same uploads, which Discord only does when the edit lists each by id *and* file name and the gallery names it as `attachment://`; a new upload would make it load again.
+  A card can offer rounds of several matches, so a round is always found by its match and its number.
   A posted review belongs to everyone, so a press there brings a private copy with the round in it.
 - `coach_moments` reads the saved replay (`round_replay`), says what happened and asks one question.
   It can't see aim or utility, so it never judges them.
 - The practice cues are `coach_view.CUES`, one line per goal stat.
 - Pictures are 300 points wide, about a card on a phone, with no text under 12.
   Use `tests/seasons.py` for made-up players whose luck behaves like the real ones'.
+
+### Where a Player Keeps Dying
+
+**My review** ends with it for the map just played, and the page **My maps** has it for any map: a picture with every death in the place and who it came from, the player's own best spot, and rounds to watch.
+`death_spots.py` is the pure maths, `death_map.py` the picture on top of `map_scene.py` (a map cropped to what matters, and the marks on it), `death_view.py` what the two cards share, and `maps_view.py` the page.
+The measurements are in `docs/coaching-design.md`.
+
+- **A pile of deaths is not a habit.**
+  Everybody dies most where most fights are, so a place only counts when the player dies there clearly more often than everybody else in the same games, on the same side, and clearly more often than they get a kill from there.
+- **It has to beat luck.**
+  Hundreds of places are looked at, so the most striking one always looks like something.
+  It is compared with `MADE_UP` players put together from single games of strangers, and at most `LUCK` of those may have a place as striking.
+  A bar per place, like 95%, would find a "habit" in most people who have none.
+  `tests/unit/test_death_spots.py` holds it to that.
+- **Under `ENOUGH` games on a map nothing is said**, and neither about a habit that the last `LATELY` games don't have.
+  In a review nothing at all is shown then; the page says why.
+- **Counts, not verdicts.**
+  How many of the fights in a place a player wins, or how many deaths are traded, doesn't repeat from one half of their games to the other, so it is only counted and never called good or bad.
+- **Attack and defense are never mixed.**
+  The habit and the player's own spot are about the same side, and the picture says which.
+- All accounts of a person count as them, and only ranked matches with a saved replay do.
+- A place is what can be reached on foot within `REACH` metres, so it never goes through a wall.
+  Its name is that of the callout nearest to most of what happened there.
+- The games of the last few maps stay in memory and are read again only after another game there.
+  The review waits `coach_view.DEATHS_SECONDS` for it at most and comes without it after that.
+- `tests/deaths.py` has a small map of its own and made-up games on it.
 
 ### Stats Site (`site/`, `site_export.py`)
 

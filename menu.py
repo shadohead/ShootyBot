@@ -26,6 +26,7 @@ class Page(NamedTuple):
 OWN: Dict[str, Page] = {
     'stats': Page("My stats", "📊", "Rank, last games, agents, maps and guns"),
     'games': Page("My games", "📋", "How each one went, with moments to rewatch"),
+    'maps': Page("My maps", "🗺️", "Where you keep dying, and where you get your kills"),
     'goal': Page("My goal", "🎯", "Work on one stat and see if it really improves"),
     'trends': Page("Trends", "📈", "How any stat is moving, in any mode"),
     'insights': Page("What wins me games", "🏆", "What goes with your wins and your losses"),
