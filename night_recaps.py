@@ -11,11 +11,12 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Dict, Iterable, List, NamedTuple
+from typing import Dict, Iterable, List, NamedTuple, Set
 
 import discord
 
 from database import database_manager
+from night_reel import Reels
 from recap_posts import channels_for
 from session_view import ask_briefly, nights, post_night
 from sessions import GAP, Played
@@ -42,6 +43,8 @@ class NightRecaps:
         self._going: Dict[int, List[_Going]] = {}       # by server, until a match is found
         self._in_voice: Dict[int, float] = {}           # when somebody was last seen there
         self._locks: Dict[int, asyncio.Lock] = {}
+        self._reels = Reels(bot)
+        self._resumed: Set[int] = set()                 # the servers whose reels were looked after
 
     def _lock(self, guild: discord.Guild) -> asyncio.Lock:
         return self._locks.setdefault(guild.id, asyncio.Lock())
@@ -63,6 +66,9 @@ class NightRecaps:
 
     async def check(self, guild: discord.Guild) -> None:
         """Post the recap of every night that is over by now."""
+        if guild.id not in self._resumed:
+            self._resumed.add(guild.id)
+            self._reels.resume(guild, datetime.now(timezone.utc) - LATE)
         async with self._lock(guild):
             if guild.id not in self._going:
                 self._going[guild.id] = [
@@ -97,18 +103,19 @@ class NightRecaps:
         if not channels:
             logging.info(f"No Valorant channel or queue in use for a night in {guild.name}")
             return True
-        sent = mendable = False
+        sent, mendable = [], False
         for channel in channels:
             try:
-                await self._send(night, guild, channel.id, partial(
-                    channel.send, nonce=once('night', night.last, channel.id)))
-                sent = True
+                sent.append(await self._send(night, guild, channel.id, partial(
+                    channel.send, nonce=once('night', night.last, channel.id))))
             except Exception as e:      # doesn't cost the other channels theirs
                 log_error(f"posting a night's recap in {channel}", e)
                 mendable = mendable or not isinstance(e, discord.Forbidden)
-        return sent or not mendable
+        self._reels.follow(guild, night, sent)
+        return bool(sent) or not mendable
 
-    async def _send(self, night: Played, guild: discord.Guild, channel_id: int, send) -> None:
+    async def _send(self, night: Played, guild: discord.Guild, channel_id: int, send
+                    ) -> discord.Message:
         """Post it, and take away the one from before they went on playing."""
         message = await post_night(send, night.last, guild, self.bot)
         logging.info(f"Posted the recap of a night with {len(night.matches)} matches")
@@ -123,6 +130,7 @@ class NightRecaps:
                 await channel.get_partial_message(recap['message_id']).delete()
             except (AttributeError, *SEND_ERRORS) as e:
                 logging.info(f"An outdated recap stays: {e}")
+        return message
 
     async def finish(self, guild: discord.Guild, channel, users: Iterable[int], send) -> bool:
         """Somebody ended a queue with these ``users`` in it, so don't wait any
@@ -136,6 +144,6 @@ class NightRecaps:
             night = next((n for n in every if n.last_start > since and users & set(n.players)), None)
             if (night is None or len(night.matches) < MIN_MATCHES or night.last in done):
                 return False
-            await self._send(night, guild, channel.id, send)
+            self._reels.follow(guild, night, [await self._send(night, guild, channel.id, send)])
             self.match_found(guild)
             return True

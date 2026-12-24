@@ -29,6 +29,7 @@ The bot follows a clean, modular architecture:
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
+- **reel_moments.py / reel_video.py / night_reel.py**: The best moments of a night as one video in its recap (see "Reel of the Night")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
@@ -949,6 +950,38 @@ Rules that are easy to break:
 - **Ids**: `shooty:session:open:<page>` and `shooty:session:list:<page>`, and a night is named by any of its matches.
   Up to version 3.3 a channel stood before the page and the values were ids of `/st` sessions, which `session_view.find` still understands.
 
+### Reel of the Night
+
+Soon after a night's recap its best moments join it as one video: aces, clutches, many kills at once, a spike defused in the last moment, and at most one thing to laugh about.
+Each clip starts with a card that says who and what, and then shows that part of the map from close up.
+
+- **`reel_moments.py`** - pure: finds the moments of a match (`find`), says how good one is (`worth`), picks the ones for a reel (`choose`), and decides which parts of a round a clip shows and how fast (`parts`).
+- **`reel_video.py`** - draws the clips and their sound, in a worker process.
+- **`night_reel.py`** - looks a night's moments up and puts the reel into the recap.
+
+Rules that are easy to break:
+
+- **The recap never waits for its reel.**
+  It is posted first, and the reel is added to that message, below the pictures and above the buttons.
+  `recap_message.change(..., add=True)` keeps the files that are there.
+- **It comes once, and the message itself says whether it did**, so there is no table for it.
+  After a restart the recaps of the last `night_recaps.LATE` that have none get another chance.
+  It goes away with its recap when they play on.
+- **`worth` is the only place that ranks**, on the scale of `RECAP_WEIGHT`.
+  Another way to rank moments only has to replace that function.
+- **Nobody gets a third clip before everyone with a good moment has one**, and a second one has to be `AGAIN` better than somebody else's first.
+- **A night without anything special gets no reel.**
+  It takes one moment that is worth `GREAT`, or `ENOUGH` that are good.
+- **A clip is drawn, not cut out of a round's video.**
+  It uses the same `Pace`, `Painter` and sounds, so a change to those changes the reel too.
+  What lies between two kills is hurried through in `WAIT_MS` and is silent.
+- **All sounds are mixed at once by `replay_sound.save`**, with the levels of a round, so nothing gets louder at a cut.
+- **Only linked players and their steady teammates count.**
+  An ace of somebody they were matched with isn't theirs.
+- **It never takes a worker from a round somebody waits for**: `REEL` comes after `MATCH` and before `IDLE` in `replay_studio`.
+  It isn't kept in the library, and its modules are not part of the library's `fingerprint`.
+- `RECAP_ROUNDS=0` turns it off together with the round videos.
+
 ### Round Replays
 
 A round is a video in the style of a broadcast, to pause and scrub: minimap, players alive, buys, kill feed and key moments.
@@ -1077,7 +1110,7 @@ In quiet times the videos of past matches are made too, but not posted.
 
 **Keeping them**
 
-- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` imports).
+- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` and `replay_video` import).
   So a change to the picture or the sound needs no version bump: the old videos are deleted at the next start and made again.
   That is an hour or so of idle work, and an old round takes a few seconds again until then.
 - **The cap holds** (`REPLAY_VIDEOS_GB`): room is made before a video goes in, by the matches unused the longest.
@@ -1221,7 +1254,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
-- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, and their thread).
+- `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, their thread, and the reel of a night).
 - `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
   With `0` none are kept and past matches get none.
 

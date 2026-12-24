@@ -137,15 +137,15 @@ def tiny_video(size=64, fill=b'v'):
 
 
 class FakeWorker:
-    """Stands in for a ``replay_worker`` process. ``render(replay, story, cast)``
-    gives the video's bytes, or None when it can't be made."""
+    """Stands in for a ``replay_worker`` process. ``render(replay, story, cast)``, or
+    ``render(clips)`` for a reel, gives the video's bytes, or None when it can't be made."""
 
     def __init__(self, folder, render, rough=False):
         self.folder, self.render, self.rough = folder, render, rough
         self.alive = True
 
-    async def make(self, replay, story, cast):
-        data = self.render(replay, story, cast)
+    async def make(self, draw, *of):
+        data = self.render(*of)
         if asyncio.iscoroutine(data):
             data = await data
         if data is None:

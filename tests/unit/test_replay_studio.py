@@ -87,6 +87,28 @@ async def test_whoever_waits_goes_before_background_work(make):
     assert s.started == [1, 6, 5, 3, 4, 2]
 
 
+async def test_a_reel_waits_for_rounds_and_is_not_kept(make):
+    s = make()
+    rounds, video = s._render, tiny_video(fill=b'r')
+
+    async def render(*of):
+        if len(of) > 1:
+            return await rounds(*of)
+        s.started.append(of[0])
+        return video
+    s._render = render
+    tasks = [s.ask(1)]
+    await s.until(lambda: s.started == [1])
+    reel = asyncio.create_task(s.studio.reel('clips'))
+    tasks += [s.ask(2, IDLE), s.ask(3, MATCH), s.ask(4, RECAP)]
+    for n in (1, 4, 3, 2):
+        await s.finish(n)
+    await asyncio.gather(*tasks)
+    assert s.started == [1, 4, 3, 'clips', 2] and await reel == video
+    kept = [path for path in s.studio.library.root.rglob('*.mp4') if '.work' not in path.parts]
+    assert len(kept) == 4 and not any(path.read_bytes() == video for path in kept)
+
+
 async def test_a_match_is_made_in_the_order_it_was_asked_for(make):
     s = make(workers=4)
     tasks = [s.ask(n, MATCH) for n in (7, 9, 1, 2, 3, 4, 5, 6)]
