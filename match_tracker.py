@@ -37,9 +37,9 @@ class MatchTracker:
     QUIET_INTERVAL_SECONDS = 300
     STATE_CLEANUP_INTERVAL_HOURS = 24
     MATCH_CUTOFF_HOURS = 2
-    # For the updater, which must not restart between two games. Never a limit
-    # on how long a session may stay open.
-    RESTART_ACTIVITY_WINDOW_HOURS = 1.5
+    # A break between two games is still playing. Never a limit on how long a
+    # session may stay open.
+    ACTIVITY_WINDOW_HOURS = 1.5
 
     def __init__(self, bot: discord.Client, nights: Optional[NightRecaps] = None) -> None:
         self.bot = bot
@@ -231,15 +231,16 @@ class MatchTracker:
         self._state_dirty = True
 
     def is_stack_in_progress(self, channel_id: int, stack_users) -> bool:
-        """Whether a queue is in the middle of playing, so that a restart should
-        wait: someone has the game open, or a match was found not long ago."""
+        """Whether a queue is in the middle of playing, so that work in the
+        background should wait: someone has the game open, or a match was found
+        not long ago."""
         if not stack_users:
             return False
         if self._anyone_playing(stack_users):
             return True
         played = self.stack_last_activity.get(channel_id)
         return played is not None and (datetime.now(timezone.utc) - played) <= timedelta(
-            hours=self.RESTART_ACTIVITY_WINDOW_HOURS)
+            hours=self.ACTIVITY_WINDOW_HOURS)
 
     # -----------------------------------------------------------------------
     # Across restarts

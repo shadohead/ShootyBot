@@ -287,8 +287,7 @@ async def test_undoing_keeps_whoever_joined_since(server, launch):
 
 
 async def test_a_running_game_is_seen_after_joining_with_a_tap(server, launch):
-    """An update used to restart the bot in the middle of a match, because whoever
-    a reaction comes with never hears of a game again."""
+    """Whoever a reaction comes with never hears of a game again."""
     async with launch() as client:
         queue = await open_queue(server)
         await react(server, ALEX, queue, '👍', '**2/5**')

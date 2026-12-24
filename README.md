@@ -99,7 +99,8 @@ cd site && pnpm run check && pnpm run test
 
 Production runs under launchd on a Mac.
 With `.env` in place, this installs the bot and an update check every minute for the current user.
-A new version of main is tested first, waits for a session in progress to finish, and is taken back if the bot doesn't start on it:
+A new version of main is tested first, and is taken back if the bot doesn't start on it.
+The bot may restart in the middle of a session, which loses nothing:
 
 ```bash
 ./setup_launchd.sh
@@ -115,7 +116,7 @@ sudo ./setup_pi_env.sh
 sudo ./setup_systemd.sh
 ```
 
-This installs `shootybot.service`, which keeps the bot running, and `shootybot-update.timer`, which checks for updates every 15 minutes and waits for a session in progress to finish.
+This installs `shootybot.service`, which keeps the bot running, and `shootybot-update.timer`, which checks for updates every 15 minutes.
 Logs are in `journalctl -u shootybot.service`, and the unit templates are in `deploy/`.
 
 ## Legal

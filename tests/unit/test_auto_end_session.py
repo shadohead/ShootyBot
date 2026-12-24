@@ -1,4 +1,4 @@
-"""Updater activity detection and explicit per-session tracker resets."""
+"""Whether a stack is playing, and explicit per-session tracker resets."""
 import os
 import sys
 from datetime import datetime, timezone, timedelta
@@ -67,7 +67,7 @@ class TestIsStackInProgress:
     def test_long_idle_after_games_is_not_in_progress(self):
         tracker = make_tracker()
         tracker.stack_last_activity[123] = datetime.now(timezone.utc) - timedelta(
-            hours=MatchTracker.RESTART_ACTIVITY_WINDOW_HOURS + 1)
+            hours=MatchTracker.ACTIVITY_WINDOW_HOURS + 1)
         with patch('match_tracker.valorant_client') as mock_client:
             mock_client.is_playing_valorant.return_value = False
             assert tracker.is_stack_in_progress(123, {make_member()}) is False
@@ -137,7 +137,7 @@ class TestStackStateDoesNotLeakAcrossSessions:
     @pytest.mark.asyncio
     async def test_row_of_restored_live_stack_is_kept(self, tmp_path):
         """A stack rebuilt from reactions after a mid-session restart keeps its
-        activity for match tracking and the updater restart guard."""
+        activity for match tracking."""
         db = self._db(tmp_path)
         last = datetime.now(timezone.utc) - timedelta(minutes=20)
         db.save_stack_state(channel_id=123, has_played=True, last_activity=last,

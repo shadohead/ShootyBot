@@ -195,7 +195,13 @@ matplotlib imports are guarded (`chart_runtime.warm_up`), so a broken matplotlib
 ## Auto-Update & Crash-Safe Sessions
 
 ShootyBot self-updates from GitHub and survives restarts without losing an
-in-progress session. Two cooperating mechanisms:
+in-progress session.
+
+- **The bot may restart at any moment, also in the middle of a session or a match, and that must lose nothing.**
+  This is a requirement for every feature: whatever it needs later goes into the database before anybody sees a result, and what was cut short is taken up again after the start.
+  Give a new feature an end-to-end test that leaves `launch()` halfway and enters it again, like `test_a_restart_in_the_middle_of_a_session_loses_nothing`.
+- **An update therefore never waits for a session to end.**
+  The bot is away for about ten seconds, and a match that ends meanwhile is found by the first check afterwards.
 
 ### Update cadence (launchd on the Mac)
 - `com.shootybot.update` runs `deploy/update_mac.sh` every minute, and it does nothing unless launchd runs the bot from the script's own folder.
@@ -205,7 +211,6 @@ in-progress session. Two cooperating mechanisms:
   A version that fails both times is left alone for an hour, or until there is a newer one.
 - **A time limit in a test only ends a hang.** Make it far longer than the work takes on a quiet machine.
   `test.log` has the details, and `rm .update_rejected` retries at once.
-- **It then waits for a session in progress to end**, with the same `.active_session` marker as on Linux.
 - **A version the bot doesn't come up on is taken back**: the bot has 2 minutes to write `.active_session`, which it does once connected.
   If the previous version doesn't come up either, Discord is to blame and the new one is tried again after an hour.
 - **Each version of `requirements.txt` has its own packages** in `venvs/`, and `venv` points at the ones in use.
@@ -228,12 +233,9 @@ in-progress session. Two cooperating mechanisms:
   legacy non-systemd path in `setup_auto_update.sh` installs equivalent
   `*/15` cron jobs.)
 - **`apply_updates()`** in `run_python_script.sh`:
-  1. **Session guard** — reads the `.active_session` marker the bot writes; if a
-     session is in progress it **defers** (does NOT pull), retrying next cycle so
-     players are never interrupted.
-  2. `git pull`, then **self-deploy**: if the pull changed `deploy/` or
+  1. `git pull`, then **self-deploy**: if the pull changed `deploy/` or
      `setup_systemd.sh`, reinstall the units (`sudo -n ./setup_systemd.sh <owner>`).
-  3. Restart systemd-aware: `sudo -n systemctl restart shootybot.service`, falling
+  2. Restart systemd-aware: `sudo -n systemctl restart shootybot.service`, falling
      back to signaling the process (systemd `Restart=` relaunches it), then to the
      legacy screen path.
 - **Drift self-heal** — `ensure_systemd_units_current()` runs on every
@@ -244,9 +246,9 @@ in-progress session. Two cooperating mechanisms:
   Reinstalling units does NOT restart the bot, so it's safe mid-session.
 - **What counts as "in progress"** (`MatchTracker.is_stack_in_progress`): a stack
   queued for Valorant where someone has it open, or a game was detected within
-  `RESTART_ACTIVITY_WINDOW_HOURS`. A queue for the gym never holds up an update. A queue that is only gathering, or was abandoned
-  without playing, does NOT defer updates (a restart rebuilds it from reactions).
-  This activity window only controls update timing; it never ends a session.
+  `ACTIVITY_WINDOW_HOURS`. Only background work asks (the analysis of past matches,
+  and round videos on a small machine), to stay out of the way.
+  It never delays an update and never ends a session.
   Open queues remain saved until an explicit session or party command changes them.
 - **Tracker state is per session**: `MatchTracker.reset_stack_tracking()` wipes a
   channel's `has_played`/`last_activity` (memory + `stack_state` row) on every new
@@ -526,7 +528,7 @@ ShootyBot uses a lightweight SQLite database optimized for Raspberry Pi 4 deploy
 1. Run the full test suite: `pytest -q --no-cov -n 8`, and `ruff check .`
 2. Update version/changelog if applicable
 3. Open a pull request and wait for its checks
-4. Merge it: the bot runs it about a minute later, or once the session in progress ends
+4. Merge it: the bot tests it and runs it about two minutes later
 5. Look at `update.log` on the host, which says "Running" with the version
 
 ## Henrik API Usage Architecture
