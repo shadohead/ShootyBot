@@ -156,29 +156,30 @@ async def test_an_old_recaps_button_opens_the_thread_and_then_leads_there(server
     async with long_match() as client:
         recap = server.messages[(await old_recap(client)).id]
         again = server.messages[(await old_recap(client)).id]
-        # Two people press at once, on two recaps of the match.
+        # Two people press at once, on two recaps of the match. Either may be first.
         states = await asyncio.gather(server.click(SAM, recap, 'shooty:replay'),
                                       server.click(ALEX, again, 'shooty:replay'))
         for state in states:
             await server.until(lambda: state['followups'], "the way there")
-            answer = state['followups'][0]
-            assert answer['flags'] & 64 and rounds_button(answer)['url'].endswith(link_to(recap))
+        opened, = (message for message in (recap, again) if int(message['id']) in server.threads)
+        for answer in (state['followups'][0] for state in states):
+            assert answer['flags'] & 64 and rounds_button(answer)['url'].endswith(link_to(opened))
         gate.set()
         await idle()
-        assert list(server.threads) == [int(recap['id'])]
-        assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
+        assert list(server.threads) == [int(opened['id'])]
+        assert sum(thread_rounds(server, opened), []) == [n for n in range(1, 27) if n != 5]
         # Nothing else was posted, and the next one gets there with one tap.
         assert server.visible() == [recap, again]
         for message in (recap, again):
-            assert rounds_button(message)['url'].endswith(link_to(recap))
+            assert rounds_button(message)['url'].endswith(link_to(opened))
     async with long_match() as client:              # also after a restart
         late = server.messages[(await old_recap(client)).id]
         state = await server.click(MING, late, 'shooty:replay')
         await server.until(lambda: state['followups'], "the way there")
-        assert rounds_button(state['followups'][0])['url'].endswith(link_to(recap))
+        assert rounds_button(state['followups'][0])['url'].endswith(link_to(opened))
         assert len(server.threads) == 1 and len(videos.made) == 25
         guild = client.get_guild(GUILD)
-        assert replay_posts.rounds_link('match-2', guild).endswith(link_to(recap))
+        assert replay_posts.rounds_link('match-2', guild).endswith(link_to(opened))
         assert replay_posts.rounds_link('match-1', guild) is None
 
 
