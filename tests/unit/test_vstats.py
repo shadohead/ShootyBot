@@ -39,7 +39,7 @@ def web(clock, tmp_path):
             if isinstance(found, Exception):
                 raise found
             if found is None:
-                raise HTTPError(path, 404, 'gone', {}, None)
+                raise HTTPError(path, 404, 'gone', {}, io.BytesIO())
             return found
 
         def everyone(self):
@@ -215,9 +215,8 @@ def test_another_act_has_its_own_list_of_maps(web, clock):
     assert not any(f'/{maps.CODE}/' in path for path in web.asked)
 
 
-@pytest.mark.parametrize('problem', [HTTPError('/', 403, 'no', {}, None), HTTPError('/', 429, 'slow', {}, None),
-                                     HTTPError('/', 503, 'down', {}, None), OSError('no network'),
-                                     TimeoutError()])
+@pytest.mark.parametrize('problem', [*(HTTPError('/', code, 'no', {}, io.BytesIO()) for code in (403, 429, 503)),
+                                     OSError('no network'), TimeoutError()])
 def test_a_site_that_refuses_is_left_alone_for_a_day(web, clock, caplog, problem):
     everyone = web.everyone()
     everyone.refresh(maps.ACT, EVERYTHING[:2])

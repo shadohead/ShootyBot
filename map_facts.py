@@ -21,6 +21,8 @@ from collections import Counter
 from typing import (AbstractSet, Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple,
                     Optional, Sequence, Set, Tuple)
 
+from round_replay import on_map
+
 EARLY_MS = 10_000
 APART = 2.8                     # standard errors from everybody's number to call it different
 # Rounds of one game go together. Measured on our games: how much more a number
@@ -174,7 +176,7 @@ def games(replays: Iterable[Dict[str, Any]], squad: Iterable[str], places: Place
             rounds[side] += 1
             wins[side] += ours
             for event in rnd["e"]:
-                if not event.get("at"):
+                if not event.get("at") or not on_map(*event["at"]):
                     continue
                 at = places.place(*event["at"])
                 if event["k"] == "plant" and places.sites:
@@ -182,7 +184,8 @@ def games(replays: Iterable[Dict[str, Any]], squad: Iterable[str], places: Place
                 if (event["k"] != "kill" or event["a"] is None or not rnd["timed"]
                         or event["t"] > EARLY_MS or teams[event["a"]] == teams[event["v"]]):
                     continue
-                shot = next((places.place(*p[1:3]) for p in event["p"] if p[0] == event["a"]), None)
+                shot = next((places.place(*p[1:3]) for p in event["p"]
+                             if p[0] == event["a"] and on_map(*p[1:3])), None)
                 attacked = teams[event["v"]] == rnd["atk"]
                 fell, killed = (ATTACK, DEFENSE) if attacked else (DEFENSE, ATTACK)
                 fights[fell].append(Fight(places.name(at), at, False))

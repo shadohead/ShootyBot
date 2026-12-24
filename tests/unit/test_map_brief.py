@@ -204,6 +204,12 @@ def test_which_matches_were_played_together(db):
     assert replay_store.newest_act(db) is None
 
 
+def test_a_match_with_two_of_us_on_either_team_is_one_match(db):
+    maps.save(db, [maps.usual(), maps.replay([('red',)] * 2, squad=('me', 'you', *'abc', 'him', 'her'))])
+    assert replay_store.played(db, ['me', 'you', 'him', 'her'], 2) == [
+        ('testmap-1', 'Testmap'), ('testmap-0', 'Testmap')]
+
+
 async def test_the_numbers_are_looked_after_once_a_day(monkeypatch):
     from handlers import map_numbers
     calls = []
