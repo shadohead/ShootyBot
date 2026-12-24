@@ -391,6 +391,14 @@ def test_nothing_overlaps_on_a_card(monkeypatch, count):
         night(games(count), members), names, {'p0': NOTES}, START, gallery('Jett', maps=['Ascent'])))
 
 
+def test_a_long_name_is_whole_next_to_who_played_only_some_games(monkeypatch):
+    members = [member(0, 301, 7, (98, 101, 44)), member(1, 250, 2, (31, 30, 14))]
+    said = [w for w, _ in words_of(monkeypatch, lambda: session_card.render_session(
+        night(games(7), members), {'p0': 'Mika', 'p1': 'WanderingMammoth'}, {}, START,
+        gallery('Jett', maps=['Ascent'])))]
+    assert {"WanderingMammoth", "2 games", "98", "101", "44"} <= set(said)
+
+
 def test_a_session_nobody_ended_still_fits(monkeypatch):
     """Its matches used to fill the picture, and the players came out black."""
     members = [member(k, 200 - k, 150) for k in range(12)]

@@ -14,6 +14,7 @@ known is a dash. Blocking: run it on a worker thread.
 from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional
 
+from canvas import Canvas
 from match_card import (GOLD, PAD, SMALL, STRIP, WIDTH, Art, Columns, face, rounds_strip)
 from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesis, support, together)
 from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tint)
@@ -42,9 +43,8 @@ class _Sheet:
     """A picture that grows downwards."""
 
     def __init__(self) -> None:
-        from PIL import Image, ImageDraw
-        self.image = Image.new("RGB", (WIDTH, 2400), BG)
-        self.d = ImageDraw.Draw(self.image)
+        self.image = Canvas(WIDTH, 2400)
+        self.d = self.image.d
         self.y = 24
 
     def text(self, x, y, text, size=28, bold=False, fill=INK, anchor="lm", room=None):

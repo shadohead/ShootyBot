@@ -25,7 +25,8 @@ The bot follows a clean, modular architecture:
 - **match_squad.py / match_recap.py / recap_message.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's message, where it goes, and who ranked up (see "Match Recap and Match Page")
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
-- **match_facts.py / match_awards.py / award_icons.py / match_card.py / match_page.py / match_view.py**: The picture on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **match_facts.py / match_awards.py / award_icons.py / match_card.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
@@ -814,16 +815,20 @@ Rules that are easy to break:
 
 ### Match Recap and Match Page
 
-A match recap is a headline, a picture of the whole match and one row of buttons.
-Everything worth saying is in the picture: the result, every round, the squad with their numbers, rank-ups and the coach's lines, and a wall with two accolades for everyone and two for the whole squad.
+A match recap is a headline, three pictures below each other and one row of buttons.
+Everything worth saying is in the pictures.
+The first has the result and every round.
+The second has the team against the other one, the squad with their numbers, openings and trades included, rank-ups and the coach's lines.
+The third is a wall with two accolades for everyone and two for the whole squad.
 Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
 
 - **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
 - **`match_awards.py`** - pure: the accolades, two for each squad member and two for the squad together (`accolades`).
 - **`award_icons.py`** - draws the icon of every accolade, found by its key; one it doesn't know gets a general one.
-- **`match_card.py`** - draws the recap's picture with Pillow: a `Scene` goes in, and pictures (`render_card`) and the same in words (`in_words`) come out.
-  It decides nothing about the match, and it holds the pieces other pictures share (`Art`, `head`, `row`, `table_head`, `Columns`, `rounds_strip`).
+- **`match_card.py`** - draws the recap's pictures with Pillow: a `Scene` goes in, and pictures (`render_card`) and the same in words (`in_words`) come out.
+  It decides nothing about the match, and it holds the pieces other pictures share (`Art`, `head`, `row`, `Table`, `Columns`, `rounds_strip`).
+- **`canvas.py`** - what every card is drawn on, used like Pillow's own `Image` and `ImageDraw`.
 - **`match_page.py`** - draws the page's views.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`match_squad.py`** - who of the match is linked in this server, and who else was on their team.
@@ -854,8 +859,20 @@ Rules that are easy to break:
   `posted_recaps` keeps what each server has had across restarts, and `utils.once` stops Discord from posting it twice when only the answer to it was lost.
 - **Say a thing once.**
   With a picture the only text is the headline, which is also what a notification shows.
-- **What is new in the picture goes in its words too.**
-  Each section of the card (`match_card.SECTIONS`) draws its blocks and has a text for every one of them, for who can't see it.
+- **What is new in a picture goes in its words too.**
+  Each section of the card (`match_card.SECTIONS`) draws one picture and has a text for it, for who can't see it.
+- **No picture of a recap is taller than 1080 x 630** (`match_card.TALLEST`), because Discord shrinks a taller one and it loses width.
+  A squad of five has exactly three pictures, whatever there is to say.
+  When there is a lot, the rows of the scoreboard move closer together, and as a last resort the least important of the coach's lines is left out (`_arranged`).
+  Nothing on the first two is smaller than 26 px.
+- **The columns of the scoreboard are placed by what is in them** (`Table`), with the same gap between all of them.
+  "Openings" becomes "Opens" when a long name needs the room.
+  Without kill data its last two columns and the team's line are left out.
+- **Cards are laid out 1080 wide and drawn 1.5 times as large** (`canvas.SCALE`), because a sharp screen shows them 1200 pixels wide.
+  Write places and sizes in the layout's numbers, and make a small picture with `canvas.small` so that it keeps its pixels.
+  Only a test or a saved picture sees the real size (`canvas.real`).
+- **The look of a recap is in one place**: the colours of the ground and the rows, the corners (`box`) and the headings (`heading`) come from the canvas's `Look`, and `match_card.RECAP` is the one for recaps only.
+  Pieces that several cards share are drawn in the look of the canvas they go on.
 - **A rank-up can arrive minutes later**, and is a badge in the picture.
   `rank_ups.follow_up` has the card drawn again from the same `Scene` and swaps the pictures of the posted recap, or its words where it went out in words.
   The buttons stay as they are by then, because the link to the rounds can arrive in the meantime.

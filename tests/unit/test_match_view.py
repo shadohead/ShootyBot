@@ -96,7 +96,7 @@ async def test_the_recap_is_a_headline_its_pictures_and_buttons(ranks):
         f'attachment://match-{n + 1}.jpg' for n in range(len(pictures))]
     for file in files:
         image = Image.open(file.fp)
-        assert image.format == 'JPEG' and image.width == 1080 and image.height <= 630
+        assert image.format == 'JPEG' and image.width == 1620 and image.height <= 945
     words = '\n'.join(item.description for item in recap_pictures(parts))
     assert words.startswith('Victory 13-3 on Testmap, Competitive · 27 min\n')
     assert 'Ming (Jett): ' in words and 'riot-red4' in words and 'The whole squad: ' in words
@@ -236,7 +236,7 @@ async def test_a_coachs_line_reaches_the_right_player(ranks, monkeypatch):
 
     def draw(scene):
         drawn.update(scene.notes)
-        return [Panel(b'picture', range(7))]
+        return [Panel(b'picture', range(3))]
     lines = (Note('up', "38% headshots, usually 24%"), Note('goal', "ADR: 120 so far", "3 of 20"))
     notes = AsyncMock(return_value={'red2': lines, 'blue1': lines, 'someone else': lines})
     monkeypatch.setattr(match_view, 'render_card', draw)

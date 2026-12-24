@@ -12,6 +12,7 @@ from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import coach
+from canvas import Canvas, small
 from match_card import (GOLD, INNER, PAD, SMALL, WIDTH, Art, face, hero, scenery)
 from player_facts import (NOTABLE, RECENT, Arsenal, Duel, Group, Measure, Place, Standing, Streaks,
                           Together)
@@ -66,9 +67,8 @@ class Sheet:
     """A card being drawn from the top down."""
 
     def __init__(self, room: int = 3000) -> None:
-        from PIL import Image, ImageDraw
-        self.image = Image.new("RGB", (WIDTH, room), BG)    # cut to what was used
-        self.d = ImageDraw.Draw(self.image)
+        self.image = Canvas(WIDTH, room)        # cut to what was used
+        self.d = self.image.d
         self.y = 0
 
     def text(self, x: float, y: float, words: str, size: int = SMALL, colour=INK,
@@ -124,7 +124,7 @@ def rank_badge(tier: str, size: int):
     if not stripes:
         d.polygon([(x * big, y * big) for x, y in ((.5, .26), (.7, .5), (.5, .74), (.3, .5))],
                   fill=colour)
-    return image.resize((size, size), Image.LANCZOS)
+    return small(image, size)
 
 
 def _in_a_row(n: int) -> str:
@@ -316,14 +316,15 @@ def render_places(name: str, main: str, games: int, agents: Sequence[Group],
     sheet = _view(name, f"Agents and maps, last {games} games", main, art)
 
     def thumbnail(place):
-        wide, tall, splash = 116, LINE - 20, art.maps.get(place)
+        size, splash = (116, LINE - 20), art.maps.get(place)
         if splash is None:
             return None
+        wide, tall = (3 * side for side in size)
         picture = ImageOps.fit(splash.convert("RGBA"), (wide, tall), Image.LANCZOS)
-        mask = Image.new("L", (wide * 3, tall * 3), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, wide * 3 - 1, tall * 3 - 1), 24, fill=255)
-        picture.putalpha(mask.resize((wide, tall), Image.LANCZOS))
-        return picture
+        mask = Image.new("L", (wide, tall), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, wide - 1, tall - 1), 24, fill=255)
+        picture.putalpha(mask)
+        return small(picture, size)
     _groups(sheet, "Agents", agents, lambda agent: face(art, agent, LINE - 20), LINE - 20)
     _groups(sheet, "Maps", maps, thumbnail, 116)
     return sheet.finish()
@@ -337,13 +338,13 @@ def _tiles(sheet: Sheet, tiles: Sequence[Tuple[str, str, str]], tall: int = 124)
     """Boxes next to each other: a name, a big number and what it is out of."""
     gap = 10
     wide = (INNER - gap * (len(tiles) - 1)) / len(tiles)
-    for k, (label, big, small) in enumerate(tiles):
+    for k, (label, big, under) in enumerate(tiles):
         x = PAD + k * (wide + gap)
         sheet.box(x, sheet.y, x + wide, sheet.y + tall)
         sheet.text(x + wide / 2, sheet.y + 24, label, TINY, INK2, True, "mm", wide - 16)
-        sheet.text(x + wide / 2, sheet.y + (66 if small else 74), big, 42, bold=True, anchor="mm",
+        sheet.text(x + wide / 2, sheet.y + (66 if under else 74), big, 42, bold=True, anchor="mm",
                    width=wide - 16)
-        sheet.text(x + wide / 2, sheet.y + 102, small, TINY, INK2, anchor="mm", width=wide - 16)
+        sheet.text(x + wide / 2, sheet.y + 102, under, TINY, INK2, anchor="mm", width=wide - 16)
     sheet.y += tall + gap
 
 
@@ -359,7 +360,7 @@ def _guns(sheet: Sheet, arsenal: Arsenal, art: Gallery) -> None:
         icon = art.guns.get(gun)
         if icon is not None:
             scale = min(150 / icon.width, 44 / icon.height)
-            icon = icon.resize((round(icon.width * scale), round(icon.height * scale)))
+            icon = small(icon, (round(icon.width * scale), round(icon.height * scale)))
             sheet.paste(icon, PAD + 95 - icon.width / 2, middle - icon.height / 2)
         sheet.text(PAD + 190, middle, gun, 30, bold=True, width=left - PAD - 210)
         sheet.box(left, middle - 7, right, middle + 7, DOWN, 7)
@@ -398,7 +399,7 @@ def render_arsenal(name: str, main: str, arsenal: Arsenal, runs: Streaks, played
         ("Longest losing streak", str(runs.lost), f"in {played:,} games"),
         ("Shooty sessions", f"{sessions:,}", ""),
     ]
-    facts = [(label, big or "-", small) for label, big, small in facts]
+    facts = [(label, big or "-", under) for label, big, under in facts]
     for k in range(0, len(facts), 3):
         _tiles(sheet, facts[k:k + 3])
     if awards:

@@ -3,7 +3,7 @@
 A Discord bot for getting a Valorant stack together, plus a stats site built from the same match data.
 
 - **Queue**: `/st` posts a queue that people join with a tap, and `/st 8:30 PM` opens one with a start time.
-- **Match recaps**: when a match ends, a picture tells it at a glance: the score, every round, the squad with their numbers and who ranked up, and two accolades for everyone, each with its own icon.
+- **Match recaps**: when a match ends, three pictures tell it at a glance: the score and every round, the squad with their numbers, openings and trades and who ranked up, and two accolades for everyone, each with its own icon.
   Its **Match stats** button opens a private page with the scoreboard, who beat whom, how the match swung, and who backed up whom.
 - **Session recaps**: when everyone is done for the night, a picture of it follows by itself: every match, everyone's totals next to their usual, what stood out, and what it did to their rank.
 - **Coaching**: **My review** under a recap scores the match against the player's own last 100 games, names what went best and worst, and offers up to three rounds to watch again.
