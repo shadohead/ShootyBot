@@ -972,8 +972,19 @@ Rules that are easy to break:
   Don't add per-player variants; they multiply the drawing by the size of the stack.
 - **Positions exist only at kills, plants and defuses.**
   The clock stands still on those, and only there is the picture exact.
-  Movement between them is a guess: it follows the shortest walkable route, is drawn faded, and the picture says so.
+  Movement between them is a guess, and it has to look like people playing: nobody creeps, jumps or runs through a wall.
   Never word it as what someone did.
+- **How people move between two recorded spots is decided in `replay_ground.Tracks`**, and every recorded spot is kept to the pixel.
+  They take the shortest walkable route at a pace the game knows, get into place early, wait there and take the last steps so as to arrive on time.
+  They wait where no enemy sees or hears them, and keep away from enemies they pass if another way is not much longer: standing face to face looks like a fight nobody recorded.
+  Whoever plants or defuses stands still for as long as that takes, if there was time to get there.
+- **A faster move is better than a jump** (`Tracks._can`): abilities can add `DASH` metres to a run.
+  What nobody can do on foot is a teleport, drawn as one blink of `BLINK_MS` right before the next event, where the video runs at normal speed.
+  That was 24 times in 400 saved rounds, nearly always Omen, Yoru or a fall on Abyss.
+- **Bind's teleporters are in `replay_ground.TELEPORTERS`**, one way each, and the green line Riot draws between their ends is not floor.
+- **Riot's label for a spawn isn't always on the spawn**, and Summit's attackers would start off the map, so `replay_ground.SPAWNS` corrects some from saved rounds.
+  Look at the first second of a video when a map is new.
+- **A position in Iso's arena is on no map** (`round_replay.on_map`), so it counts as not recorded.
 - **Everyone is named**: linked players in the server by their name there, everyone else by their in-game name from the saved document.
   A name the font can't draw falls back to the agent, as in "our Sova".
   An opponent is always "enemy ..." in a phrase, and so is whose agent it is, since both teams can have the same one (`Cast.who`).
@@ -990,10 +1001,14 @@ Rules that are easy to break:
 - **There are no stills to step through.**
   There were, with four buttons and a drawing thread for them, and pausing the video shows the same: its clock stands still on every kill.
 - **Good and bad are a shape as well as a colour.**
+- **There is no legend, and nothing may need one.**
+  A mark is a picture of the thing (the spike, a shot into a head), a word where it stands ("ability", "Spike" and "Defuse" on the timeline), or it goes.
+  Players between recorded moments used to be drawn faded, which meant nothing without the note that explained it and pulsed at every kill.
 - **Video time is not round time.**
   The clock stands still on every kill, plant and defuse, runs normally around them and at `FAST` or more in the waits between, so convert with `replay_pace.Pace`, never by adding an offset.
   Kills at the same instant are shown one after the other.
   Everything in the picture shows round time (0:00 is when the barriers drop), except that the timeline is spaced like the player's scrub bar.
+  A video can start before 0:00, so give `Pace` the painter's `tracks.start` and expect negative round times.
   The picture shows the speed whenever it isn't normal, and players must stay slow enough to follow.
 - **Only one kill is marked on the map at a time**, while the clock stands still, so it is always drawn on exact positions.
   The killer is larger with a solid name tag, the victim is greyed out with an outlined one, and the arrow between them has the killer's team colour.
@@ -1002,8 +1017,11 @@ Rules that are easy to break:
   Zooming the whole map was tried and dropped: about half of those kills have someone alone elsewhere, and a lurker or the other half of a split went out of sight.
   The magnifier goes where it covers the fewest players, a fight shares one, and a kill in it is marked only there.
   Anything drawn on the map goes through `Painter.point`, which works for both.
-- **Before the first event players start at their spawn, and wait where they are first seen when the side is unknown** (overtime without a plant).
-  Both are guesses and are drawn faded.
+- **Before the first event everyone comes from their own spawn**, spread out on it, and is where they are first recorded exactly on time.
+  When the first kill is too early to run there, the video starts while people still buy ("-0:05", "Buy phase"), because that is when defenders set up and attackers walk up to the barriers.
+  It starts just early enough for the one with the longest way to run it, and everyone else leaves at most `EARLY_MS` before the barriers drop.
+- **Overtime swaps sides every round, starting as the match did** (`round_replay.attackers`), because the saved document leaves a round there open unless the spike went down.
+  When a side is unknown all the same, people wait where they are first seen.
 - **Henrik gives hits per victim for the whole round, not per bullet**, so the headshot mark means "hit at least one headshot", never "the last shot was one".
   When one player killed another twice in a round (a revive) the hits can't be split and are left out.
 - **Dying in the spike's explosion is not a death on the scoreboard, but a fall is.**

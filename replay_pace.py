@@ -34,12 +34,15 @@ class Stretch(NamedTuple):
 
 
 class Pace:
-    def __init__(self, story: Story) -> None:
+    """``start`` is the time in the round at which the video begins, before 0
+    when people are already moving while the buy phase runs out."""
+
+    def __init__(self, story: Story, start: float = 0) -> None:
         self.over = max([story.end] + [b.t for b in story.beats])
         self.beats: List[float] = []        # when each one comes up in the video
         self.ends: List[float] = []         # and when the clock runs on after it
         self._parts: List[Stretch] = []
-        self._video = self._round = 0.0     # where the last stretch ended
+        self._video, self._round = 0.0, start       # where the last stretch ended
         for beat in story.beats:
             self._reach(beat.t)
             self.beats.append(self._video)

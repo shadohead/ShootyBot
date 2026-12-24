@@ -320,14 +320,19 @@ class Cast:
         return (side.capitalize() if start else side) + self.short(i)
 
 
+def on_map(x: float, y: float) -> bool:
+    """Iso takes people to an arena far away from the map."""
+    return max(abs(x), abs(y)) < OFF_MAP
+
+
 def nearest_teammate(event: Dict[str, Any], victim: int, team: List[str]
                      ) -> Optional[Tuple[int, int]]:
     """The victim's closest living teammate at their death, in whole metres."""
-    if "at" not in event:
+    if "at" not in event or not on_map(*event["at"]):
         return None
     x, y = event["at"]
     gaps = [(math.hypot(px - x, py - y), i) for i, px, py, _ in event["p"]
-            if i != victim and team[i] == team[victim]]
+            if i != victim and team[i] == team[victim] and on_map(px, py)]
     if not gaps:
         return None
     gap, i = min(gaps)
@@ -393,13 +398,29 @@ def _decided_at(rnd: Dict[str, Any], planted, defused) -> int:
     return last
 
 
+def attackers(replay: Dict[str, Any], number: int) -> Optional[str]:
+    """The team that attacked in round ``number``, or None when unknown.
+
+    Only a plant proves it in overtime, which is why the document leaves the
+    other rounds open. But overtime swaps sides every round, starting as the
+    match did: all 114 overtime rounds with a plant in 405 saved matches agree,
+    and so do the spawns people came from in the 70 without one.
+    """
+    attack = replay["rounds"][number - 1]["atk"]
+    if attack not in ("red", "blue") and replay["half"] == 12 and number > 24:
+        attack = replay["rounds"][0]["atk"]
+        if number % 2 == 0:
+            attack = {"red": "blue", "blue": "red"}.get(attack)
+    return attack if attack in ("red", "blue") else None
+
+
 def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
     """Round ``number`` (from 1) as ``cast.us`` lived it."""
     rnd = replay["rounds"][number - 1]
     events, team = rnd["e"], cast.team
     won = None if rnd["win"] not in ("red", "blue") else rnd["win"] == cast.us
-    side = None if rnd["atk"] not in ("red", "blue") else (
-        "attack" if rnd["atk"] == cast.us else "defense")
+    attack = attackers(replay, number)
+    side = None if attack is None else "attack" if attack == cast.us else "defense"
 
     # Kills after the round is decided still happened, but trade nothing and
     # swing nothing.
@@ -590,4 +611,6 @@ def recap_rounds(told: List[Story]) -> List[Story]:
 
 
 def clock(ms: float) -> str:
-    return "%d:%02d" % divmod(int(ms // 1000), 60)
+    """Minutes and seconds into the round, or "-0:03" while people still buy."""
+    seconds = int(ms // 1000)
+    return "-" * (seconds < 0) + "%d:%02d" % divmod(abs(seconds), 60)

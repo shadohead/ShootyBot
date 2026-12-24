@@ -6,8 +6,8 @@ moments and kill feed below the cards. One picture serves the whole stack:
 squad members go by name and nobody is singled out.
 
 ``Painter.frame`` draws any instant of the round, and ``replay_video`` strings
-them together. Positions between recorded moments are estimates and are drawn
-faded.
+them together. Nothing in it needs a legend: what a mark can't say by itself is
+said in words.
 
 Uses Pillow, which matplotlib already brings. Blocking and busy: it runs in
 ``replay_worker``.
@@ -29,8 +29,9 @@ SIDE = (WIDTH - SIZE) // 2      # the columns beside the map
 PAD = 16
 CARD, CARD_STEP = 62, 68        # a player's card, and from one to the next
 LIST_TOP = TOP + 8 + 5 * CARD_STEP + 12
-LIST_END = TOP + SIZE
 FEED_ROW = 27
+LIST_END = LIST_TOP + 15 + 8 * FEED_ROW     # room for eight kills in the feed
+TIMELINE = HEIGHT - 22
 GROW_MS = 200                   # how fast a shot's arrow reaches its victim
 DISC = 15                       # radius of a player on the map
 HALF = 40                       # half the box a player is drawn in, pointer included
@@ -88,8 +89,26 @@ def _cross(d, x, y, colour, r=8, width=4):
         d.line((x - r, y + r, x + r, y - r), fill=c, width=w)
 
 
-def _spike(d, x, y, r=10):
-    d.polygon([(x, y - r - 1), (x + r, y + r - 2), (x - r, y + r - 2)], fill=SPIKE_INK, outline=BG)
+def _paste(image, sprite, x, y) -> None:
+    """With its middle at a spot."""
+    image.paste(sprite, (round(x - sprite.width / 2), round(y - sprite.height / 2)), sprite)
+
+
+@lru_cache(maxsize=None)
+def _spike(high: int, colour=SPIKE_INK):
+    """The spike, point down in the ground, with a dark edge."""
+    from PIL import Image, ImageDraw
+    z, wide = 8, round(high * .72)
+    image = Image.new("RGBA", ((wide + 4) * z, (high + 4) * z), (*BG, 0))
+    d = ImageDraw.Draw(image)
+
+    def at(*points):
+        return [((2 + x * wide) * z, (2 + y * high) * z) for x, y in points]
+    shape = at((.3, 0), (.7, 0), (1, .28), (.5, 1), (0, .28))
+    d.line([*shape, *shape[:2]], fill=BG, width=4 * z, joint="curve")
+    d.polygon(shape, fill=colour)
+    d.polygon(at((.5, .16), (.66, .32), (.5, .66), (.34, .32)), fill=BG)
+    return image.resize((wide + 4, high + 4), Image.LANCZOS)
 
 
 def _mark(d, x, y, tone):
@@ -108,18 +127,22 @@ def _tint(colour, strength: float):
     return tuple(round(c * strength + b * (1 - strength)) for c, b in zip(colour, BG))
 
 
-def _headshot(d, x, y):
-    """A head in a crosshair."""
-    d.ellipse((x - 4, y - 4, x + 4, y + 4), fill=INK)
-    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        d.line((x + 6 * dx, y + 6 * dy, x + 9 * dx, y + 9 * dy), fill=INK, width=2)
+@lru_cache(maxsize=1)
+def _headshot():
+    """A shot into somebody's head."""
+    from PIL import Image, ImageDraw
+    z = 8
+    image = Image.new("RGBA", (24 * z, 20 * z), (*INK, 0))
+    d = ImageDraw.Draw(image)
 
-
-def _spark(d, x, y, r=9):
-    """An ability, whichever it was."""
-    d.polygon([(x + (r if k % 2 == 0 else r * .35) * math.cos(k * math.pi / 4),
-                y + (r if k % 2 == 0 else r * .35) * math.sin(k * math.pi / 4))
-               for k in range(8)], fill=INK)
+    def box(x, y, rx, ry):
+        return (x - rx) * z, (y - ry) * z, (x + rx) * z, (y + ry) * z
+    d.pieslice(box(16, 20, 8, 7), 180, 360, fill=INK)
+    d.ellipse(box(16, 7, 5.8, 6.4), fill=(*INK, 0))
+    d.ellipse(box(16, 7, 4.6, 5.2), fill=INK)
+    d.polygon([(x * z, y * z) for x, y in ((0, 6), (7, 6), (7, 3.6), (10.6, 7), (7, 10.4),
+                                          (7, 8), (0, 8))], fill=INK)
+    return image.resize((24, 20), Image.LANCZOS)
 
 
 def _wrap(d, text: str, font, width: float) -> List[str]:
@@ -136,6 +159,11 @@ def _wrap(d, text: str, font, width: float) -> List[str]:
             lines.append(word)
         else:
             lines[-1] = longer
+    if len(lines) > 1 and " " not in lines[-1] and " " in lines[-2]:
+        rest, word = lines[-2].rsplit(" ", 1)
+        last = f"{word} {lines[-1]}"
+        if d.textlength(last, font=font) <= width:      # no word alone on the last one
+            lines[-2:] = [rest, last]
     return lines
 
 
@@ -197,7 +225,7 @@ class Painter:
         self.ours = [i for i in order if cast.ours(i)][:5]
         self.theirs = [i for i in order if not cast.ours(i)][:5]
         self.moments = moments(story, cast)
-        self.pace = Pace(story)
+        self.pace = Pace(story, self.tracks.start)
         self.magnifiers = Magnifiers(story, self.pace, self.tracks)
         self.view = WIDE                    # the map or a magnifier, whichever is being drawn
         self._last_close: Tuple = (None, None)
@@ -307,9 +335,9 @@ class Painter:
         fallen = done[-1].fallen if done else frozenset()
         self._score(d, fallen, over)
         self._cards(image, d, done, fallen)
-        self._moments(d, done[-1].t if done else 0, over)
+        self._moments(image, d, done[-1].t if done else 0, over)
         self._feed(image, d, done)
-        self._foot(d)
+        self._line(d)
         self._last_scene = ((n, over), image)
         return image
 
@@ -416,7 +444,7 @@ class Painter:
             d.text((across(x + 114), second), f"{credits:,} cr", font=_font(14), fill=INK2,
                    anchor=near)
 
-    def _moments(self, d, now, over) -> None:
+    def _moments(self, image, d, now, over) -> None:
         x, y = PAD, LIST_TOP
         d.text((x, y), "Key moments", font=_font(15, True), fill=INK2, anchor="lm")
         font, line, shown, room = _font(15), 20, [], LIST_END - y - 18
@@ -430,7 +458,10 @@ class Painter:
         y += 24
         for m, lines in reversed(shown):
             d.text((x, y), clock(m.t), font=_font(15, True), fill=INK2, anchor="lm")
-            _mark(d, x + 52, y, m.tone)
+            if m.text == "Spike down":
+                _paste(image, _spike(18), x + 52, y)
+            else:
+                _mark(d, x + 52, y, m.tone)
             for text in lines:
                 d.text((x + 66, y), text, font=font, fill=INK, anchor="lm")
                 y += line
@@ -453,7 +484,9 @@ class Painter:
         alone = beat.actor is None or beat.actor == beat.victim
         icon = self.icon("weapon", beat.weapon, 52, 16)
         helpers = () if alone else beat.assists[:2]
-        middle = 4 + (icon.width if icon else 18) + 22 * beat.headshot + 18 * len(helpers)
+        word, small = "" if icon or alone or beat.weapon == SPIKE else "ability", _font(12)
+        shape = icon.width if icon else d.textlength(word, font=small) if word else 18
+        middle = 4 + shape + 28 * beat.headshot + 18 * len(helpers)
         room = right - left - 2 * 34 - middle - 12
 
         bold = _font(15, True)
@@ -491,14 +524,14 @@ class Painter:
         x += 4
         if icon:
             image.paste(icon, (int(x), int(y - icon.height / 2)), icon)
-            x += icon.width
+        elif word:
+            d.text((x, y), word, font=small, fill=INK, anchor="lm")
+        elif beat.weapon == SPIKE:
+            _paste(image, _spike(18), x + 9, y)
         else:
-            shape = (_spike if beat.weapon == SPIKE else _spark if not alone else
-                     lambda d, x, y, r: _cross(d, x, y, INK2, r - 4, 3))
-            shape(d, x + 9, y, 9)
-            x += 18
+            _cross(d, x + 9, y, INK2, 5, 3)
         if beat.headshot:
-            _headshot(d, x + 13, y)
+            _paste(image, _headshot(), x + shape + 16, y)
 
     def _result(self, d, close) -> None:
         won = self.story.won
@@ -522,43 +555,30 @@ class Painter:
     def _across(self, video):
         return 40 + (WIDTH - 80) * min(max(video, 0) / self.pace.length, 1)
 
-    def _foot(self, d) -> None:
-        y, beats = LIST_END + 32, self.story.beats
-        d.line((40, y, WIDTH - 40, y), fill=EDGE, width=3)
+    def _line(self, d) -> None:
+        """The line itself, with the time of what matters most and words for what
+        happened to the spike, wherever they don't run into each other."""
+        d.line((40, TIMELINE, WIDTH - 40, TIMELINE), fill=EDGE, width=3)
+        said = []
+        for beat, at in zip(self.story.beats, self.pace.beats):
+            if beat.key:
+                said.append((-beat.tags[0].weight, self._across(at), clock(beat.t), INK2))
+            elif beat.kind != "kill":
+                said.append((0, self._across(at), "Spike" if beat.kind == "plant" else "Defuse",
+                             SPIKE_INK))
         taken: List[float] = []
-        for beat, at in sorted(((b, at) for b, at in zip(beats, self.pace.beats) if b.key),
-                               key=lambda pair: -pair[0].tags[0].weight):
-            x = self._across(at)
+        for _, x, text, ink in sorted(said, key=lambda one: one[0]):
             if all(abs(x - other) > 46 for other in taken):
                 taken.append(x)
-                d.text((x, y - 19), clock(beat.t), font=_font(14), fill=INK2, anchor="mm")
+                d.text((x, TIMELINE - 19), text, font=_font(14), fill=ink, anchor="mm")
 
-        x, y = 40, HEIGHT - 13
-        for shape, text in ((US, "Our team"), (THEM, "Opponents"), ("cross", "Died here"),
-                            ("spike", "Spike"), ("head", "Hit a headshot"), ("spark", "Ability")):
-            if shape == "cross":
-                _cross(d, x + 6, y, INK2, 5, 3)
-            elif shape == "spike":
-                _spike(d, x + 6, y, 7)
-            elif shape == "head":
-                _headshot(d, x + 5, y)
-            elif shape == "spark":
-                _spark(d, x + 6, y, 8)
-            else:
-                d.ellipse((x, y - 6, x + 12, y + 6), fill=shape)
-            d.text((x + 20, y), text, font=_font(14), fill=INK2, anchor="lm")
-            x += 44 + d.textlength(text, font=_font(14))
-        d.text((WIDTH - 40, y), "Faded players: position estimated", font=_font(14), fill=INK2,
-               anchor="rm")
-
-    def _ticks(self, d, video) -> None:
-        y = LIST_END + 32
-        here = self._across(video)
+    def _ticks(self, image, d, video) -> None:
+        y, here = TIMELINE, self._across(video)
         d.line((40, y, here, y), fill=INK2, width=5)
         for beat, at in zip(self.story.beats, self.pace.beats):
             x, r = self._across(at), 7 if beat.key else 5
             if beat.kind == "plant":
-                _spike(d, x, y, 8)
+                _paste(image, _spike(18), x, y)
                 continue
             fill = US if beat.good else THEM if beat.good is False else INK2
             d.ellipse((x - r - 2, y - r - 2, x + r + 2, y + r + 2), fill=BG)
@@ -567,7 +587,7 @@ class Painter:
 
     # -- every frame ------------------------------------------------------------
 
-    def _clock(self, d, t, n, speed) -> None:
+    def _clock(self, image, d, t, n, speed) -> None:
         """Time into the round, how fast it is passing, and below them what
         the game itself was showing."""
         d.text((WIDTH / 2, 38), clock(t), font=_font(32, True), fill=INK, anchor="mm")
@@ -575,17 +595,17 @@ class Painter:
             for x in (693, 701):
                 d.polygon(((x, 23), (x + 8, 29), (x, 35)), fill=INK2)
             d.text((701, 46), f"{speed:.0f}x", font=_font(14, True), fill=INK2, anchor="mm")
-        planted = next((b.t for b in self.story.beats[:n + 1] if b.kind == "plant"), None)
+        spike = {b.kind: b.t for b in self.story.beats[:n + 1] if b.kind != "kill"}
         now = min(t, self.story.end)
-        if planted is not None:
-            left = max(0, planted + SPIKE_MS - now)
-            text = f"Spike {math.ceil(left / 1000)}s"
+        if spike:
+            left, defused = max(0, spike.get("plant", now) + SPIKE_MS - now), "defuse" in spike
+            text = "Defused" if defused else f"Spike {math.ceil(left / 1000)}s"
             wide = d.textlength(text, font=_font(14))
-            _spike(d, WIDTH / 2 - wide / 2 - 8, 64, 7)
+            _paste(image, _spike(16, INK2 if defused else SPIKE_INK), WIDTH / 2 - wide / 2 - 8, 64)
             d.text((WIDTH / 2 + 8, 64), text, font=_font(14), fill=INK2, anchor="mm")
         else:
-            d.text((WIDTH / 2, 64), f"In game {clock(max(0, ROUND_MS - now) + 999)}",
-                   font=_font(14), fill=INK2, anchor="mm")
+            text = "Buy phase" if t < 0 else f"In game {clock(max(0, ROUND_MS - now) + 999)}"
+            d.text((WIDTH / 2, 64), text, font=_font(14), fill=INK2, anchor="mm")
 
     def _kill(self, image, d, beat: Beat, spots, grown: float) -> None:
         """Who got whom: the killer, larger and named in their team's solid
@@ -673,12 +693,15 @@ class Painter:
         d = ImageDraw.Draw(image)
         latest = self.story.beats[n] if n >= 0 else None
         fallen = latest.fallen if latest else frozenset()
-        for died, i, at in self.tracks.deaths:
-            if latest and died <= latest.t:
-                _cross(d, *self.point(at), self.colour(i), 6, 3)
+        # Not where somebody fell who is back on their feet.
+        for i, at in {i: at for died, i, at in self.tracks.deaths
+                      if latest and died <= latest.t and i in fallen}.items():
+            _cross(d, *self.point(at), self.colour(i), 6, 3)
+        defused = any(e["k"] == "defuse" for e in self.events[:n + 1])
         for e in self.events[:n + 1]:
             if e["k"] == "plant" and "at" in e:
-                _spike(d, *self.point(self.ground.place(*e["at"])))
+                _paste(image, _spike(24, INK2 if defused else SPIKE_INK),
+                       *self.point(self.ground.place(*e["at"])))
         stand = latest and not over and min(latest.us, latest.them) == 1
         spots = self.tracks.at(t)
         for i in sorted(spots, key=lambda i: (not self.cast.ours(i), i)):
@@ -687,7 +710,7 @@ class Painter:
             spot = spots[i]
             x, y = self.point(spot.at)
             alone = stand and (latest.us if self.cast.ours(i) else latest.them) == 1
-            sprite = self.disc(i, spot.angle, max(.5, 1 - spot.guess / 6000), alone)
+            sprite = self.disc(i, spot.angle, spot.shown, alone)
             image.paste(sprite, (round(x) - HALF, round(y) - HALF), sprite)
         if kill:
             self._kill(image, d, kill, spots, grown)
@@ -747,8 +770,8 @@ class Painter:
         d = ImageDraw.Draw(image)
         if over:
             self._result(d, close)
-        self._clock(d, t, n, self.pace.speed(video))
-        self._ticks(d, video)
+        self._clock(image, d, t, n, self.pace.speed(video))
+        self._ticks(image, d, video)
         return image
 
 

@@ -351,8 +351,11 @@ It names the killer and the victim and draws an arrow in the killer's team colou
 When people are bunched up a magnifier opens beside the fight, and the map stays whole so lurkers and the other site are never out of sight.
 That makes a typical round about 30 seconds instead of over a minute.
 Around the map it shows who is alive, what everyone bought, the kill feed with weapons and headshots, and the key moments.
-Between snapshots, players fade and move along the shortest walkable route, never through walls.
-The picture itself says "Faded players: position estimated".
+Everyone starts at their own spawn and is where the first snapshot has them exactly on time.
+When the first kill comes too early for that, the video starts a few seconds before the barriers drop, while people take up positions.
+Between snapshots, players move along the shortest walkable route at a pace the game knows, never through walls, and wait out of the enemy's sight when there is time to spare.
+Nothing in the picture needs a legend: a mark that can't say what it is by itself is a word instead.
+Players used to be faded while their position was estimated, but that needed a note to explain it and pulsed at every kill, so it was dropped.
 
 The thread stars the five rounds that say most about the match.
 These are marked in words, with a shape and a colour:
@@ -369,7 +372,9 @@ It would show where the whole squad died in a match, and later across many games
 ### Rules
 
 - Never describe an estimated path as what someone did.
-- If a route would need more than 8 metres a second, show the player at both ends instead of sliding them.
+- Prefer a believable faster move to a jump, since dashes and boosts exist.
+  Only what nobody could do on foot is shown as a teleport, with one short blink right before the next snapshot.
+- Never let a guess look like a fight: enemies don't wait face to face or brush past each other unless they were recorded that way.
 - Name everyone in the stack and nobody else: strangers are only ever an agent, never a name.
 - A personal review can still point at one player's moments, by opening that round.
 
