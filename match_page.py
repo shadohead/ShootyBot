@@ -317,7 +317,7 @@ def _rounds(page: Page) -> BytesIO:
 
     # Whose first kill it was, under the round it belongs to
     openings = {k.round: facts.team[k.killer] == us for k in facts.kills if k.opening}
-    sheet.title("First kill", "whose it was")
+    sheet.title("First kill")
     for number, x in enumerate(middles, 1):
         if number in openings:
             mine = openings[number]
@@ -331,7 +331,7 @@ def _rounds(page: Page) -> BytesIO:
             for n in range(1, facts.rounds + 1)]
     most = max([v for pair in gear for v in pair if v is not None] or [0])
     if most:
-        sheet.title("Gear", f"ours up, theirs down, up to {most / 1000:.0f}k credits")
+        sheet.title("Gear", f"up to {most / 1000:.0f}k credits")
         tall, zero = 82, sheet.y + 82
         for x, (ours, theirs) in zip(columns.starts, gear):
             for value, colour, sign in ((ours, US, -1), (theirs, _tint(THEM, .92), 1)):
