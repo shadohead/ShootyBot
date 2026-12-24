@@ -373,6 +373,7 @@ class ShootyBot(commands.Bot):
             "handlers.history_sync",
             "handlers.replay_jobs",
             "handlers.year_recaps",
+            "handlers.presence_recorder",
         ]
 
         loaded = 0

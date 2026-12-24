@@ -66,7 +66,7 @@ FACT_COLUMNS = (
 # the saved state: payloads are large and refetchable, the rest is never used,
 # and what someone is working on is private.
 _STATE_DROP = ('henrik_matches', 'henrik_player_stats', 'match_replays', 'player_goals',
-               'round_threads', 'posted_recaps', 'year_recaps')
+               'round_threads', 'posted_recaps', 'year_recaps', 'presence_notes')
 
 
 class Member(NamedTuple):

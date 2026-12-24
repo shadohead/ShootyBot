@@ -2,7 +2,8 @@
 
 A sharp off-white drawing with one accent stands on a dark plate with two corners
 cut. The line round it has the colour of its kind of accolade. One that teases has
-a filled corner as well, and one of the whole squad is dark on solid gold.
+a filled corner as well, and one of the whole squad is dark on solid gold. When a
+player broke a record, the drawing itself is golden.
 
 They end up at about 100 pixels, and are seen at 37 on a computer and 22 on a phone,
 so each is a single idea, usually the joke in the title, in large shapes. A ``_Pen``
@@ -24,7 +25,7 @@ Point = Tuple[float, float]
 
 FINER = 4                       # how much larger an icon is drawn than it ends up
 BONE, NAVY, GOLD = (236, 232, 225), (15, 25, 35), (240, 190, 80)
-RED, SKY = (255, 70, 85), (70, 150, 255)
+RED, SKY, GRASS = (255, 70, 85), (70, 150, 255), (18, 104, 62)
 CUT = (0, 0, 0, 0)              # as a fill it takes away what is there, down to the plate
 
 
@@ -44,6 +45,8 @@ STYLE = _Family(SKY, SKY)
 GUN = _Family((140, 156, 176), (140, 156, 176))
 TEASE = _Family((255, 105, 180), (255, 105, 180), corner=True)
 SQUAD = _Family(GOLD, (178, 34, 52), GOLD, NAVY)
+RECORD = _Family(GOLD, BONE, ink=GOLD)
+WORST = TEASE._replace(ink=GOLD)
 
 
 class _Sheet:
@@ -222,6 +225,31 @@ def _credits(p: _Pen, r: float, fill: Optional[Colour] = None) -> None:
         p.at(0, 0, turn).box(r, -.25 * r, 1.75 * r, .25 * r, fill=fill)
 
 
+def _head(p: _Pen, fill: Optional[Colour] = None) -> None:
+    """Somebody's, from -30 to 30, and 20 to each side."""
+    p.poly((-11, -30), (11, -30), (20, -20), (20, 0), (11, 13), (11, 19), (20, 30), (-20, 30), (-11, 19),
+           (-11, 13), (-20, 0), (-20, -20), fill=fill)
+
+
+def _trophy(p: _Pen, one: bool = False) -> None:
+    """A cup with two handles, from -44 to 42, with a 1 on it if need be."""
+    for side in p.both(0, 0):
+        side.bar((24, -33), (40, -33), (40, -18), (20, -1), width=7)
+    p.poly((-28, -44), (28, -44), (24, -8), (10, 8), (-10, 8), (-24, -8))
+    p.box(-6, 8, 6, 24)
+    p.poly((-16, 24), (16, 24), (24, 42), (-24, 42), fill=p.accent)
+    if one:
+        p.bar((-9, -28), (2, -34), (2, -3), width=8, fill=CUT)
+
+
+def _rocket(p: _Pen) -> None:
+    """From -34 to 30, and 26 to each side."""
+    for side in p.both(0, 0):
+        side.poly((0, -34), (9, -24), (13, -8), (13, 30), (0, 30))
+        side.poly((16, 0), (26, 12), (26, 30), (16, 30))
+    p.gem(0, -8, 6, fill=CUT)
+
+
 def _bowl(p: _Pen, r: float) -> None:
     """A bowling ball."""
     p.gem(0, 0, r, 12, fill=p.accent, gap=5)
@@ -367,11 +395,10 @@ def _haunting(p):
 @_icon("kneecaps", RARE)
 def _kneecaps(p):
     """That needs a plaster, or two."""
-    p.bar((12, 22), (64, 38), (48, 78), width=21)
-    p.poly((37, 74), (57, 76), (80, 83), (80, 92), (37, 92))
-    for turn in (20, 110):
-        p.at(63, 38, turn).box(-22, -7, 22, 7, 3, fill=p.accent, gap=4)
-    p.at(63, 38, 20).box(-7, -8, 7, 8, fill=p.accent)
+    for turn, fill in ((-45, p.accent), (45, p.ink)):
+        plaster = p.at(50, 50, turn)
+        plaster.box(-54, -15, 54, 15, 8, fill=fill, gap=5)
+    plaster.box(-14, -8, 14, 8, fill=CUT)
 
 
 # ---------------------------------------------------------------------------
@@ -666,12 +693,11 @@ def _defuses(p):
 @_icon("casts", TEAM)
 def _casts(p):
     """A belt with pouches."""
-    p.box(4, 30, 96, 46)
-    for x in (18, 82):
-        p.box(x - 13, 50, x + 13, 82, 7)
-        p.box(x - 5, 57, x + 5, 64, fill=CUT)
-    p.poly((36, 20), (64, 20), (71, 38), (64, 56), (36, 56), (29, 38), fill=p.accent, gap=4)
-    p.poly((43, 31), (57, 31), (60, 38), (57, 45), (43, 45), (40, 38), fill=CUT)
+    p.box(2, 32, 98, 48)
+    for x in (6, 68):
+        p.box(x, 53, x + 26, 82, 5)
+    p.gem(50, 42, 25, 6, 30, fill=p.accent, gap=5)
+    p.gem(50, 42, 10, 6, 30, fill=CUT)
 
 
 @_icon("taken", TEAM)
@@ -700,11 +726,7 @@ def _survived(p):
 @_icon("sidearm", STYLE)
 def _sidearm(p):
     """A rocket in a pocket."""
-    rocket = p.at(52, 34, 14)
-    for side in rocket.both(0, 0):
-        side.poly((0, -34), (9, -24), (13, -8), (13, 30), (0, 30))
-        side.poly((16, 0), (26, 12), (26, 30), (16, 30))
-    rocket.gem(0, -8, 6, fill=CUT)
+    _rocket(p.at(52, 34, 14))
     p.poly((20, 48), (80, 48), (80, 82), (50, 97), (20, 82), fill=p.accent, gap=4)
     p.bar((28, 48), (28, 77), (50, 88), (72, 77), (72, 48), width=3, fill=CUT)
     p.box(20, 56, 80, 59, fill=CUT)
@@ -812,11 +834,10 @@ def _judge(p):
 @_icon("gun:Bullet hose", GUN)
 def _odin(p):
     """There is a lot more where that came from."""
-    p.at(50, 24).gun("Odin", 94)
-    for k, x in enumerate((14, 28.4, 42.8, 57.2, 71.6, 86)):
-        y = 56 + 14 * math.sin(math.pi * k / 5)
-        p.poly((x, y - 10), (x + 5, y), (x + 5, y + 13), (x - 5, y + 13), (x - 5, y), fill=p.accent)
-        p.box(x - 5, y + 16, x + 5, y + 21, fill=p.accent)
+    p.at(50, 26).gun("Odin", 95, (.2, 1))
+    for x in (17.5, 39, 60.5, 82):
+        p.poly((x, 49), (x + 8, 61), (x + 8, 77), (x - 8, 77), (x - 8, 61), fill=p.accent)
+        p.box(x - 8, 82, x + 8, 90, fill=p.accent)
 
 
 @_icon("gun:Marshal law", GUN)
@@ -840,12 +861,12 @@ def _outlaw(p):
 
 @_icon("gun:One-tap club", GUN)
 def _guardian(p):
-    """A tap, and one drop."""
-    p.poly((94, 20), (94, 38), (34, 38), (34, 47), (14, 47), (14, 31), (25, 20), fill=p.accent)
-    p.box(54, 12, 64, 20, fill=p.accent)
-    p.box(40, 5, 78, 13, fill=p.accent)
-    p.poly((24, 51), (33, 65), (24, 75), (15, 65))
-    p.at(50, 86).gun("Guardian", 92)
+    """A tap, and one bullet."""
+    p.poly((96, 22), (96, 42), (50, 42), (50, 51), (26, 51), (26, 34), (38, 22), fill=p.accent)
+    p.box(62, 13, 74, 22, fill=p.accent)
+    p.box(48, 4, 84, 13, fill=p.accent)
+    p.box(28, 56, 48, 62)
+    p.poly((28, 66), (48, 66), (48, 80), (38, 96), (28, 80))
 
 
 @_icon("gun:Run and gun", GUN)
@@ -896,11 +917,9 @@ def _bucky(p):
 @_icon("gun:Prison warden", GUN)
 def _warden(p):
     """On guard in front of the bars."""
-    for x in (18, 34, 50, 66, 82):
-        p.box(x - 4, 16, x + 4, 84, fill=p.accent)
-    p.box(8, 8, 92, 17, 5, fill=p.accent)
-    p.box(8, 83, 92, 92, 5, fill=p.accent)
-    p.at(50, 52, -18).gun("Warden", 96, (.12, 1), gap=4)
+    for x in (15, 38.3, 61.6, 85):
+        p.box(x - 5, 10, x + 5, 90, fill=p.accent)
+    p.at(50, 50).gun("Warden", 98, (.2, 1), gap=6)
 
 
 # ---------------------------------------------------------------------------
@@ -1067,13 +1086,10 @@ def _refund(p):
 
 @_icon("allergic", TEASE)
 def _allergic(p):
-    """Tissues, for whoever can't hit one."""
-    p.poly((30, 50), (24, 30), (38, 20), (42, 4), (58, 12), (66, 30), (78, 32), (70, 50), fill=p.accent)
-    p.bar((50, 14), (45, 32), (50, 50), width=3.5, fill=CUT)
-    p.poly((12, 46), (24, 46), (28, 54), (72, 54), (76, 46), (88, 46), (88, 88), (12, 88))
-    p.ring(50, 71, 9, width=4.5, fill=CUT)
-    for turn in (0, 90, 180, 270):
-        p.at(50, 71, turn).box(5, -2, 16, 2, fill=CUT)
+    """No heads."""
+    _head(p.at(50, 50))
+    p.ring(50, 50, 41, width=9, fill=p.accent)
+    p.bar((22, 22), (78, 78), width=9, fill=p.accent, gap=4)
 
 
 @_icon("empty_calories", TEASE)
@@ -1335,12 +1351,12 @@ def _polite(p):
 @_icon("team:dominoes", SQUAD)
 def _dominoes(p):
     """One goes, and they all go."""
-    for x, turn, fill in ((82, 0, None), (64, -13, None), (45, -45, p.accent)):
-        tile = p.at(x, 87, turn)
-        tile.box(-1, -60, 16, 0, 4, fill=fill)
-        tile.box(-1, -32, 16, -28, fill=CUT)
-        for y in (-14, -46):
-            tile.gem(7.5, y, 5, 4, 45, fill=CUT)
+    for x, turn, fill in ((70, 0, None), (48, -40, p.accent)):
+        tile = p.at(x, 88, turn)
+        tile.box(0, -72, 25, 0, 6, fill=fill)
+        tile.box(0, -38, 25, -34, fill=CUT)
+        for y in (-17, -55):
+            tile.gem(12.5, y, 7, 4, 45, fill=CUT)
 
 
 @_icon("team:nap", SQUAD)
@@ -1354,6 +1370,145 @@ def _effort(p):
     """Five make one."""
     for k in range(5):
         p.at(50, 54, 72 * k).poly((0, -5), (12, -20), (0, -50), (-12, -20), fill=None if k else p.accent)
+
+
+# ---------------------------------------------------------------------------
+# What has never happened before
+# ---------------------------------------------------------------------------
+
+@_icon("record:server", RECORD)
+def _server_record(p):
+    p.poly((6, 24), (28, 46), (50, 10), (72, 46), (94, 24), (86, 70), (14, 70))
+    p.box(14, 77, 86, 90, fill=p.accent)
+
+
+@_icon("record:server_acs", RECORD)
+def _server_high_score(p):
+    """An arcade cabinet."""
+    p.box(22, 4, 78, 15)
+    p.poly((22, 19), (78, 19), (78, 56), (92, 72), (78, 72), (78, 96), (22, 96), (22, 72), (8, 72), (22, 56))
+    p.box(32, 28, 68, 52, fill=p.accent, gap=4)
+    for x in (36, 56):
+        p.box(x, 61, x + 8, 68, fill=CUT)
+
+
+@_icon("record:kills", RECORD)
+def _personal_best(p):
+    _trophy(p.at(50, 50), one=True)
+
+
+@_icon("record:acs", RECORD)
+def _high_score(p):
+    """A visitor from space, in pixels."""
+    for y, row in enumerate((".#.....#.", "..#...#..", ".#######.", "##.###.##", "#########", "#.#####.#",
+                             "#.#...#.#", "...#.#...")):
+        for x, pixel in enumerate(row):
+            if pixel == "#":
+                p.box(5 + 10 * x, 10 + 10 * y, 15.2 + 10 * x, 20.2 + 10 * y)
+
+
+@_icon("record:server_map", RECORD)
+def _summit(p):
+    """A flag on the map."""
+    for x, y, y2 in ((10, 59, 51), (37, 51, 59), (64, 59, 51)):
+        p.poly((x, y), (x + 25, y2), (x + 25, y2 + 32), (x, y + 32))
+    p.box(45, 6, 53, 70, gap=4)
+    p.poly((53, 6), (88, 20), (53, 35), fill=p.accent)
+
+
+@_icon("record:assists", RECORD)
+def _most_helpful(p):
+    """Two open hands, and what they give."""
+    for side in p.both(50, 0):
+        side.poly((4, 94), (4, 76), (20, 58), (32, 28), (41, 31), (38, 66), (26, 94))
+    p.box(42, 14, 58, 50, fill=p.accent)
+    p.box(32, 24, 68, 40, fill=p.accent)
+
+
+@_icon("record:heads", RECORD)
+def _sharpest_aim(p):
+    p.ring(50, 50, 34, width=9)
+    for turn in (0, 90, 180, 270):
+        p.at(50, 50, turn).box(28, -4.5, 49, 4.5)
+    _head(p.at(50, 50, scale=.8), p.accent)
+
+
+@_icon("record:map", RECORD)
+def _best_map(p):
+    p.poly((34, 5), (66, 5), (84, 23), (84, 46), (50, 97), (16, 46), (16, 23))
+    p.star(50, 37, 24, fill=CUT)
+
+
+@_icon("record:agent", RECORD)
+def _best_agent(p):
+    """A mask with a star."""
+    p.poly((16, 8), (84, 8), (86, 50), (68, 82), (50, 95), (32, 82), (14, 50))
+    p.star(50, 28, 17, fill=CUT)
+    for side in p.both(50, 54):
+        side.poly((7, 4), (28, -6), (25, 6), (12, 11), fill=CUT)
+
+
+@_icon("record:deaths", WORST)
+def _personal_worst(p):
+    """The same, the wrong way up."""
+    _trophy(p.at(49, 49, 180, .94), one=True)
+
+
+@_icon("record:legs", WORST)
+def _leg_day(p):
+    p.box(4, 14, 96, 22)
+    for x in (12, 76):
+        p.box(x, 2, x + 12, 34, fill=p.accent)
+    p.poly((36, 27), (66, 27), (62, 52), (65, 64), (58, 80), (78, 87), (78, 95), (40, 95),
+           (42, 80), (37, 64), (41, 52))
+
+
+@_icon("team:record_wins", SQUAD)
+def _win_streak(p):
+    """To the moon."""
+    p = p.at(56, 42, 45)
+    _rocket(p.at(0, 0, scale=1.15))
+    p.poly((-10, 38), (10, 38), (0, 66), fill=p.accent)
+
+
+@_icon("team:record_comeback", SQUAD)
+def _comeback(p):
+    """Almost at the top."""
+    p.poly((14, 94), (64, 20), (96, 62), (96, 94))
+    p.gem(38, 20, 8, fill=p.accent)
+    p.bar((34, 34), (24, 50), (32, 62), width=10, fill=p.accent, gap=3)
+    p.bar((34, 36), (56, 26), width=8, fill=p.accent, gap=3)
+
+
+@_icon("team:record_rounds", SQUAD)
+def _chain(p):
+    for x, y, fill in ((34, 66, p.ink), (66, 34, p.accent)):
+        p.at(x, y, -45).bar((0, -15), (20, -15), (28, -7), (28, 7), (20, 15), (-20, 15), (-28, 7), (-28, -7),
+                            (-20, -15), (0, -15), width=10, fill=fill, gap=4)
+
+
+@_icon("team:record_length", SQUAD)
+def _hourglass(p):
+    for y in (6, 84):
+        p.box(18, y, 82, y + 10)
+    p.poly((26, 20), (74, 20), (54, 50), (74, 80), (26, 80), (46, 50))
+    p.poly((34, 24), (66, 24), (60, 33), (40, 33), fill=CUT)
+    p.poly((50, 58), (64, 80), (36, 80), fill=p.accent, gap=3)
+
+
+@_icon("team:record_throw", SQUAD)
+def _throw(p):
+    """There it goes."""
+    _trophy(p.at(58, 45, 26, .75))
+    for x, y, x2 in ((4, 32, 22), (8, 46, 32), (8, 60, 26)):
+        p.box(x, y, x2, y + 7, fill=p.accent)
+
+
+@_icon("team:record_losses", SQUAD)
+def _grass(p):
+    for x, turn, tall in ((50, 0, 70), (38, -16, 58), (62, 16, 58), (28, -34, 44), (72, 34, 44)):
+        p.at(x, 80, turn).poly((-7, 0), (0, -tall), (7, 0), fill=GRASS)
+    p.box(10, 80, 90, 90)
 
 
 KEYS = frozenset(_DRAWN)

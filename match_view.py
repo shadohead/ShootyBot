@@ -24,6 +24,7 @@ from match_card import Scene, described, in_words, printable, render_card
 from match_facts import Facts, Flow, flow, support, together
 from match_page import VIEWS, Page, render_view
 from match_squad import one_party
+from record_history import records
 from replay_assets import assets
 from replay_view import _card, _plain, _tell
 from round_replay import build
@@ -92,7 +93,8 @@ def _look_up(match: Dict[str, Any]) -> Optional[Tuple[dict, Facts]]:
 
 
 async def _make_card(match: Dict[str, Any], names: Dict[str, str],
-                     notes: Dict[str, Sequence[Note]], ranks: Ranks) -> Optional[MatchCard]:
+                     notes: Dict[str, Sequence[Note]], ranks: Ranks,
+                     guild: Optional[discord.Guild]) -> Optional[MatchCard]:
     found = await asyncio.to_thread(_look_up, match)
     if found is None:
         return None
@@ -107,7 +109,11 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
               or facts.agent[i] for i, puuid in enumerate(puuids)}
     metadata = match.get("metadata") or {}
     started = parse_henrik_timestamp(metadata.get("game_start"))
-    earned = accolades(facts, team, squad, called.get, started and started.astimezone(_timezone()))
+    # Which accolades there are decides which icons the art needs.
+    broken = await records(metadata.get("matchid"), team, guild)
+    earned = accolades(facts, team, squad, called.get, started and started.astimezone(_timezone()),
+                       {i: broken[puuid] for i, puuid in [*enumerate(puuids), (None, None)]
+                        if puuid in broken})
     agents = [facts.agent[i] for i in squad]
     art = await _collect(Art(replay["map"], agents, agents,
                              [award.key for theirs in earned.values() for award in theirs]))
@@ -120,13 +126,15 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],
-                     notes: Dict[str, Sequence[Note]], ranks: Ranks) -> Optional[MatchCard]:
+                     notes: Dict[str, Sequence[Note]], ranks: Ranks,
+                     guild: Optional[discord.Guild]) -> Optional[MatchCard]:
     """The card for a match that just ended, or None when it can't be made.
 
     ``names`` are the squad's linked players, PUUID to name. Everyone else on
-    the first one's team is on it too. ``notes`` are the coach's lines, by PUUID."""
+    the first one's team is on it too. ``notes`` are the coach's lines, by PUUID, and
+    ``guild`` the server whose records it can break."""
     try:
-        return await asyncio.wait_for(_make_card(match, names, notes, ranks), CARD_SECONDS)
+        return await asyncio.wait_for(_make_card(match, names, notes, ranks, guild), CARD_SECONDS)
     except asyncio.TimeoutError:
         logging.warning("The match card took too long; posting the recap without it")
     except Exception as e:
