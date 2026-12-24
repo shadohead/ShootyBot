@@ -1,24 +1,26 @@
 """Tests for the icons of the accolades."""
 
+import inspect
+import re
 from itertools import combinations
 
 import pytest
-from PIL import Image, ImageChops, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 import award_icons
+import match_awards
 from award_icons import KEYS, award_icon
 
-EXPECTED = """
-ace knife ninja clutch army first_kills openings trades last_alive doubles multikills streak victim
-giant damage robin_hood far early overtime closer starter second_wind pistols post_plant attack defense
-wingman plants defuses casts taken spent survived sidearm ability hat_trick rival trusty helper double
-steady support team:heist team:untouched team:sweep team:run team:first team:odds team:traded
-""".split() + ["gun:" + title for title in (
-    "Op diff", "New sheriff in town", "Judge and jury", "Bullet hose", "Marshal law", "Wanted outlaw",
-    "One-tap club", "Run and gun", "Killer bee", "Bulldog believer", "Buckeroo", "Prison warden")]
-
-SHOWN = 29                      # pixels of an icon on a computer
+SHOWN = 29                      # pixels an icon takes up on a screen, or a little less
 APART = .16                     # a copy that is only a little smaller is under .15
+
+
+def keys_given_out():
+    """Every key an accolade can have: from the tables of rules, and those
+    written out where an award is made."""
+    source = inspect.getsource(match_awards)
+    return ({rule.key for rule in match_awards.RULES} | {row[0] for row in match_awards.PERSONAL}
+            | set(re.findall(r'\bAward\(\s*"([^"]+)"', source)) | set(re.findall(r'"(team:\w+)"', source)))
 
 
 def shape(key, size=SHOWN):
@@ -41,10 +43,12 @@ def difference(a, b):
 
 
 def test_every_accolade_has_a_drawing():
-    assert set(EXPECTED) <= KEYS
+    given = keys_given_out()
+    assert {"ace", "gun:Op diff", "helper", "support", "team:heist", "team:effort"} <= given
+    assert not given - KEYS
 
 
-@pytest.mark.parametrize("size", [52, 19, 1])
+@pytest.mark.parametrize("size", [96, 52, 19, 1])
 def test_icons_have_the_asked_size_and_clear_corners(size):
     for key in KEYS:
         icon = award_icon(key, size)
@@ -53,6 +57,16 @@ def test_icons_have_the_asked_size_and_clear_corners(size):
             end = size - 1
             assert max(icon.getpixel(at)[3] for at in ((0, 0), (end, 0), (0, end), (end, end))) < 9, key
             assert icon.getpixel((size // 2, 1))[3] == 255, key
+
+
+def test_nothing_is_drawn_over_the_rim():
+    for key in KEYS:
+        family = award_icons._DRAWN[key][0]
+        edge = Image.new("L", (100, 100), 255)
+        corner = 50 if family.round else 26
+        ImageDraw.Draw(edge).rounded_rectangle((4, 4, 95, 95), corner - 4, fill=0)
+        over = ImageChops.multiply(award_icons._glyph(key, 100).getchannel("A"), edge)
+        assert over.getextrema()[1] < 40, key
 
 
 def test_no_two_icons_look_the_same():

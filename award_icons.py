@@ -1,8 +1,8 @@
 """An icon for every accolade in ``match_awards``: a coloured badge with one bold shape.
 
-They are drawn at 52 pixels in a picture that a computer shows at about half
-its size and a phone at a third. So each is a single idea, usually the joke in
-the title, in thick shapes with little inside them.
+They are drawn at 50 to 90 pixels in a picture that Discord shows at a third to
+a half of its size. So each is a single idea, usually the joke in the title, in
+thick shapes with little inside them.
 
 The ground tells what kind of accolade it is. The shapes are drawn in
 hundredths of the badge by a ``_Pen``, much larger than they end up, and shrunk
@@ -20,6 +20,7 @@ Point = Tuple[float, float]
 FINER = 6                       # how much larger a shape is drawn than it ends up
 INK = (255, 253, 247)
 YELLOW, BROWN = (255, 211, 84), (84, 44, 0)
+RED, SKY = (238, 78, 80), (128, 200, 255)
 CUT = (0, 0, 0, 0)              # as a fill it takes away what is there, down to the ground
 
 
@@ -36,6 +37,7 @@ MOMENT = _Family((128, 78, 212), YELLOW, (184, 148, 248))
 TEAM = _Family((26, 142, 84), YELLOW, (98, 208, 150))
 STYLE = _Family((40, 118, 224), YELLOW, (124, 182, 255))
 GUN = _Family((98, 112, 134), YELLOW, (166, 180, 202))
+ROAST = _Family((228, 80, 150), YELLOW, (255, 168, 208))    # for the ones that tease
 SQUAD = _Family((24, 32, 58), YELLOW, (246, 196, 74), round=True)
 
 
@@ -52,6 +54,10 @@ class _Pen:
         place, middle, by = self._place, complex(x, y), cmath.rect(scale, math.radians(turn))
         return _Pen(self._d, self.accent, lambda z: place(
             middle + by * (-z.conjugate() if mirror else z)), self._unit * scale)
+
+    def both(self, x: float, y: float) -> Tuple["_Pen", "_Pen"]:
+        """For what is the same on the right and on the left of this point."""
+        return self.at(x, y), self.at(x, y, mirror=True)
 
     def _points(self, points: Sequence[Point]) -> List[Point]:
         placed = [self._place(complex(x, y)) for x, y in points]
@@ -196,15 +202,15 @@ def _army(p):
 
 @_icon("first_kills", FIGHT)
 def _first_kills(p):
-    """A boot against a door that is coming down."""
-    boot = p.at(39, 50, -28, .88)
-    boot.blob((-22, -34), (-22, -34), (2, -34), (2, -34), (3, -14), (14, -8), (28, -6), (35, 4), (34, 14),
-              (34, 14), (-20, 14), (-20, 14), (-19, -8))
-    for y in (-22, -10):
-        boot.line((-2, y), (6, y), width=5, fill=CUT)
-    boot.box(-21, 18, 36, 26, 2)
-    boot.box(-21, 18, -4, 34, 2)
-    p.at(82, 47, 10).box(-5, -34, 5, 34, 2, p.accent)
+    """A boot, and a door that was in the way."""
+    for y, turn, top, bottom in ((48, -13, -36, 1), (52, 13, -1, 36)):
+        p.at(80, y, turn).box(-8, top, 8, bottom, 2, p.accent)
+    boot = p.at(39, 48, -22, .88)
+    for fat, fill in ((6, CUT), (0, INK)):
+        boot.box(-22 - fat, 19, 37 + fat, 28 + fat, 2, fill)
+        boot.blob((-22, -34), (-22, -34), (3, -34), (3, -34), (4, -12), (16, -7), (30 + fat, -5 - fat),
+                  (36 + fat, 6), (34 + fat, 15), (34 + fat, 15), (-20, 15), (-20, 15), (-19, -8), fill=fill)
+    boot.box(-22, 19, -4, 37, 2)
 
 
 @_icon("openings", FIGHT)
@@ -233,10 +239,10 @@ def _trades(p):
 @_icon("last_alive", FIGHT)
 def _last_alive(p):
     """Horns, a scowl and fangs."""
-    for side in (p.at(50, 50), p.at(50, 50, mirror=True)):
+    for side in p.both(50, 50):
         side.blob((14, -12), (14, -12), (28, -18), (30, -38), (30, -38), (40, -18), (24, 2), (24, 2))
     p.blob((24, 40), (50, 30), (76, 40), (74, 64), (62, 84), (50, 86), (38, 84), (26, 64))
-    for side in (p.at(50, 50), p.at(50, 50, mirror=True)):
+    for side in p.both(50, 50):
         side.poly((5, 6), (20, -3), (19, 8), (10, 11), fill=CUT, soft=1)
         side.poly((0, 19), (13, 19), (9, 28), (4, 22), (0, 22), fill=CUT, soft=1)
 
@@ -337,6 +343,75 @@ def _early(p):
     p.curve((80, 43), (86, 52), (78, 61), (84, 72), width=7)
 
 
+@_icon("denied", FIGHT)
+def _denied(p):
+    """Stop, says the hand."""
+    p.poly(*_arc(50, 50, 38, 38, 22.5, 382.5)[::5], soft=2)
+    for x, y in ((38, 37), (46, 30), (54, 30), (62, 36)):
+        p.line((x, y), (x, 56), width=6.4, fill=CUT)
+    p.box(34.8, 50, 65.2, 70, 8, CUT)
+    p.line((38, 64), (28, 54), width=7, fill=CUT)
+
+
+@_icon("blink", FIGHT)
+def _blink(p):
+    """Eyes shut at the wrong moment."""
+    p = p.at(50, 50, 0, .9)
+    p.curve((-28, -20), (0, -31), (28, -20), width=9, fill=p.accent)
+    p.arc(0, -26, 36, 25, 155, 11)
+    for turn in (38, 64, 90, 116, 142):
+        p.at(0, -26, turn).line((36, 0), (53, 0), width=8.5)
+
+
+@_icon("unarmoured", FIGHT)
+def _unarmoured(p):
+    """Down to the underwear."""
+    p.box(18, 20, 82, 32, 3, p.accent)
+    p.poly((20, 38), (80, 38), (87, 78), (57, 78), (50, 60), (43, 78), (13, 78), soft=2)
+    for x, y in ((32, 50), (52, 47), (72, 52), (27, 68), (74, 69)):
+        p.dot(x, y, 4.5, CUT)
+
+
+@_icon("arena", FIGHT)
+def _arena(p):
+    """The door is right there."""
+    p.box(27, 20, 75, 84, 0, p.accent)
+    p.line((23, 84), (23, 16), (77, 16), (77, 84))
+    p.poly((21, 18), (58, 28), (58, 94), (21, 84), fill=CUT)
+    p.poly((20, 16), (52, 28), (52, 90), (20, 84), soft=1)
+    p.dot(43, 60, 4.5, CUT)
+
+
+@_icon("yoink", FIGHT)
+def _yoink(p):
+    """The claw."""
+    p.dot(50, 65, 16, p.accent)
+    p.line((50, 14), (50, 28), width=8)
+    p.box(37, 25, 63, 38, 4)
+    for side in p.both(50, 50):
+        side.curve((8, -16), (28, -6), (30, 14), (14, 34), width=9)
+
+
+@_icon("complicated", FIGHT)
+def _complicated(p):
+    """A pretzel."""
+    rope = _flow(((33, 77), (43, 57), (57, 41), (68, 21), (85, 29), (84, 55), (68, 75), (50, 82), (32, 75),
+                  (16, 55), (15, 29), (32, 21), (43, 41), (57, 57), (67, 77)), closed=False)
+    p.line(*rope, width=11)
+    p.line(*rope[97:104], width=19, fill=CUT)
+    p.line(*rope[92:], width=11)
+
+
+@_icon("kneecaps", FIGHT)
+def _kneecaps(p):
+    """That needs a plaster, or two."""
+    p.line((23, 21), (66, 40), (49, 76), width=21)
+    p.poly((42, 73), (58, 78), (80, 82), (80, 89), (39, 89), soft=1)
+    for spread, fill in ((3, CUT), (0, p.accent)):
+        for turn in (20, 110):
+            p.at(66, 40, turn).box(-18 - spread, -5.5 - spread, 18 + spread, 5.5 + spread, 5, fill)
+
+
 # ---------------------------------------------------------------------------
 # Big moments
 # ---------------------------------------------------------------------------
@@ -423,6 +498,28 @@ def _defense(p):
             p.box(x + 2, y, x2 - 2, y + 19, 2)
 
 
+@_icon("last_second", MOMENT)
+def _last_second(p):
+    """The clock, the red wire and the blue wire."""
+    p.curve((27, 40), (28, 18), (44, 14), (50, 34), width=8, fill=RED)
+    p.curve((73, 40), (72, 18), (56, 14), (50, 34), width=8, fill=SKY)
+    for x in (16, 39.5, 63):
+        p.box(x, 36, x + 21, 88, 4)
+    p.dot(50, 61, 24, CUT)
+    p.dot(50, 61, 19, p.accent)
+    p.line((50, 50), (50, 61), (58, 66), width=6, fill=CUT)
+
+
+@_icon("haunting", MOMENT)
+def _haunting(p):
+    p = p.at(50, 50, 8)
+    p.poly(*_arc(0, -8, 28, 28, 180, 360), (28, 34), (19, 25), (10, 34), (0, 25), (-10, 34), (-19, 25),
+           (-28, 34), soft=2)
+    for x in (-10, 12):
+        p.oval(x, -9, 5, 7, CUT)
+    p.oval(1, 9, 6, 7, CUT)
+
+
 # ---------------------------------------------------------------------------
 # For the team
 # ---------------------------------------------------------------------------
@@ -430,7 +527,7 @@ def _defense(p):
 @_icon("wingman", TEAM)
 def _wingman(p):
     """A pilot's wings."""
-    for side in (p.at(50, 50), p.at(50, 50, mirror=True)):
+    for side in p.both(50, 50):
         for x, y, x2, y2 in ((16, -10, 38, -16), (16, 3, 33, 1), (15, 16, 26, 17)):
             side.line((x, y), (x2, y2), width=11)
     p.poly((38, 34), (62, 34), (62, 54), (50, 70), (38, 54), fill=CUT, soft=6)
@@ -455,7 +552,7 @@ def _defuses(p):
     """Scissors around the right wire."""
     p.curve((32, 13), (25, 32), (26, 50), (27, 68), (20, 86), width=8, fill=p.accent)
     p = p.at(53, 50, -90, .97)
-    halves = p, p.at(0, 0, mirror=True)
+    halves = p.both(0, 0)
     for spread, colour in ((4, CUT), (1, INK)):
         for side in halves:
             side.poly((-6, 5), (16, -39), (22, -31), (6, 9), fill=colour, soft=spread)
@@ -509,6 +606,47 @@ def _survived(p):
         p.oval(x, 34, 3.5, 5, CUT)
 
 
+@_icon("clingy", TEAM)
+def _clingy(p):
+    """A koala and its tree."""
+    p.box(11, 10, 27, 90, 3, p.accent)
+    p.oval(56, 78, 22, 12)
+    for x in (37, 79):
+        p.dot(x, 25, 12)
+    p.oval(58, 45, 27, 27, CUT)
+    p.oval(58, 42, 25, 24)
+    p.line((15, 74), (47, 76), width=20, fill=CUT)
+    p.line((15, 74), (51, 76), width=12)
+    p.oval(58, 47, 7, 11, CUT)
+    for x in (44, 72):
+        p.dot(x, 37, 4.5, CUT)
+
+
+@_icon("retirement", TEAM)
+def _retirement(p):
+    """A piggy bank."""
+    p.dot(46, 20, 11, p.accent)
+    p.curve((20, 54), (10, 50), (12, 42), width=6)
+    p.poly((58, 40), (74, 28), (74, 46), soft=2)
+    p.oval(48, 58, 32, 22)
+    p.box(72, 50, 90, 66, 5)
+    for x in (28, 58):
+        p.box(x, 70, x + 13, 87, 3)
+    p.line((36, 43), (56, 43), width=5, fill=CUT)
+    p.dot(68, 53, 4, CUT)
+
+
+@_icon("procrastinator", TEAM)
+def _procrastinator(p):
+    """It will get there."""
+    p.curve((14, 77), (50, 76), (76, 71), (80, 45), width=15)
+    for x in (74, 90):
+        p.line((82, 41), (x, 24), width=6)
+    p.dot(42, 45, 31, CUT)
+    p.dot(42, 45, 26, p.accent)
+    p.curve((42, 46), (49, 41), (42, 33), (30, 41), (34, 57), (50, 59), width=5.5, fill=CUT)
+
+
 # ---------------------------------------------------------------------------
 # How they did it
 # ---------------------------------------------------------------------------
@@ -518,7 +656,7 @@ def _sidearm(p):
     """A rocket, if a small one."""
     p = p.at(52, 48, 42)
     p.blob((0, 48), (0, 48), (-9, 34), (-8, 24), (-8, 24), (8, 24), (8, 24), (9, 34), fill=p.accent)
-    for side in (p, p.at(0, 0, mirror=True)):
+    for side in p.both(0, 0):
         side.poly((12, -4), (26, 14), (26, 28), (11, 18), soft=1)
     p.blob((0, -42), (0, -42), (15, -20), (15, 6), (10, 20), (10, 20), (-10, 20), (-10, 20), (-15, 6),
            (-15, -20))
@@ -530,6 +668,51 @@ def _ability(p):
     """The power button, with real power in it."""
     p.arc(50, 55, 29, -52, 232)
     p.poly((58, 8), (36, 48), (49, 48), (42, 76), (66, 38), (53, 38), fill=p.accent, soft=1)
+
+
+@_icon("real_agent", STYLE)
+def _real_agent(p):
+    """Verified."""
+    for x, y in _arc(50, 50, 27, 27)[::5]:
+        p.dot(x, y, 12)
+    p.dot(50, 50, 28)
+    p.line((36, 51), (46, 61), (65, 39), width=10, fill=CUT)
+
+
+@_icon("kobe", STYLE)
+def _kobe(p):
+    """Paper, bin."""
+    p.poly((14, 24), (20, 13), (29, 15), (37, 12), (43, 23), (39, 31), (41, 38), (28, 41), (17, 37), soft=1.5)
+    for x, y in ((53, 15), (68, 24)):
+        p.dot(x, y, 5, p.accent)
+    p.box(32, 45, 88, 54, 3)
+    p.poly((37, 58), (83, 58), (77, 88), (43, 88), soft=1)
+    for x, x2 in ((52, 54), (68, 66)):
+        p.line((x, 65), (x2, 81), width=5, fill=CUT)
+
+
+@_icon("ace_thief", STYLE)
+def _ace_thief(p):
+    """A raccoon."""
+    for side in p.both(50, 50):
+        side.dot(25, -25, 12)
+    p.blob((50, 20), (72, 28), (89, 58), (70, 73), (50, 86), (30, 73), (11, 58), (28, 28))
+    for side in p.both(50, 50):
+        side.blob((5, 6), (14, -8), (28, -4), (33, 9), (20, 17), fill=CUT)
+        side.dot(17, 4, 5.5, p.accent)
+    p.poly((45, 18), (55, 18), (51, 40), (49, 40), fill=CUT)
+    p.oval(50, 77, 6.5, 5, CUT)
+
+
+@_icon("lease", STYLE)
+def _lease(p):
+    """The key to the house."""
+    p = p.at(50, 47, 45, .94)
+    p.line((0, 0), (0, 40), width=11, fill=p.accent)
+    for y in (24, 38):
+        p.line((0, y), (14, y), width=9, fill=p.accent)
+    p.poly((-19, -22), (0, -42), (19, -22), (19, 2), (-19, 2), soft=4)
+    p.dot(0, -18, 7, CUT)
 
 
 # ---------------------------------------------------------------------------
@@ -567,14 +750,17 @@ def _judge(p):
 
 @_icon("gun:Bullet hose", GUN)
 def _odin(p):
-    p.curve((84, 82), (60, 84), (32, 80), (20, 66), (28, 54), width=11)
-    nozzle = p.at(40, 47, -30)
-    nozzle.box(-13, -10, -6, 10, 2)
-    nozzle.poly((-1, -8), (15, -13), (15, 13), (-1, 8), soft=2)
-    for turn in (-58, -30, -2):
-        shot = p.at(40, 47, turn)
-        shot.box(27, -5.5, 37, 5.5, 1, p.accent)
-        shot.oval(37, 0, 8, 5.5, p.accent)
+    """A hydrant that isn't on water."""
+    p.box(28, 12, 38, 22, 2)
+    p.poly(*_arc(33, 36, 17, 17, 180, 360))
+    p.box(12, 36, 54, 45, 2)
+    p.box(17, 49, 49, 78, 1)
+    p.box(10, 78, 56, 88, 2)
+    p.box(47, 54, 60, 70, 2)
+    for turn in (-32, 0, 32):
+        shot = p.at(52, 62, turn)
+        shot.box(16, -5, 27, 5, 1, p.accent)
+        shot.oval(27, 0, 10, 5, p.accent)
 
 
 @_icon("gun:Marshal law", GUN)
@@ -638,7 +824,7 @@ def _stinger(p):
 def _bulldog(p):
     """All jowls, with the lower teeth sticking out."""
     p.box(28, 79, 72, 89, 4, p.accent)
-    halves = p.at(50, 50), p.at(50, 50, mirror=True)
+    halves = p.both(50, 50)
     p.oval(50, 40, 27, 26)
     p.box(34, 60, 66, 81, 8)
     for side in halves:
@@ -657,7 +843,7 @@ def _bulldog(p):
 @_icon("gun:Buckeroo", GUN)
 def _bucky(p):
     """A buck."""
-    for side in (p.at(50, 50), p.at(50, 50, mirror=True)):
+    for side in p.both(50, 50):
         side.curve((8, 2), (22, -10), (28, -34), width=7.5)
         side.line((23, -12), (38, -20), width=7.5)
         side.line((14, -4), (12, -22), width=7.5)
@@ -679,6 +865,56 @@ def _warden(p):
     p.dot(70, 52, 4, CUT)
 
 
+@_icon("one_bullet", GUN)
+def _one_bullet(p):
+    """One, and one for free."""
+    for x, fill in ((26, INK), (74, p.accent)):
+        p.blob((x - 13, 42), (x - 13, 42), (x - 11, 26), (x, 11), (x, 11), (x + 11, 26), (x + 13, 42),
+               (x + 13, 42), fill=fill)
+        p.box(x - 13, 47, x + 13, 76, 2, fill)
+        p.box(x - 13, 80, x + 13, 88, 2, fill)
+    p.line((43, 60), (57, 60), width=6)
+    p.line((50, 53), (50, 67), width=6)
+
+
+@_icon("commitment", GUN)
+def _commitment(p):
+    """A ring that didn't last."""
+    p.arc(50, 63, 23)
+    p.line((56, 72), (68, 78), (62, 88), (76, 94), width=6, fill=CUT)
+    p.poly((36, 12), (64, 12), (76, 25), (50, 46), (24, 25), fill=CUT, soft=5)
+    p.poly((36, 12), (64, 12), (76, 25), (50, 46), (24, 25), fill=p.accent, soft=1)
+    p.line((28, 26), (72, 26), width=4, fill=CUT)
+
+
+@_icon("soulmates", GUN)
+def _soulmates(p):
+    arrow = p.at(52, 49, -36, .9)
+    arrow.line((-46, 0), (40, 0), width=8, fill=p.accent)
+    arrow.poly((34, -9), (49, 0), (34, 9), fill=p.accent, soft=2)
+    for x in (-44, -32):
+        arrow.line((x - 3, -10), (x + 6, 0), (x - 3, 10), width=6, fill=p.accent)
+    for size, fill in ((.86, CUT), (.72, INK)):
+        heart = p.at(51, 48, 0, size)
+        heart.blob((0, -22), (0, -22), (12, -34), (30, -30), (36, -12), (26, 10), (0, 36), (0, 36), (-26, 10),
+                   (-36, -12), (-30, -30), (-12, -34), fill=fill)
+
+
+@_icon("thrift", GUN)
+def _thrift(p):
+    """Second-hand, with the tag still on."""
+    p.arc(50, 17, 7, 170, 380, 6)
+    p.line((57, 19), (50, 28), (50, 36), width=6)
+    p.poly((40, 36), (60, 36), (86, 48), (80, 62), (70, 59), (70, 86), (30, 86), (30, 59), (20, 62), (14, 48),
+           soft=2)
+    p.oval(50, 33, 9, 7, CUT)
+    p.line((50, 24), (50, 36), width=6)
+    tag = p.at(68, 72, 20)
+    tag.box(-13, -10, 13, 19, 2, CUT)
+    tag.box(-9, -6, 9, 15, 2, p.accent)
+    tag.dot(0, 0, 3, CUT)
+
+
 # ---------------------------------------------------------------------------
 # For a quiet game
 # ---------------------------------------------------------------------------
@@ -686,7 +922,7 @@ def _warden(p):
 @_icon("hat_trick", STYLE)
 def _hat_trick(p):
     """The rabbit out of the hat."""
-    for side in (p.at(50, 50), p.at(50, 50, mirror=True)):
+    for side in p.both(50, 50):
         ear = side.at(11, -20, 12)
         ear.oval(0, 0, 9, 21)
         ear.oval(0, 2, 3, 12, CUT)
@@ -741,11 +977,15 @@ def _double(p):
         p.arc(x, y, 8, 190, 260, 5, CUT)
 
 
+def _pin(p, fill=INK):
+    p.blob((0, -39), (10, -31), (8, -15), (17, 9), (12, 38), (12, 38), (-12, 38), (-12, 38), (-17, 9),
+           (-8, -15), (-10, -31), fill=fill)
+
+
 @_icon("steady", STYLE)
 def _steady(p):
     """The last pin, and the ball that missed it."""
-    p.blob((37, 11), (47, 19), (45, 35), (54, 59), (49, 88), (49, 88), (25, 88), (25, 88), (20, 59), (29, 35),
-           (27, 19))
+    _pin(p.at(37, 50))
     p.box(25, 29, 49, 35, 0, CUT)
     p.dot(70, 71, 21, CUT)
     p.dot(70, 71, 17, p.accent)
@@ -761,6 +1001,261 @@ def _support(p):
     for x in (38, 62):
         p.dot(x, 38, 5, CUT)
     p.arc(50, 47, 14, 20, 160, 7, CUT)
+
+
+# ---------------------------------------------------------------------------
+# Teases
+# ---------------------------------------------------------------------------
+
+@_icon("first_deaths", ROAST)
+def _first_deaths(p):
+    """A crash test dummy."""
+    p = p.at(51, 48, 10, .94)
+    p.blob((-26, -34), (4, -40), (26, -30), (33, -10), (28, 8), (18, 20), (18, 20), (-14, 20), (-14, 20),
+           (-25, 14), (-26, 6), (-36, 0), (-36, 0), (-28, -16))
+    p.dot(4, -10, 19, CUT)
+    for turn in (0, 180):
+        p.poly((4, -10), *_arc(4, -10, 16, 16, turn, turn + 90), fill=p.accent)
+    p.box(-12, 25, 18, 32, 2)
+    p.box(-20, 37, 28, 45, 3)
+
+
+@_icon("priciest", ROAST)
+def _priciest(p):
+    """For them, with a bow on it."""
+    for side in p.both(50, 32):
+        side.blob((0, 0), (0, 0), (8, -19), (25, -18), (24, -4), fill=p.accent)
+        side.blob((7, -5), (12, -12), (18, -11), (17, -6), fill=CUT)
+    p.box(16, 34, 84, 50, 3)
+    p.box(22, 54, 78, 86, 3)
+    p.box(40, 34, 60, 86, 0, CUT)
+    p.box(44, 34, 56, 86, 0, p.accent)
+
+
+@_icon("legs", ROAST)
+def _legs(p):
+    """All jaws."""
+    upper, lower = p.at(22, 59, -20), p.at(22, 61, 8)
+    for x in (20, 34, 48):
+        upper.poly((x - 6, -7), (x + 6, -7), (x, 7))
+        lower.poly((x - 1, 7), (x + 11, 7), (x + 5, -6))
+    upper.poly((55, -7), (67, -7), (61, 7))
+    upper.box(-4, -20, 71, -5, 5)
+    lower.box(-4, 5, 66, 18, 5)
+    upper.dot(65, -18, 7)
+    upper.dot(14, -20, 11)
+    upper.dot(14, -20, 5.5, p.accent)
+
+
+@_icon("temu", ROAST)
+def _temu(p):
+    """A paper bag with a face on it, and the price."""
+    p.poly((17, 24), (26, 15), (36, 24), (45, 15), (54, 24), (64, 15), (73, 24), (73, 86), (17, 86), soft=2)
+    p.dot(33, 42, 7, CUT)
+    p.dot(56, 45, 4.5, CUT)
+    p.curve((29, 66), (39, 60), (53, 67), width=6, fill=CUT)
+    tag = p.at(72, 70, 24)
+    for spread, fill in ((5, CUT), (1, p.accent)):
+        tag.poly((-11, -8), (0, -18), (11, -8), (11, 15), (-11, 15), fill=fill, soft=spread)
+    tag.dot(0, -7, 3.5, CUT)
+
+
+@_icon("chef", ROAST)
+def _chef(p):
+    for x, y, r in ((27, 36, 16), (50, 27, 18), (73, 36, 16)):
+        p.dot(x, y, r)
+    p.poly((29, 36), (71, 36), (67, 66), (33, 66), soft=1)
+    for x in (43, 57):
+        p.line((x, 47), (x, 61), width=5, fill=CUT)
+    p.box(27, 71, 73, 86, 3, p.accent)
+
+
+@_icon("left_on_read", ROAST)
+def _left_on_read(p):
+    """Seen. Nothing after that."""
+    p.box(11, 16, 89, 70, 14)
+    p.poly((26, 64), (26, 88), (50, 64), soft=1)
+    p.line((24, 45), (34, 55), (52, 32), width=8, fill=CUT)
+    p.line((49, 52), (52, 55), (72, 32), width=8, fill=CUT)
+
+
+@_icon("bystander", ROAST)
+def _bystander(p):
+    """Popcorn."""
+    for x, y, r in ((29, 38, 11), (43, 27, 12), (60, 27, 12), (72, 38, 11), (50, 38, 13), (82, 17, 6)):
+        p.dot(x, y, r, p.accent)
+    p.poly((20, 46), (80, 46), (71, 88), (29, 88), fill=CUT, soft=2)
+    for x, x2 in ((22, 32), (43, 45), (64, 58)):
+        p.poly((x, 50), (x + 14, 50), (x2 + 10, 87), (x2, 87), soft=1)
+
+
+@_icon("beeping", ROAST)
+def _beeping(p):
+    """Headphones on, and the reason that was a mistake."""
+    p.star(50, 64, 21, 9, .58, p.accent)
+    p.arc(50, 52, 32, 180, 360, 10)
+    for x in (13, 71):
+        p.box(x, 50, x + 16, 80, 6)
+
+
+@_icon("left_chat", ROAST)
+def _left_chat(p):
+    """A phone, and the way out."""
+    p.box(16, 10, 62, 90, 8)
+    p.box(25, 21, 53, 75, 2, CUT)
+    p.dot(39, 82.5, 3.5, CUT)
+    for fat, fill in ((5, CUT), (0, p.accent)):
+        p.line((38, 48), (74, 48), width=10 + 2 * fat, fill=fill)
+        p.poly((70, 32), (90, 48), (70, 64), fill=fill, soft=1 + fat)
+
+
+@_icon("passenger", ROAST)
+def _passenger(p):
+    """A car with a crown on."""
+    p.poly((36, 29), (34, 13), (43, 20), (50, 11), (57, 20), (66, 13), (64, 29), fill=p.accent, soft=1.5)
+    p.poly((30, 54), (37, 37), (63, 37), (70, 54), soft=4)
+    p.poly((36, 52), (40, 42), (60, 42), (64, 52), fill=CUT, soft=1)
+    p.box(16, 54, 84, 78, 8)
+    for x in (18, 68):
+        p.box(x, 74, x + 14, 89, 3)
+    for x in (30, 70):
+        p.dot(x, 66, 5.5, CUT)
+    p.line((44, 67), (56, 67), width=5, fill=CUT)
+
+
+@_icon("refund", ROAST)
+def _refund(p):
+    """The receipt."""
+    edge = [(22 + 8 * k, 14 + 6 * (k % 2 == 0)) for k in range(6)]
+    p.poly(*edge, *[(x, 102 - y) for x, y in reversed(edge)], soft=2)
+    for y, x in ((34, 52), (47, 52), (60, 38)):
+        p.line((32, y), (x, y), width=6, fill=CUT)
+    p.dot(68, 66, 25, CUT)
+    p.arc(68, 66, 14, -120, 150, 8, p.accent)
+    p.poly((64, 42), (64, 64), (49, 53), fill=p.accent, soft=1)
+
+
+@_icon("allergic", ROAST)
+def _allergic(p):
+    """Mid sneeze."""
+    p.dot(50, 46, 35)
+    for side in p.both(50, 38):
+        side.line((22, -8), (10, 0), (22, 8), width=7, fill=CUT)
+    p.poly((22, 60), (34, 52), (42, 57), (50, 50), (58, 57), (66, 52), (78, 60), (74, 88), (62, 82), (50, 90),
+           (38, 82), (26, 88), fill=CUT, soft=6)
+    p.poly((22, 60), (34, 52), (42, 57), (50, 50), (58, 57), (66, 52), (78, 60), (74, 88), (62, 82), (50, 90),
+           (38, 82), (26, 88), fill=p.accent, soft=1.5)
+
+
+@_icon("empty_calories", ROAST)
+def _empty_calories(p):
+    """A doughnut that somebody has started."""
+    p.dot(50, 50, 38)
+    for x, y in _arc(50, 50, 25, 25)[::5]:
+        p.dot(x, y, 8.5, p.accent)
+    p.dot(50, 50, 27, p.accent)
+    p.dot(50, 50, 15)
+    p.dot(50, 50, 11, CUT)
+    for turn in (20, 80, 145, 215):
+        p.at(50, 50, turn).line((23, -3), (25, 3), width=5, fill=CUT)
+    for x, y in ((66, 14), (80, 20), (88, 34)):
+        p.dot(x, y, 12, CUT)
+
+
+@_icon("vegan", ROAST)
+def _vegan(p):
+    p = p.at(49, 51, 42)
+    for turn in (-32, 0, 32):
+        p.at(0, -10, turn).oval(0, -17, 7, 17)
+    p.oval(0, -4, 20, 12, CUT)
+    p.blob((-15, -4), (0, -10), (15, -4), (10, 20), (0, 46), (0, 46), (-10, 20), fill=p.accent)
+    for x, y in ((14, 8), (-14, 18), (10, 28)):
+        p.line((x, y), (x * .3, y), width=5, fill=CUT)
+
+
+@_icon("peaked", ROAST)
+def _peaked(p):
+    """The hat from back then."""
+    p.poly((26, 54), (50, 65), (74, 54), (74, 72), (50, 82), (26, 72), soft=2)
+    p.poly((50, 18), (94, 40), (50, 62), (6, 40), fill=CUT, soft=3)
+    p.poly((50, 20), (88, 39), (50, 58), (12, 39), soft=2)
+    p.line((84, 42), (84, 66), width=6, fill=p.accent)
+    p.box(79, 64, 89, 82, 2, p.accent)
+
+
+@_icon("groundhog", ROAST)
+def _groundhog(p):
+    """Out of the hole, again."""
+    for x in (28, 72):
+        p.dot(x, 30, 7)
+    p.blob((50, 11), (67, 18), (73, 38), (80, 58), (70, 80), (70, 80), (30, 80), (30, 80), (20, 58), (27, 38),
+           (33, 18))
+    for x in (39, 61):
+        p.dot(x, 34, 5, CUT)
+    p.oval(50, 47, 9, 6, CUT)
+    p.box(38, 57, 62, 76, 2, CUT)
+    for x in (41.5, 51.5):
+        p.box(x, 55, x + 7, 71, 1)
+    p.poly(*_arc(50, 91, 43, 21, 180, 360), fill=CUT)
+    p.poly(*_arc(50, 87, 35, 13, 180, 360), fill=p.accent)
+
+
+@_icon("back_pain", ROAST)
+def _back_pain(p):
+    """From all that carrying."""
+    p.star(26, 32, 15, 8, .5, p.accent)
+    p.dot(74, 30, 10)
+    p.curve((62, 42), (48, 42), (38, 56), width=14)
+    p.line((38, 58), (32, 86), width=9)
+    p.line((40, 58), (50, 70), (50, 86), width=9)
+    p.line((60, 44), (66, 60), (78, 60), width=8)
+    p.line((78, 56), (78, 87), width=7, fill=p.accent)
+
+
+@_icon("peek", ROAST)
+def _peek(p):
+    """Over the wall, with the dot already on the forehead."""
+    p.poly(*_arc(50, 56, 31, 42, 180, 360))
+    for x in (37, 63):
+        p.dot(x, 47, 6, CUT)
+    p.dot(50, 29, 6.5, CUT)
+    p.dot(50, 29, 6, p.accent)
+    p.box(8, 62, 92, 87, 3)
+    for side in p.both(50, 62):
+        side.box(17, -10, 39, 12, 5, CUT)
+        for x in (23, 33):
+            side.line((x, -3), (x, 6), width=8)
+
+
+@_icon("hr", ROAST)
+def _hr(p):
+    """You've got mail."""
+    p.box(10, 30, 80, 82, 5)
+    p.line((14, 37), (45, 60), (76, 37), width=6, fill=CUT)
+    p.dot(76, 30, 21, CUT)
+    p.dot(76, 30, 17, p.accent)
+    p.line((76, 21), (76, 31), width=6, fill=CUT)
+    p.dot(76, 40, 3.5, CUT)
+
+
+@_icon("one_shot", ROAST)
+def _one_shot(p):
+    """The nose gives it away."""
+    p.dot(37, 50, 27)
+    p.line((60, 50), (88, 46), width=18, fill=CUT)
+    p.line((56, 50), (87, 46), width=11, fill=p.accent)
+    p.dot(46, 36, 4.5, CUT)
+    p.dot(28, 38, 4.5, CUT)
+    p.curve((24, 60), (36, 67), (48, 62), width=6, fill=CUT)
+
+
+@_icon("pacifist", ROAST)
+def _pacifist(p):
+    """Peace, whatever the others think."""
+    p.arc(50, 50, 32, width=11, fill=p.accent)
+    p.line((50, 22), (50, 78), width=11)
+    for x in (30, 70):
+        p.line((50, 48), (x, 69), width=11)
 
 
 # ---------------------------------------------------------------------------
@@ -811,7 +1306,7 @@ def _run(p):
 @_icon("team:first", SQUAD)
 def _first(p):
     """Blood, and the coin it earns."""
-    p.blob((42, 12), (42, 12), (58, 40), (62, 58), (42, 78), (22, 58), (26, 40), fill=(238, 78, 80))
+    p.blob((42, 12), (42, 12), (58, 40), (62, 58), (42, 78), (22, 58), (26, 40), fill=RED)
     p.dot(64, 64, 22, CUT)
     p.dot(64, 64, 18, p.accent)
     p.star(64, 65, 12, fill=CUT)
@@ -838,12 +1333,127 @@ def _traded(p):
         side.line((12, 12), (20, 32), width=8, fill=fill)
 
 
+@_icon("team:effort", SQUAD)
+def _effort(p):
+    """Everybody in it together."""
+    for x, y, size, fill in ((28, 39, .8, p.accent), (72, 39, .8, p.accent), (50, 34, 1, INK)):
+        one = p.at(x, y, 0, size)
+        for spread, colour in ((4, CUT), (0, fill)):
+            one.dot(0, 0, 11 + spread, colour)
+            one.poly(*_arc(0, 37, 21 + spread, 22 + spread, 180, 360), fill=colour)
+            one.box(-21 - spread, 33, 21 + spread, 42, 3, colour)
+
+
+@_icon("team:robbed", SQUAD)
+def _robbed(p):
+    """The mask of whoever did it."""
+    for side in p.both(50, 50):
+        side.blob((0, -10), (0, -10), (18, -18), (39, -12), (35, 10), (18, 19), (6, 11), (0, 7), (0, 7))
+        side.blob((8, 0), (18, -8), (29, -4), (20, 7), fill=CUT)
+        side.dot(18, -1, 4, p.accent)
+
+
+@_icon("team:no_pistols", SQUAD)
+def _no_pistols(p):
+    """All that was left to shoot with."""
+    p = p.at(47, 54, 16)
+    p.line((0, 32), (0, 6), width=12)
+    for side in p.both(0, 0):
+        side.curve((0, 8), (20, -3), (22, -28), width=10)
+    p.line((-22, -26), (0, -12), (22, -26), width=6, fill=p.accent)
+    p.dot(0, -13, 9, p.accent)
+
+
+@_icon("team:reported", SQUAD)
+def _reported(p):
+    p.poly((32, 20), (80, 20), (70, 38), (80, 56), (32, 56), fill=RED, soft=2)
+    p.line((30, 16), (30, 84))
+    p.line((52, 28), (52, 39), width=7)
+    p.dot(52, 49, 4)
+
+
+@_icon("team:polite", SQUAD)
+def _polite(p):
+    """More tea?"""
+    p.arc(71, 49, 10, -90, 90, 8)
+    p.blob((22, 37), (22, 37), (72, 37), (72, 37), (70, 57), (59, 70), (35, 70), (24, 57))
+    p.line((28, 80), (68, 80), width=8, fill=p.accent)
+    for x in (39, 55):
+        p.curve((x, 29), (x - 3, 25), (x, 21), (x + 3, 17), (x, 13), width=6)
+
+
+@_icon("team:dominoes", SQUAD)
+def _dominoes(p):
+    for x, turn, fill in ((21, 0, INK), (39, 20, INK), (56, 58, p.accent)):
+        tile = p.at(x, 70, turn, .87)
+        tile.box(-11.5, -49, 11.5, 0, 2, CUT)
+        tile.box(-8.5, -46, 8.5, 0, 2, fill)
+        tile.line((-5, -23), (5, -23), width=4, fill=CUT)
+        for y in (-35, -11):
+            tile.dot(0, y, 4, CUT)
+
+
+@_icon("team:strike", SQUAD)
+def _strike(p):
+    for x, y, turn in ((27, 41, -32), (73, 41, 32), (50, 33, 6)):
+        _pin(p.at(x, y, turn, .62), CUT)
+        _pin(p.at(x, y, turn, .48))
+    p.dot(50, 67, 23, CUT)
+    p.dot(50, 67, 19, p.accent)
+    for x, y in ((44, 60), (54, 58), (51, 68)):
+        p.dot(x, y, 3.5, CUT)
+
+
+@_icon("team:project", SQUAD)
+def _project(p):
+    """One carries, three ride."""
+    for x in (28, 50, 72):
+        p.dot(x, 20, 7.5)
+        p.poly(*_arc(x, 40, 10, 10.5, 180, 360))
+    p.box(13, 42, 87, 50, 3)
+    p.dot(50, 62, 7.5, p.accent)
+    for side in p.both(50, 48):
+        side.line((0, 27), (19, 22), (21, 8), width=7, fill=p.accent)
+        side.line((0, 27), (0, 31), (9, 40), width=7, fill=p.accent)
+
+
+@_icon("team:doubt", SQUAD)
+def _doubt(p):
+    """Calm on the outside."""
+    p.dot(48, 54, 30)
+    p.line((20, 43), (76, 43), width=6, fill=CUT)
+    for x in (25, 51):
+        p.box(x, 41, x + 20, 55, 6, CUT)
+    p.curve((38, 68), (48, 72), (60, 66), width=6, fill=CUT)
+    for size, fill in ((1.35, CUT), (1, SKY)):
+        p.at(75, 26, 0, size).blob((0, -12), (0, -12), (7, 1), (0, 8), (-7, 1), fill=fill)
+
+
+@_icon("team:nap", SQUAD)
+def _nap(p):
+    """There is always room for one more."""
+    p.line((56, 16), (69, 16), (56, 30), (69, 30), width=6)
+    for x in (19, 81):
+        p.line((x, 46), (x, 74), width=8)
+    for x in (34, 50, 66):
+        p.dot(x, 48, 7.5)
+    p.box(25, 58, 75, 73, 4, p.accent)
+
+
+@_icon("team:bedtime", SQUAD)
+def _bedtime(p):
+    p.dot(45, 52, 33, p.accent)
+    p.dot(60, 42, 28, CUT)
+    p.star(66, 38, 14)
+    p.star(78, 62, 8)
+
+
 KEYS = frozenset(_DRAWN)
 
 
 def _rosette(p: _Pen) -> None:
     """For an accolade nobody has drawn yet."""
-    for side in (p.at(50, 50), p.at(50, 50, mirror=True)):
+    for side in p.both(50, 50):
         side.poly((2, 10), (20, 6), (25, 37), (14, 32), (6, 38), fill=p.accent)
     for x, y in _arc(50, 41, 22, 22)[::4]:
         p.dot(x, y, 9)
