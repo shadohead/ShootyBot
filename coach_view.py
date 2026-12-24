@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 import discord
 
+import ability_use
 import chart_runtime
 import coach
 import coach_chart
@@ -243,15 +244,14 @@ def _strip(player: Player, game: dict, saved: coach_store.SavedGoal,
     values = [coach.value(key, [r]) for r in block.games]
     marks = tuple(v != base and (v > base) == coach.stat(key).higher_is_better for v in values)
     current = next((i for i, r in enumerate(block.games) if r is game), None)
-    heading, tone = "GOAL", 'plain'
+    heading, tone = "Goal", 'plain'
     target = f"goal {coach.text(key, coach.bars(saved.goal).improved)}"
     if saved.status != coach_store.ACTIVE:
         after = [r for r in player.games
                  if block.games and coach.started(r) > coach.started(block.games[-1])]
         if len(after) > VERDICT_GAMES:
             return None
-        name, tone, _ = VERDICTS[saved.status]
-        heading = name.upper()
+        heading, tone, _ = VERDICTS[saved.status]
         note = f"From {coach.text(key, base)} to {coach.text(key, saved.result)}, {target}"
     elif not block.games:
         note = f"Starts with the next ranked game, {target}"
@@ -351,9 +351,9 @@ def _judge(player: Player, game: dict) -> Judged:
                     f"This was number {len(before) + 1}.")
     tracks = []
     if strength:
-        tracks.append(_track(strength, "WENT WELL", 'good'))
+        tracks.append(_track(strength, "Went well", 'good'))
     if focus:
-        tracks.append(_track(focus, "WORK ON THIS", 'bad'))
+        tracks.append(_track(focus, "Work on this", 'bad'))
     if not tracks:
         tracks = [_track(c, "", 'plain') for key in ('hs', 'adr', 'kd')
                   for c in every if c.stat == key]
@@ -419,6 +419,13 @@ async def build_review(match_id: str, user_id: int, guild: Optional[discord.Guil
         files = await _picture(items, _review_alt(judged), coach_chart.render_review,
                                judged.form, judged.tracks, judged.strip)
         has_goal, goal, focus = judged.has_goal, judged.goal, judged.focus
+        try:
+            use = await asyncio.to_thread(ability_use.line, player.data.puuids, player.games, game)
+        except Exception as e:
+            log_error("counting the abilities of a review", e)
+            use = None
+        if use:
+            items.append(discord.ui.TextDisplay(use))
         if judged.startable:
             controls.append(CoachButton(
                 'work', user_id, focus, label=f"Work on {_lower(coach.stat(focus).label)}"))

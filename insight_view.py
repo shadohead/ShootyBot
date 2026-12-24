@@ -342,7 +342,7 @@ def _link(scope: _Scope) -> _Finding:
     if not rel.points:
         return _Finding(body, pending=pending)
     subtitle = (f"{scope.name}  ·  {scope.range_label}  ·  "
-                f"each dot is one {rel.unit} ({len(rel.points)})  ·  {verdict}")
+                f"{_plural(len(rel.points), rel.unit)}  ·  {verdict}")
     return _Finding(
         body,
         lambda: insight_chart.render_relationship(
@@ -379,8 +379,7 @@ def _warmup(scope: _Scope) -> _Finding:
                      f"{trends.format_value(stat, metric.cold)} no warm-up "
                      f"({trends.format_value(stat, metric.warm - metric.cold, delta=True)})"
                      + ('' if same else f"; {counts}"))
-    lines += coverage + [definition,
-              "-# Bars are scaled per stat; compare lengths only within the same stat."]
+    lines += coverage + [definition]
     title = "Observed stats with and without a recorded warm-up"
     win = next((m for m in solid if m.stat == 'win'), None)
     if win:

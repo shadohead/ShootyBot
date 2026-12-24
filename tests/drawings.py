@@ -48,3 +48,23 @@ def check_words(monkeypatch, draw):
             a0, b0, a1, b1 = other.box
             assert (other.picture is not text.picture or x1 <= a0 or a1 <= x0 or y1 <= b0
                     or b1 <= y0), (text.words, other.words)
+
+
+def chart_words(monkeypatch, draw):
+    """Every text of a chart. None overlap or leave the picture."""
+    from matplotlib.text import Text
+    seen, original = [], Text.draw
+
+    def spy(self, renderer, *args, **kwargs):
+        if self.get_visible() and self.get_text().strip():
+            seen.append((self.get_text(), self.get_window_extent(renderer), self.figure.bbox))
+        return original(self, renderer, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Text, "draw", spy)
+        assert draw() is not None
+    for k, (words, box, room) in enumerate(seen):
+        assert box.x0 >= 0 and box.y0 >= 0 and box.x1 <= room.x1 and box.y1 <= room.y1, words
+        for other, there, _ in seen[:k]:
+            assert (box.x1 <= there.x0 or there.x1 <= box.x0 or box.y1 <= there.y0
+                    or there.y1 <= box.y0), (words, other)
+    return [words for words, *_ in seen]

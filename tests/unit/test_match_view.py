@@ -21,11 +21,13 @@ from match_card import Panel
 from match_view import AdvancedStatsButton, MatchViewButton, build_page, headline
 from match_facts import Facts, chances, flow, support, together
 from round_replay import build
+from tests import maps
 from tests.layouts import controls, shown
 from tests.matches import FakeArt, game, scored, surrendered, wipe
 from tests.replays import raw_match
 from trend_view import DYNAMIC_ITEMS as TREND_ITEMS
 from valorant_client import valorant_client
+from vstats import Everyone
 
 
 @pytest.fixture(autouse=True)
@@ -422,7 +424,8 @@ def client():
     return it
 
 
-async def test_the_page_has_a_picture_and_a_button_for_every_view(saved):
+async def test_the_page_has_a_picture_and_a_button_for_every_view(saved, monkeypatch, tmp_path):
+    maps.stand_in(monkeypatch, MagicMock(), Everyone(tmp_path / 'vstats.json'))
     for view in match_view.VIEWS:
         page, files = await build_page('m1', view, None, client())
         assert shown(page) == "### Testmap: Victory 13-3"

@@ -416,31 +416,50 @@ It was measured on the seven linked players and seven maps, which is 45 pairs of
 
 ### The rule
 
-Take the place where a player fights the most in excess of what everybody else in the same games does there on the same side, among those where they die at least 1.5 times as often as they get a kill.
+Take the place where a player fights the most in excess of what everybody else does there on the same side, among those where they die at least 1.5 times as often as they get a kill.
 It counts if at most 2.5% of made-up players have a place as striking.
-A made-up player is put together from single games of as many strangers, so they have no habits, and the same number of games.
+A made-up player is put together from single games of the others at random, as many as the player has, so they have no habits.
 It also needs 5 deaths, in a third of the games, and one in the last 5 games.
 Their own best spot is the same with kills instead of deaths, on the same side.
 
-| Bar | Pairs with a habit | Again in the other half of the games | Strangers put together, with a "habit" |
-|---|---|---|---|
-| 1% | 6 of 45 | 3 of 4 | 1 to 3% |
-| 2.5% | 13 of 45 | 4 of 6 | 3 to 5% |
-| 5% | 15 of 45 | 6 of 8 | 5 to 9% |
-| 10% | 23 of 45 | 9 of 13 | 11 to 13% |
+| Bar | Pairs with a habit | Again in the other half of the games | Deaths there, next to others | Strangers with a "habit" |
+|---|---|---|---|---|
+| 1% | 8 of 45 | 81% | 1.7 times | 1 to 3% |
+| 2.5% | 12 of 45 | 77% | 1.6 times | 2 to 5% |
+| 5% | 16 of 45 | 77% | 1.6 times | 5 to 8% |
 
-"Again" is a place found in every other game, with more deaths than others have there in the games in between too.
-There they had 1.6 times as many as others at the bar that was chosen.
-The bot finds 12 of the 13, with every one of the seven players on at least one map.
-With 45 pairs to look at, one or two of those will be luck.
+The games of the 17 pairs with 20 or more were cut into two random halves, 40 times.
+"Again" is a place found in one half where the player dies more often than others in the other half too.
+By luck alone that would be half of them at most, with as many deaths as others.
+Random halves show that it is more than luck, not that it lasts: the first half of a player's games against the second gave too few habits to say.
+The strangers are put together from single games of people the bot doesn't know.
+At the bar that was chosen every one of the seven players has a habit on at least one map, and one or two of the twelve will be luck.
 
 With 5 or 6 games on a map a third of what was found was luck, so nothing is said before the tenth.
+
+### Who everybody else is
+
+Either every saved game on the map, or only the matches that the player was in, which leaves nine others a game and the same friends in most of them.
+
+| | Every saved game | Only the player's matches |
+|---|---|---|
+| Pairs with a habit | 12 of 45 | 7 of 45, 6 of them the same |
+| Found in half of the games | 15% | 10% |
+| Again in the other half | 77% | 74% |
+| Deaths there, next to others in the same matches | 1.6 times | 1.4 times |
+| Strangers with a "habit" | 3.3% | 2.9% |
+| A random teammate from each game with a "habit" | 4.8% | 1.0% |
+
+Every saved game is better: it finds more, and what it finds comes back more strongly in 99% of the times that the pairs were drawn again.
+That stays so when the other one gets a looser bar, with which strangers have more false habits than here.
+For a player's own spot the two are about equal.
+The price is the last line: when a whole team plays a map in its own way, that looks like a habit of its players a little more often.
 
 ### Limits
 
 - A death counts where it happened and with whoever was near at that moment.
   Why the player was there, and what utility was used, is not in the data.
-- "Others" are everyone in the same matches, whatever agent they play.
+- "Others" are everyone in the saved games on the map, whatever agent they play, and every one of those games had somebody of the squad in it.
   A place that comes with an agent can look like a habit of the player.
 - Seven players are few, so the rates above are rough.
 

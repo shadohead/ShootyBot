@@ -18,7 +18,7 @@ from typing import Hashable, List, Mapping, NamedTuple, Optional, Sequence, Tupl
 
 from match_facts import Facts
 from replay_pace import Pace
-from round_replay import RECAP_WEIGHT, SPIKE_MS, Beat, Cast, Story, stories
+from round_replay import SPIKE_MS, Beat, Cast, Story, stories
 from win_chance import plays
 
 MANY = 3                        # kills in a round that make a moment by themselves
@@ -66,6 +66,7 @@ class Moment(NamedTuple):
         return self.kind != "wiped"
 
 
+LEAST = 60                      # that a moment has to be worth
 # By the number of kills: what they are worth, how much more when they turned the round,
 # and how much more the closer together they were.
 _SEVERAL = {3: (47, 20, 8), 4: (56, 20, 6), 5: (96, 8, 4)}
@@ -73,7 +74,7 @@ _SEVERAL = {3: (47, 20, 8), 4: (56, 20, 6), 5: (96, 8, 4)}
 
 def worth(moment: Moment) -> float:
     """How much somebody wants to see it, on the scale of the tags in
-    ``round_replay``. Below ``RECAP_WEIGHT`` it isn't shown at all."""
+    ``round_replay``. Below ``LEAST`` it isn't shown at all."""
     if moment.funny:
         return 66
     # Kills are easy when the others are nearly beaten, whatever their number.
@@ -174,7 +175,7 @@ def find(match: str, replay: dict, cast: Cast, squad: Mapping[int, Hashable]) ->
         feats = (_feat(match, story, cast, i, who, live, alone) for i, who in squad.items())
         here = [m._replace(turned=turned.get((story.number, m.player), 0)) for m in feats if m]
         here = [m for m in (*here, *_funny(match, story, cast, squad, live))
-                if worth(m) >= RECAP_WEIGHT]
+                if worth(m) >= LEAST]
         if here:
             found.append(max(here, key=worth))
     return found

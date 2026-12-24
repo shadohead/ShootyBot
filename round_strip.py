@@ -16,7 +16,8 @@ from typing import List, Sequence, Tuple
 
 from canvas import FINER, small
 from match_facts import Flow, Part
-from replay_chart import INK, THEM, US, _font
+from palette import INK, THEM, US
+from replay_chart import _font
 
 SMALL = 26                      # the names of the halves, and the numbers of rounds
 SCORE = 28

@@ -11,12 +11,13 @@ from functools import partial
 from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from canvas import small
+from canvas import real, small
 from card_art import face
-from match_card import (BAR, EDGE, FACE, GOLD, HEAD, INDENT, INNER, PAD, ROW, SMALL, THEM, US, WIDTH,
-                        Panel, Spacing, Table, best_of, cells, glyph, head, names_from, panels, row)
+from match_card import (BAR, EDGE, FACE, HEAD, INDENT, INNER, PAD, ROW, SMALL, WIDTH, Panel, Spacing,
+                        Table, best_of, cells, glyph, head, names_from, panels, row)
+from palette import CARD, FAINT, GOLD, GROUND, THEM, US, lighter, tint
 from player_card import Gallery, Sheet, rank_badge
-from replay_chart import BG, CHIP, INK2, _mark, _tint
+from replay_chart import _mark
 from sessions import Climb, Game, Member, Night, story, tally
 
 TINY = SMALL - 2
@@ -34,14 +35,14 @@ def day(at: datetime) -> str:
 
 def outcome(games: Sequence[Game], start: datetime) -> str:
     won, lost, _ = tally(games)
-    kind = "WINNING" if won > lost else "TOUGH" if lost > won else "EVEN"
-    return f"{kind} {'DAY' if 5 <= start.hour < 17 else 'NIGHT'}"
+    kind = "Winning" if won > lost else "Tough" if lost > won else "Even"
+    return f"{kind} {'day' if 5 <= start.hour < 17 else 'night'}"
 
 
 def _badge(sheet: Sheet, won: Optional[bool], x: float, y: float, size: int) -> None:
     """A result by colour and by shape."""
-    colour = CHIP if won is None else US if won else _tint(THEM, .92)
-    sheet.box(x, y, x + size, y + size, colour, 6)
+    colour = CARD if won is None else US if won else THEM
+    sheet.box(x, y, x + size, y + size, colour, "badge")
     mark = glyph({True: "tick", False: "cross"}.get(won, ""), round(size * .6))
     sheet.paste(mark, x + (size - mark.width) / 2, y + (size - mark.height) / 2)
 
@@ -54,31 +55,28 @@ def per_row(matches: int) -> int:
 
 
 def _tile(sheet: Sheet, number: int, game: Game, x: int, y: int, wide: int, splash) -> None:
-    from PIL import Image, ImageDraw, ImageOps
-    tone = CHIP if game.won is None else US if game.won else THEM
-    size = 3 * wide, 3 * TILE
-    tile = Image.new("RGB", size, CHIP)
+    from PIL import Image, ImageOps
+    tone = CARD if game.won is None else US if game.won else THEM
+    size = real((wide, TILE))
+    tile = Image.new("RGB", size, CARD)
     if splash is not None:
-        tile = ImageOps.fit(splash.convert("RGB"), size, Image.BILINEAR)
-        tile = Image.blend(tile, Image.new("RGB", size, _tint(tone, .3)), .72)
-    ImageDraw.Draw(tile).rectangle((0, 0, 24, size[1]), fill=tone)
-    mask = Image.new("L", size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), 30, fill=255)
-    tile.putalpha(mask)
-    sheet.paste(small(tile, (wide, TILE)), x, y)
+        tile = ImageOps.fit(splash.convert("RGB"), size, Image.LANCZOS)
+        tile = Image.blend(tile, Image.new("RGB", size, tint(tone, .3)), .72)
+    tile.paste(tone, (0, 0, real(BAR), size[1]))
+    sheet.image.cut_out(small(tile, (wide, TILE)), (x, y))
     words = ("-".join(map(str, game.score)) if game.score else
              {True: "Won", False: "Lost"}.get(game.won, "Draw"))
     sheet.text(x + 24, y + 46, words, 44, bold=True, width=wide - 90)
     _badge(sheet, game.won, x + wide - 54, y + 14, 40)
     left = x + 24
-    left += sheet.text(left, y + 102, str(number), 28, INK2, True) + 10
+    left += sheet.text(left, y + 102, str(number), 28, FAINT, True) + 10
     sheet.text(left, y + 102, game.map, 28, width=x + wide - 12 - left)
 
 
 def _games(sheet: Sheet, games: Sequence[Game], art: Gallery) -> None:
     earlier, games = len(games) - TILES, games[-TILES:]
     if earlier > 0:
-        sheet.text(PAD, sheet.y + 18, f"{earlier} earlier match{'es' * (earlier > 1)}, then", TINY, INK2)
+        sheet.text(PAD, sheet.y + 18, f"{earlier} earlier match{'es' * (earlier > 1)}, then", TINY, FAINT)
         sheet.y += 42
     across = per_row(len(games))
     wide = (INNER - GAP * (across - 1)) // across
@@ -101,7 +99,7 @@ def _under(sheet: Sheet, climb: Optional[Climb], came: str, left: float, y: floa
                 _mark(sheet.d, left + 6, y, tone)
                 left += 20
             left += sheet.text(left, y, f"{abs(climb.rr)} RR", SMALL) + 24
-    sheet.text(left, y, came, SMALL, INK2)
+    sheet.text(left, y, came, SMALL, FAINT)
 
 
 def squads_best(members: Sequence[Member], games: int) -> Dict[str, int]:
@@ -150,8 +148,8 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
 def _crown(sheet: Sheet, y: int) -> None:
     """On the portrait of the best player."""
     middle = PAD + BAR + INDENT + FACE / 2
-    sheet.box(middle - 34, y + ROW - 32, middle + 34, y + ROW - 4, GOLD, 8)
-    sheet.text(middle, y + ROW - 18, "MVP", TINY, BG, True, "mm")
+    sheet.box(middle - 34, y + ROW - 32, middle + 34, y + ROW - 4, GOLD, "badge")
+    sheet.text(middle, y + ROW - 18, "MVP", TINY, GROUND, True, "mm")
 
 
 # ---------------------------------------------------------------------------
@@ -172,12 +170,12 @@ def render_sessions(entries: Sequence[Entry], art: Gallery) -> BytesIO:
         y, middle = round(sheet.y), sheet.y + LINE / 2
         won, lost = entry.results.count(True), entry.results.count(False)
         sheet.box(PAD, y, WIDTH - PAD, y + LINE)
-        sheet.box(PAD, y, PAD + 8, y + LINE, US if won > lost else THEM if lost > won else INK2, 4)
+        sheet.box(PAD, y, PAD + 8, y + LINE, US if won > lost else THEM if lost > won else FAINT, "bar")
         sheet.paste(face(art, entry.agent, 76), PAD + 24, middle - 38)
         sheet.text(PAD + 120, middle - 18, entry.day, 34, bold=True, width=300)
-        sheet.text(PAD + 120, middle + 22, entry.under, SMALL, INK2, width=300)
+        sheet.text(PAD + 120, middle + 22, entry.under, SMALL, FAINT, width=300)
         x = 500
-        for text, colour in ((str(won), US), ("-", INK2), (str(lost), THEM)):
+        for text, colour in ((str(won), lighter(US)), ("-", FAINT), (str(lost), lighter(THEM))):
             x += sheet.text(x, middle, text, 48, colour, True) + 10
         # The newest results that fit next to the score, and how many came before.
         end, step = WIDTH - PAD - 20, SQUARE + 6
@@ -185,7 +183,7 @@ def render_sessions(entries: Sequence[Entry], art: Gallery) -> BytesIO:
         shown = entry.results[-fit:] if len(entry.results) <= fit else entry.results[1 - fit:]
         x = end - len(shown) * step + 6
         if len(shown) < len(entry.results):
-            sheet.text(x - 12, middle, f"+{len(entry.results) - len(shown)}", SMALL, INK2, anchor="rm")
+            sheet.text(x - 12, middle, f"+{len(entry.results) - len(shown)}", SMALL, FAINT, anchor="rm")
         for result in shown:
             _badge(sheet, result, x, middle - SQUARE / 2, SQUARE)
             x += SQUARE + 6

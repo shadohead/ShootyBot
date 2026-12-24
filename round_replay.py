@@ -29,7 +29,6 @@ UNITS_PER_METRE = 100
 OFF_MAP = 30_000                # farther out than any map goes, where Iso's arena is
 SWING_LEAD = 2                  # players up before losing counts as a lead lost
 KEY_WEIGHT = 50                 # tags at or above this are key moments
-RECAP_WEIGHT = 60               # rounds at or above this stand out in a recap
 ROUND_MODES = ("competitive", "unrated", "premier", "swiftplay", "spikerush")
 # Second pistol round, counted from 0. Spike rush has no economy.
 HALF = {"competitive": 12, "unrated": 12, "premier": 12, "swiftplay": 4}
@@ -596,18 +595,6 @@ def key_rounds(told: List[Story], limit: int = 3) -> List[Story]:
     playing order."""
     ranked = sorted((s for s in told if s.beats), key=lambda s: (-s.weight, -s.number))
     return sorted(ranked[:limit], key=lambda s: s.number)
-
-
-def recap_rounds(told: List[Story]) -> List[Story]:
-    """What to show with a match recap: the best round we won, then the most
-    telling one we lost. Either is left out when nothing much happened in it,
-    but a match always gets one if any of its rounds can be shown."""
-    picked = []
-    for won in (True, False):
-        rounds = [s for s in told if s.won is won and s.beats and s.weight >= RECAP_WEIGHT]
-        if rounds:
-            picked.append(max(rounds, key=lambda s: (s.weight, s.number)))
-    return picked or key_rounds(told, 1)
 
 
 def clock(ms: float) -> str:

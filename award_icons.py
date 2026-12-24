@@ -18,13 +18,14 @@ import math
 from functools import lru_cache
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
+import palette
 from replay_assets import assets
 
 Colour = Tuple[int, ...]
 Point = Tuple[float, float]
 
 FINER = 4                       # how much larger an icon is drawn than it ends up
-BONE, NAVY, GOLD = (236, 232, 225), (15, 25, 35), (240, 190, 80)
+BONE, NAVY, GOLD = palette.INK, palette.GROUND, (240, 190, 80)
 RED, SKY, GRASS = (255, 70, 85), (70, 150, 255), (18, 104, 62)
 CUT = (0, 0, 0, 0)              # as a fill it takes away what is there, down to the plate
 

@@ -3,11 +3,13 @@
 Everybody dies most where most fights are, so a pile of deaths alone says
 nothing. A habit is a place where a player dies clearly more often than everybody
 else does on the same map and side, and clearly more often than they win a fight
-there. Their own spot is the same the other way round.
+there. Their own spot is the same the other way round. Everybody else means every
+saved game on the map, also those without this player: what is found that way comes
+back more often than next to the few people they met (``docs/coaching-design.md``).
 
 Hundreds of places are looked at, so the most striking one always looks like
 something. What luck does is known, though: a made-up player, put together from
-single games of as many different people, has no habits. A place only counts when
+single games of the others at random, has no habits. A place only counts when
 hardly any of those has one as striking, which also raises the bar by itself while
 there are few games.
 
@@ -260,7 +262,7 @@ class Battles:
 
 
 class _Others:
-    """What everybody else did in the same games."""
+    """What everybody else did on the map, in every saved game."""
 
     def __init__(self, rows, deaths, kills, played) -> None:
         self.rows = rows

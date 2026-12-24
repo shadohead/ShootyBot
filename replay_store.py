@@ -143,6 +143,24 @@ def saved_ids(db):
             conn.close()
 
 
+def played(db, puuids, least=1):
+    """(match id, map) of the saved ranked matches that at least this many of the
+    accounts played as one team, newest first."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            return [tuple(row) for row in conn.execute(f"""
+                SELECT l.match_id, l.map FROM player_match_light l
+                JOIN match_replays r ON r.match_id = l.match_id AND r.version = ?
+                WHERE l.puuid IN ({','.join('?' * len(puuids))}) AND l.mode = 'competitive'
+                    AND l.map IS NOT NULL
+                GROUP BY l.match_id, l.team HAVING COUNT(*) >= ?
+                ORDER BY MAX(l.started_at) DESC, l.match_id""",
+                (REPLAY_VERSION, *puuids, least))]
+        finally:
+            conn.close()
+
+
 def ranked_on(db, name):
     """The ids of the ranked matches on a map whose replay is saved, oldest first."""
     with db._lock:
@@ -170,6 +188,20 @@ def maps_of(db, puuids):
                 GROUP BY l.map ORDER BY 2 DESC, l.map""", (REPLAY_VERSION, *puuids)).fetchall())
         finally:
             conn.close()
+
+
+def newest_act(db):
+    """The game's id for the act of the newest match that is still cached."""
+    with db._lock:
+        conn = db._get_connection()
+        try:
+            row = conn.execute("""
+                SELECT json_extract(m.match_data, '$.metadata.season_id') FROM henrik_matches m
+                JOIN player_match_light l ON l.match_id = m.match_id
+                ORDER BY l.started_at DESC LIMIT 1""").fetchone()
+        finally:
+            conn.close()
+    return row and row[0]
 
 
 # --- threads ----------------------------------------------------------------

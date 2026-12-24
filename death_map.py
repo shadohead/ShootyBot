@@ -13,8 +13,8 @@ from canvas import Canvas, Look, small
 from card_art import Art, face
 from death_spots import Battles, Found, Spot
 from map_scene import OWN, Scene, cross, sight
-from match_card import RECAP
-from replay_chart import THEM, _fit, _font
+from palette import THEM
+from replay_chart import _fit, _font
 from replay_ground import CELL
 
 WIDE, TALL = 1080, 630
@@ -137,8 +137,8 @@ def _own(canvas: Canvas, spot: Spot) -> _Block:
 
 def render(found: Found, battles: Battles, name: str, art: Art) -> BytesIO:
     """What stands out about ``name`` on this map."""
-    look = RECAP
-    canvas = Canvas(WIDE, TALL, look)
+    canvas = Canvas(WIDE, TALL)
+    look = canvas.look
     habit, own = found.habit, found.own
     portrait = face(art, found.agent, 48, look)
     around = [((x + i) * CELL, (y + i) * CELL) for spot in (habit, own) if spot

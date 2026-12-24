@@ -1,7 +1,7 @@
 """Line chart for the trends page.
 
-One line per game mode on a single shared axis. In the per-game view each match
-is a faint dot and the line is the moving average over the last
+One line per game mode on a single shared axis, named where it ends. In the per-game
+view each match is a faint dot and the line is the moving average over the last
 ``trends.ROLLING_WINDOW`` games, which is what makes a noisy stat like headshot
 percentage readable. Daily and weekly views plot one marker per bucket.
 
@@ -14,33 +14,32 @@ import io
 import logging
 from typing import List, Optional
 
-from trends import ROLLING_WINDOW, STATS, Series, format_value
+import palette
+from palette import css
+from trends import STATS, Series, format_value
 
 logger = logging.getLogger(__name__)
 
-# Dark chart surface and inks (Discord renders the image inside a dark card).
-_SURFACE = '#191919'
-_TEXT = '#efefef'
-_TEXT_SECONDARY = '#9c9c9c'
-_GRID = '#303030'
-_AXIS = '#474747'
+_SURFACE, _TEXT, _TEXT_SECONDARY = map(css, (palette.GROUND, palette.INK, palette.FAINT))
+_GRID, _AXIS = css(palette.CARD), css(palette.RULE)
+_SIDE = 0.18                    # inches: the same margin as the cards have
+_NAMES = 1.9                    # inches: next to the plot, for several modes
 
 # Colour follows the mode, never its position in the selection, so Deathmatch
 # is the same orange whichever other modes are toggled on. The order is a
 # colourblind-validated categorical sequence for a dark surface.
 MODE_COLORS = {
-    'competitive': '#338ced',     # blue
+    'competitive': css(palette.US),
     'deathmatch': '#e76624',      # orange
     'teamdeathmatch': '#00a888',  # aqua
     'unrated': '#d28e05',         # yellow
     'swiftplay': '#e24d8b',       # magenta
     'spikerush': '#0aac23',       # green
 }
-_FALLBACK_COLOR = '#9c9c9c'
 
 
 def mode_color(mode: str) -> str:
-    return MODE_COLORS.get(mode, _FALLBACK_COLOR)
+    return MODE_COLORS.get(mode, _TEXT_SECONDARY)
 
 
 def render_trend_chart(series: List[Series], stat_key: str, granularity: str,
@@ -92,27 +91,19 @@ def render_trend_chart(series: List[Series], stat_key: str, granularity: str,
         if stat.signed:
             ax.axhline(0, color=_AXIS, linewidth=1.0, zorder=1)
 
-        # Headroom on the right so the end labels never clip.
         all_x = [p.x for s in plotted for p in s.points]
         x_min, x_max = min(all_x), max(all_x)
         if per_game:
             span = max(x_max - x_min, 1)
-            ax.set_xlim(x_min - span * 0.03 - 0.5, x_max + span * 0.15 + 0.5)
+            ax.set_xlim(x_min - span * 0.03 - 0.5, x_max + span * 0.02 + 0.5)
             ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=8))
-            # The right-hand headroom is for labels, not for games that
-            # don't exist: no tick past the last game played.
-            ax.xaxis.set_major_formatter(FuncFormatter(
-                lambda v, _: f"{int(v)}" if x_min <= v <= x_max else ""))
-            ax.set_xlabel(f"Games in order played  ·  line: last-{ROLLING_WINDOW}-game "
-                          f"average  ·  dots: single games",
-                          color=_TEXT_SECONDARY, fontsize=10, labelpad=9)
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}" if v > 0 else ""))
+            ax.set_xlabel("Game", color=_TEXT_SECONDARY, fontsize=10, labelpad=9)
         else:
             x0, x1 = mdates.date2num(x_min), mdates.date2num(x_max)
             span = max(x1 - x0, 1.0)
-            ax.set_xlim(x0 - span * 0.04 - 0.3, x1 + span * 0.16 + 0.3)
-            locator = mdates.AutoDateLocator(minticks=3, maxticks=8)
-            ax.xaxis.set_major_locator(locator)
-            ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %-d'))
+            ax.set_xlim(x0 - span * 0.04 - 0.3, x1 + span * 0.02 + 0.3)
+            _date_axis(ax, 8)
             if granularity == 'week':
                 ax.set_xlabel("Week starting", color=_TEXT_SECONDARY,
                               fontsize=10, labelpad=9)
@@ -128,10 +119,6 @@ def render_trend_chart(series: List[Series], stat_key: str, granularity: str,
             lo_lim = max(0.0, lo_lim)
         ax.set_ylim(lo_lim, hi + pad)
 
-        # Label each line at its end with its current value. With several modes
-        # ending at similar heights the labels are nudged apart vertically.
-        _label_line_ends(ax, plotted, stat)
-
         ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
         decimals = _tick_decimals(ax.get_yticks())
         ax.yaxis.set_major_formatter(
@@ -143,24 +130,15 @@ def render_trend_chart(series: List[Series], stat_key: str, granularity: str,
         ax.grid(axis='y', color=_GRID, linewidth=0.8)
         ax.set_axisbelow(True)
 
-        fig.text(0.04, 0.955, title, color=_TEXT, fontsize=17,
+        fig.text(_SIDE / 8, 0.955, title, color=_TEXT, fontsize=17,
                  fontweight='bold', ha='left', va='top')
         if subtitle:
-            fig.text(0.04, 0.875, subtitle, color=_TEXT_SECONDARY, fontsize=11,
+            fig.text(_SIDE / 8, 0.875, subtitle, color=_TEXT_SECONDARY, fontsize=11,
                      ha='left', va='top')
 
-        if len(plotted) > 1:
-            handles = [plt.Line2D([], [], color=mode_color(s.mode), linewidth=2.6,
-                                  solid_capstyle='round') for s in plotted]
-            legend = fig.legend(handles, [s.label for s in plotted],
-                                loc='lower right', bbox_to_anchor=(0.975, 0.80),
-                                ncol=len(plotted), frameon=False, fontsize=11,
-                                handlelength=1.3, columnspacing=1.4,
-                                handletextpad=0.5)
-            for text in legend.get_texts():
-                text.set_color(_TEXT)
-
-        fig.subplots_adjust(left=0.09, right=0.975, top=0.76, bottom=0.15)
+        fig.subplots_adjust(left=0.09, right=1 - (_NAMES if len(plotted) > 1 else 0.85) / 8,
+                            top=0.79, bottom=0.15)
+        _label_line_ends(ax, plotted, stat)
         buf = io.BytesIO()
         fig.savefig(buf, format='png', facecolor=_SURFACE)
         buf.seek(0)
@@ -192,15 +170,22 @@ def _tick_label(stat, value: float, decimals: int) -> str:
     return f"{body}{stat.unit}"
 
 
-def _label_line_ends(ax, plotted: List[Series], stat) -> None:
-    """Write each line's latest value just right of its last point.
+def _date_axis(ax, most: int) -> None:
+    """Up to ``most`` dates, with the year instead of the day over a long time."""
+    import matplotlib.dates as mdates
+    start, end = ax.get_xlim()
+    ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=most))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %-d' if end - start < 330 else '%b %Y'))
 
-    Labels are placed in axis-fraction space so overlapping ones can be spread
-    by a fixed visual gap regardless of the stat's scale.
+
+def _label_line_ends(ax, plotted: List[Series], stat) -> None:
+    """Next to the plot, at the height each line ends at: its latest value, and whose it
+    is when there are several. They are spread out where lines end close together.
     """
     lo, hi = ax.get_ylim()
     height = (hi - lo) or 1.0
-    min_gap = 0.085  # axis fraction between label baselines
+    several = len(plotted) > 1
+    min_gap = 0.16  # axis fraction between two labels
 
     ends = sorted(((s.points[-1].value - lo) / height, s) for s in plotted)
     positions = []
@@ -212,11 +197,13 @@ def _label_line_ends(ax, plotted: List[Series], stat) -> None:
         positions = [p - overflow for p in positions]
 
     for (_, s), pos in zip(ends, positions):
-        last = s.points[-1]
-        ax.annotate(
-            format_value(stat, last.value),
-            xy=(last.x, lo + pos * height),
-            xytext=(9, 0), textcoords='offset points',
-            color=_TEXT, fontsize=11.5, fontweight='bold',
-            ha='left', va='center', zorder=6,
-        )
+        def words(text, x, y, **looks):
+            ax.annotate(text, xy=(1, pos), xycoords='axes fraction', xytext=(x, y),
+                        textcoords='offset points', ha='left', va='center',
+                        annotation_clip=False, **looks)
+        words(format_value(stat, s.points[-1].value), 24 if several else 8, 8 if several else 0,
+              color=_TEXT, fontsize=11.5, fontweight='bold')
+        if several:
+            words(s.label, 24, -8, color=_TEXT_SECONDARY, fontsize=11)
+            ax.plot([1.03], [pos], transform=ax.transAxes, clip_on=False, marker='s',
+                    markersize=11, color=mode_color(s.mode))

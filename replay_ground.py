@@ -17,11 +17,12 @@ from collections import OrderedDict
 from itertools import accumulate, permutations
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
+from palette import GROUND
 from positions import uv
 from round_replay import UNITS_PER_METRE, on_map
 
 SIZE = 576                      # the map on the picture, square
-BG, FLOOR, SITE, EDGE = (26, 26, 25), (62, 62, 60), (84, 80, 58), (120, 119, 114)
+FLOOR, SITE, EDGE = (52, 63, 74), (84, 84, 70), (118, 124, 130)
 PIPE = (22, 74, 64)             # Bind's teleporters, green as on Riot's map
 
 _ART = 1024                     # map art is square, this many pixels
@@ -86,7 +87,7 @@ class Ground:
         shade.paste(EDGE, (0, 0), light)
         pipes = ImageChops.subtract(green, red).point(lambda v: 255 if v > 60 else 0)
         shade.paste(PIPE, (0, 0), pipes)
-        picture = Image.new("RGB", image.size, BG)
+        picture = Image.new("RGB", image.size, GROUND)
         picture.paste(shade, (0, 0), alpha)
 
         n = _ART // CELL
@@ -111,7 +112,7 @@ class Ground:
         side = max(right - left, bottom - top) + 2 * _MARGIN
         self.left, self.top = (left + right - side) / 2, (top + bottom - side) / 2
         self.scale = SIZE / side
-        self.picture = Image.new("RGB", (SIZE, SIZE), BG)
+        self.picture = Image.new("RGB", (SIZE, SIZE), GROUND)
         whole = picture.resize((round(_ART * self.scale),) * 2, Image.LANCZOS)
         self.picture.paste(whole, (round(-self.left * self.scale), round(-self.top * self.scale)))
         self._art = picture         # as sharp as it comes, to magnify
@@ -125,7 +126,7 @@ class Ground:
         return self._art.transform(
             (side, side), Image.AFFINE,
             (step, 0, self.left + left / self.scale, 0, step, self.top + top / self.scale),
-            resample=Image.BICUBIC, fillcolor=BG)
+            resample=Image.BICUBIC, fillcolor=GROUND)
 
     def place(self, x: float, y: float) -> Tuple[float, float]:
         """World units to art pixels."""

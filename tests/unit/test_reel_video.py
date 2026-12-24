@@ -11,10 +11,10 @@ from PIL import Image
 import reel_video
 import replay_ground
 import replay_sound
-from match_card import GOLD
+from palette import FAINT, GOLD, SPIKE_INK, THEM, US
 from reel_moments import TITLE_MS, find
 from reel_video import FADE_MS, MAP, ROWS, Clip, heard, render_reel
-from replay_chart import HEIGHT, INK2, SPIKE_INK, THEM, US, WIDTH
+from replay_chart import HEIGHT, WIDTH
 from replay_ground import SIZE, Ground, ground_for
 from replay_video import FPS, MAX_BYTES
 from round_replay import Cast, build
@@ -100,7 +100,7 @@ def test_the_spike_counts_down_once_it_is_planted():
     planted, later, defused, over = (
         shown(t, n) for t, n in ((20_000, 1), (50_000, 4), (64_200, 6), (70_000, 6)))
     assert planted.tobytes() != later.tobytes() and has(later, SPIKE_INK)
-    assert has(defused, INK2) and not has(defused, SPIKE_INK)
+    assert has(defused, FAINT) and not has(defused, SPIKE_INK)
     assert defused.tobytes() == over.tobytes()      # it stops with the round
 
 

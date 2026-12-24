@@ -20,6 +20,7 @@ import stack_chart
 import stack_insights
 import stack_view
 from database import DatabaseManager
+from tests.drawings import chart_words
 from trend_view import PlayerData
 from valorant_client import ValorantClient
 
@@ -549,6 +550,20 @@ class TestCharts:
         chart = stack_chart.render_trend(member_trends, NAMES, 'hs', 'T', 'S')
         assert chart.getvalue().startswith(PNG)
         assert stack_chart.render_trend([], NAMES, 'hs', 'T') is None
+
+    def test_words_never_overlap_and_no_colour_is_explained(self, monkeypatch):
+        data, names = self.data(), {1: 'MMMMMMMMMMMMMMMM', 2: 'Bob', 3: 'Carol'}
+        compares = [stack_insights.MemberCompare(1, -112.0, 108.0, 9, 9),
+                    stack_insights.MemberCompare(2, 104.0, -120.0, 9, 1)]
+        for render, *args in (
+                (stack_chart.render_duos, stack_insights.pair_synergy(data, 'competitive'), names),
+                (stack_chart.render_compare, compares, names, 'dd'),
+                (stack_chart.render_impact, stack_insights.member_impact(data, 'competitive', 'acs'),
+                 names, 'acs'),
+                (stack_chart.render_trend, stack_insights.member_trends(data, 'competitive', 'hs'),
+                 names, 'hs')):
+            shown = chart_words(monkeypatch, lambda: render(*args, 'A title', 'who'))
+            assert not re.search('gr[ae]y|colou?r|longer|better|line|bar', ' '.join(shown), re.I)
 
     def test_trend_with_a_single_point_and_a_signed_stat(self):
         member_trends = stack_insights.member_trends(self.data(), 'competitive', 'dd')

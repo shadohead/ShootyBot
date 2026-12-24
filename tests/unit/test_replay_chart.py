@@ -14,9 +14,9 @@ import replay_ground
 import replay_store
 import replay_video
 from database import DatabaseManager
+from palette import GROUND, SPIKE_INK, THEM, US, tint
 from replay_assets import Assets, parse_index
-from replay_chart import (HEIGHT, SPIKE_INK, THEM, US, WIDTH, drawable, moments,
-                          painter_for)
+from replay_chart import HEIGHT, WIDTH, drawable, moments, painter_for
 from replay_ground import SIZE, Ground
 from replay_magnifier import GLASS, WIDE, Magnifier
 from round_replay import Cast, build, tell
@@ -161,7 +161,7 @@ def test_a_feed_row_is_split_into_the_two_teams_colours():
                                     WIDTH - 16, replay_chart.LIST_TOP + 36))
     assert row.getpixel((0, 1)) == US and row.getpixel((row.width - 1, 1)) == THEM
     colours = [c for _, c in row.getcolors(1 << 16)]
-    assert replay_chart._tint(US, .6) in colours and replay_chart._tint(THEM, .6) in colours
+    assert tint(US, .5) in colours and tint(THEM, .5) in colours
 
 
 def said(monkeypatch, painter, video):
@@ -373,8 +373,8 @@ def test_the_map_is_cut_to_where_people_can_walk():
     right, bottom = ground.pixel((768, 712))
     assert right - left > SIZE * .85 and left == pytest.approx(SIZE - right, abs=8)
     assert top == pytest.approx(SIZE - bottom, abs=8)
-    assert ground.picture.getpixel((SIZE // 2, SIZE // 2)) != replay_ground.BG
-    assert ground.picture.getpixel((3, 3)) == replay_ground.BG
+    assert ground.picture.getpixel((SIZE // 2, SIZE // 2)) != GROUND
+    assert ground.picture.getpixel((3, 3)) == GROUND
 
 
 def test_routes_go_around_walls():
@@ -395,7 +395,7 @@ def test_a_view_shows_its_part_of_the_picture():
     for x, y in ((40, 40), (300, 350), (380, 90)):
         there = ground.picture.getpixel((round(100 + x / 4), round(200 + y / 4)))
         assert math.dist(close.getpixel((x, y)), there) < 40
-    assert ground.view(-300, -300, 100, 200).getpixel((5, 5)) == replay_ground.BG    # off the map
+    assert ground.view(-300, -300, 100, 200).getpixel((5, 5)) == GROUND    # off the map
 
 
 def test_a_long_moment_parts_at_its_comma():
@@ -480,6 +480,7 @@ def test_an_agents_role_is_known_without_a_picture(tmp_path):
     art = Assets(tmp_path, api(calls))
     assert art.agent_role('kay/o') == 'initiator' and len(calls) == 4
     assert art.agent_role('Newcomer') is None and art.agent_role(None) is None
+    assert art.agent_id('KAY/O') == UUID.lower() and art.agent_id('Newcomer') is None
     no_role = [{'data': [{'uuid': UUID, 'displayName': 'New', 'displayIconSmall': HOST + 'a.png'}]},
                {'data': []}, {'data': []}]
     maps = json.loads(api([])('v1/maps', 0))

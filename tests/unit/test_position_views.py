@@ -10,6 +10,7 @@ import pytest
 import stack_chart
 import stack_view
 from position_insights import lurk_formations, setup_formations
+from tests.drawings import chart_words
 from trend_view import PlayerData
 from tests.unit.test_positions import aggregate_fixture, geometry
 
@@ -106,16 +107,14 @@ async def test_old_and_new_state_custom_ids_roundtrip():
     assert re.fullmatch(stack_view._STATE_RE, state.encode())
 
 
-def test_renderers_png_empty_and_gate_counts():
+def test_renderers_png_empty_and_gate_counts(monkeypatch):
     rows, facts = aggregate_fixture()
     setups = setup_formations(rows, facts, "competitive")["rows"]
     lurk = lurk_formations(rows, facts, "competitive")["rows"]
-    assert stack_chart.render_setups(setups).getvalue().startswith(b"\x89PNG")
-    assert (
-        stack_chart.render_lurk(lurk, {1: "Alice", 2: "Bob"})
-        .getvalue()
-        .startswith(b"\x89PNG")
-    )
+    words = chart_words(monkeypatch, lambda: stack_chart.render_setups(setups))
+    assert "Attack" in words and "limited" not in " ".join(words)
+    words = chart_words(monkeypatch, lambda: stack_chart.render_lurk(lurk, {1: "Alice", 2: "Bob"}))
+    assert {"as the lurk", "otherwise"} <= set(words)
     assert stack_chart.render_setups([]) is None
     assert stack_chart.render_lurk([], {}) is None
 

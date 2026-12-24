@@ -1,6 +1,7 @@
 """Stat trends: series maths, Henrik history sync, storage and the Discord view."""
 
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ import trends
 import trend_view
 from api_clients import APIResponse
 from database import DatabaseManager
+from tests.drawings import chart_words
 from trend_chart import render_trend_chart
 from valorant_client import ValorantClient
 
@@ -309,6 +311,15 @@ class TestChart:
         series = trends.build_series(kept, 'kd', ('competitive', 'deathmatch'), granularity)
         buf = render_trend_chart(series, 'kd', granularity, 'K/D - Tester', 'sub')
         assert buf is not None and buf.getvalue()[:8] == b'\x89PNG\r\n\x1a\n'
+
+    @pytest.mark.parametrize('days, dates', [(10, r'\d\d?'), (900, r'\d{4}')])
+    def test_every_line_has_its_name_and_dates_their_year(self, monkeypatch, days, dates):
+        points = [(NOW - timedelta(days=days - k * days / 10), 1 + k / 10) for k in range(11)]
+        made = trends.build_series(self._series('day'), 'kd', ('competitive', 'deathmatch'), 'day')
+        series = [s._replace(points=[trends.Point(at, value, 1, None) for at, value in points]) for s in made]
+        words = chart_words(monkeypatch, lambda: render_trend_chart(series, 'kd', 'day', 'T', 'S'))
+        assert {'Competitive', 'Deathmatch'} <= set(words)
+        assert [w for w in words if re.fullmatch('[A-Z][a-z]{2} ' + dates, w)]
 
     def test_single_point_and_signed_stat_render(self):
         kept = trends.filter_rows([row()], ('competitive',), 'all', NOW)

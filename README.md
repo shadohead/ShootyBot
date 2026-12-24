@@ -21,6 +21,9 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   They have the game's sounds: the gun behind each kill, chimes that climb with a player's kills, the spike and the announcer.
 - **Face-offs**: `/faceoff` settles who was better, for two to five players, in everything or in one stat, over the last night they all played, the last match, the last 20 games or all time.
   There is also a button for it under a session's recap and on a match's stats page.
+- **Maps**: **Our maps** in the menu says where to plant, which spots to fight from and where to be careful, on each side of every map the squad plays, and puts where everybody dies early next to where the squad does.
+  **Map** on a match's stats page sets what came of every plant next to how often everybody wins it.
+  What everybody does comes from [vstats.gg](https://www.vstats.gg), a few files a day.
 - **Everything else**: `/shooty`, or a button under any recap, opens a private menu: stats, games, maps, goal, trends, what goes with winning, the stack, the leaderboard, past sessions, the year and linked accounts.
   Only whoever opened it sees it, until they press **Post**.
 - **Stats site**: the same numbers as a navigable site on GitHub Pages (see below).
