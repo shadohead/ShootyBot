@@ -5,8 +5,9 @@ import random
 import pytest
 
 import map_facts
-from map_facts import (ATTACK, CAREFUL, DEFENSE, FIGHT, PLANT, Everybody, Hold, Places, brief,
+from map_facts import (ATTACK, CAREFUL, DEFENSE, FIGHT, PLANT, Everybody, Fall, Hold, Places, brief,
                        different, games, picks, plan)
+from round_replay import OFF_MAP
 from tests import maps
 from tests.maps import SPOTS, kill, place, plant, replay
 
@@ -80,6 +81,14 @@ def test_what_was_late_or_has_no_time_is_no_early_fight():
     document['rounds'][2]['timed'] = False
     ours = games([document], SQUAD, places())
     assert not ours.halves[ATTACK].falls and not ours.fights[ATTACK]
+
+
+def test_a_duel_in_isos_arena_is_nowhere_on_the_map():
+    arena, shot_from_there = (OFF_MAP + 9_000, 0), kill(1, 'A Main', 5, (OFF_MAP + 9_000, 900))
+    ours = games([replay([('red', kill(0, arena, 5, arena)), ('red', shot_from_there), ('blue',)])],
+                 SQUAD, places())
+    assert ours.halves[ATTACK].falls == (Fall('A Main', place(*maps.PLACES['A Main']), None, None),)
+    assert [(f.place, f.won) for side in (ATTACK, DEFENSE) for f in ours.fights[side]] == [('A Main', False)]
 
 
 # --- Where to plant ---------------------------------------------------------------

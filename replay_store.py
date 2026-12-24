@@ -150,12 +150,14 @@ def played(db, puuids, least=1):
         conn = db._get_connection()
         try:
             return [tuple(row) for row in conn.execute(f"""
-                SELECT l.match_id, l.map FROM player_match_light l
-                JOIN match_replays r ON r.match_id = l.match_id AND r.version = ?
-                WHERE l.puuid IN ({','.join('?' * len(puuids))}) AND l.mode = 'competitive'
-                    AND l.map IS NOT NULL
-                GROUP BY l.match_id, l.team HAVING COUNT(*) >= ?
-                ORDER BY MAX(l.started_at) DESC, l.match_id""",
+                SELECT match_id, map FROM (
+                    SELECT l.match_id, l.map, MAX(l.started_at) AS started
+                    FROM player_match_light l
+                    JOIN match_replays r ON r.match_id = l.match_id AND r.version = ?
+                    WHERE l.puuid IN ({','.join('?' * len(puuids))}) AND l.mode = 'competitive'
+                        AND l.map IS NOT NULL
+                    GROUP BY l.match_id, l.team HAVING COUNT(*) >= ?)
+                GROUP BY match_id ORDER BY MAX(started) DESC, match_id""",
                 (REPLAY_VERSION, *puuids, least))]
         finally:
             conn.close()
