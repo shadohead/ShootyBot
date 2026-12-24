@@ -88,7 +88,7 @@ async def test_a_reel_joins_the_recap(server, playing, reels):               # n
         assert 'red0' not in words
         # Everything that was there stays, and the buttons are still last.
         assert list(server.uploads[int(recap['id'])]) == [*before, night_reel.FILENAME]
-        assert labels(recap) == ['1. Ascent', '2. Ascent', 'My stats']
+        assert labels(recap) == ['1. Ascent', '2. Ascent', 'My stats', 'Face-off']
         card, = recap['components']
         gallery, rows = 12, 1
         kinds = [part['type'] for part in card['components']]
