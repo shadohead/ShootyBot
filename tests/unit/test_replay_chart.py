@@ -480,6 +480,7 @@ def test_an_agents_role_is_known_without_a_picture(tmp_path):
     art = Assets(tmp_path, api(calls))
     assert art.agent_role('kay/o') == 'initiator' and len(calls) == 4
     assert art.agent_role('Newcomer') is None and art.agent_role(None) is None
+    assert art.agent_id('KAY/O') == UUID.lower() and art.agent_id('Newcomer') is None
     no_role = [{'data': [{'uuid': UUID, 'displayName': 'New', 'displayIconSmall': HOST + 'a.png'}]},
                {'data': []}, {'data': []}]
     maps = json.loads(api([])('v1/maps', 0))
