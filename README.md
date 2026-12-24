@@ -14,7 +14,7 @@ A Discord bot for getting a Valorant stack together, plus a stats site built fro
   A player can pick a stat to work on, and hears after 20 ranked games whether it really improved or was just luck.
   The recaps say who was far above or below their usual, how each goal stands, and who reached one.
 - **Round videos**: every round of a match like a broadcast for the whole stack: the minimap with players alive, buys, a kill feed, and trades, untraded deaths, 1v1s and thrown leads marked.
-  After each match all of them go in a thread on the recap to scroll through, and the best round won and the most telling one lost are posted under it.
+  After each match all of them go in a thread on the recap to scroll through, and the play of the match and the lost round that turned the most are posted under it.
   **All rounds** under any recap leads to its thread, and opens one for a match that has none.
   Videos of past matches are made in quiet times, so they are there at once.
   Videos need `ffmpeg` on the host.

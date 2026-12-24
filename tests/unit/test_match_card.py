@@ -494,6 +494,17 @@ def test_the_rounds_say_what_turned_them(monkeypatch):
     assert words[at + 1:] == ["7", f"{names[blue0]} won a 1v5", "lost from 99%"]
 
 
+def test_a_long_name_gives_way_to_what_somebody_did(monkeypatch):
+    raw = scored(raw_match(("blue", (5, "red0", "blue0"), (30, "plant", "red0"), *(
+        (40 + 4 * i, "blue4", f"red{i}") for i in range(4)), (62, "defuse", "blue4")),
+        ("red", *wipe("blue"))))
+    raw["players"]["all_players"][9]["name"] = "Wide " * 3 + "W"
+    page = telling(raw)
+    words = [w for w, _ in words_of(monkeypatch, lambda: render_view("rounds", page))]
+    row = words[words.index("Rounds that mattered") + 2]
+    assert re.fullmatch(r"Wide[Wide ]*… got 4 kills and defused", row)
+
+
 def test_a_match_only_they_turned_has_no_play_of_ours(monkeypatch):
     stolen = ("blue", *((5 + i, f"red{i}", f"blue{i + 1}") for i in range(4)),
               *((60 + i, "blue0", f"red{i}") for i in range(5)))

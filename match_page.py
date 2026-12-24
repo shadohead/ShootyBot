@@ -22,7 +22,8 @@ from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesi
 from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tint)
 from round_replay import SWING_LEAD, Story
 from round_strip import NUMBERS, TWO_ROWS, Columns, two_rows
-from win_chance import Course, Play, courses, percent, play_of_the_match, plays, turns
+from win_chance import (TURNED, Course, Play, courses, deeds, percent, play_of_the_match,
+                        turns)
 
 VIEWS = {"scores": "Scores", "duels": "Duels", "rounds": "Rounds", "team": "Team"}
 INNER = WIDTH - 2 * PAD
@@ -30,7 +31,6 @@ LEFT, RIGHT = PAD - 16, WIDTH - PAD + 16    # rows of cards reach a little past 
 CELL, CELL_GAP = 146, 8         # a grid of five players against five
 GRID = RIGHT - 5 * CELL + CELL_GAP
 MOMENTS = 5                     # rounds told in words besides the play of the match
-TURNED = .6                     # how far a round has to have turned to be one of them
 SPARK = 620                     # where the small charts of a round begin
 
 
@@ -296,6 +296,13 @@ def _play(sheet: _Sheet, page: Page, best: Play, told: Course) -> None:
     sheet.y += tall + 26
 
 
+def _did(sheet: _Sheet, name: str, deed: str, room: float) -> str:
+    """What a player did, in one line. A long name gives way before any of that does."""
+    size = SMALL - 2            # as small as it gets
+    left = room - sheet.d.textlength(f" {deed}", font=_font(size))
+    return f"{_fit(sheet.d, name, size, left, smallest=size)[0]} {deed}"
+
+
 def _rounds(page: Page) -> BytesIO:
     sheet, facts, played = _Sheet(), page.facts, page.played
     replay, d = facts.replay, sheet.d
@@ -361,19 +368,16 @@ def _rounds(page: Page) -> BytesIO:
         _play(sheet, page, best, told[best.round])
     if turned:
         sheet.title("Rounds that mattered")
-        # The best play of whoever won it says what turned a round, unless it is one kill.
-        turns_on = {play.round: play for team in {us, them} - {None}
-                    for play in reversed(plays(facts, team))
-                    if play.kills > 1 or play.alone or play.defused}
+        plays = deeds(facts, us)
         for number in turned:
             one = told[number]
             d.rounded_rectangle((PAD, sheet.y, PAD + 58, sheet.y + 56), 6,
                                 fill=US if one.won else _tint(THEM, .92))
             sheet.text(PAD + 29, sheet.y + 28, str(number), SMALL, True, anchor="mm")
-            play = turns_on.get(number)
-            words = (f"{page.names[play.player]} {play.deed}" if play else
+            play, room = plays.get(number), SPARK - PAD - 100
+            words = (_did(sheet, page.names[play.player], play.deed, room) if play else
                      page.stories[number - 1].headlines[0])
-            sheet.text(PAD + 80, sheet.y + 28, words, 28, room=SPARK - PAD - 100)
+            sheet.text(PAD + 80, sheet.y + 28, words, 28, room=room)
             _spark(sheet, one, one.turned, sheet.y, 56)
             sheet.y += 68
     if _partial(page):

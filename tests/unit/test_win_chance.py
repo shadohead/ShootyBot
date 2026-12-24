@@ -11,8 +11,8 @@ from match_facts import Facts
 from round_replay import ROUND_MS, SPIKE_MS, build
 from tests.matches import game, scored, wipe
 from tests.replays import PLAYERS, raw_match
-from win_chance import (Play, attack_chance, courses, match_chance, percent, play_of_the_match,
-                        plays, turns)
+from win_chance import (Play, attack_chance, courses, deeds, match_chance, percent,
+                        play_of_the_match, plays, turns)
 
 AT = {puuid: i for i, puuid in enumerate(PLAYERS)}
 MOMENTS = [(t, planted) for planted in (None, 30_000)
@@ -208,10 +208,20 @@ def test_a_clutch_that_began_before_they_were_alone():
     behind = run(*((3 + i, 'blue2', f'red{i + 1}') for i in range(3)), (10, 'red0', 'blue0'),
                  (11, 'red0', 'blue1'), (12, 'blue2', 'red4'))
     assert (behind.deed, behind.t, behind.after) == ('got an ace and won a 1v3', 10_000, 1)
-    # From five against five it was at its worst when they were left alone.
+    # From five against five it was at its worst when they were left alone. So it began
+    # there, but nobody forgets the first two kills of an ace.
     ahead = run((3, 'red0', 'blue0'), (4, 'red0', 'blue1'),
                 *((5 + i, 'blue2', f'red{i + 1}') for i in range(4)))
-    assert (ahead.deed, ahead.kills) == ('won a 1v3', 3)
+    assert (ahead.t, ahead.kills, ahead.deed) == (8_000, 3, 'got an ace and won a 1v3')
+
+
+def test_kills_are_those_of_the_whole_round():
+    """What turned a round can begin after somebody's first kill, but three kills that are
+    called two would be wrong to whoever got them."""
+    play = best(('red', (3, 'red0', 'blue0'), (10, 'blue1', 'red1'), (11, 'blue1', 'red2'),
+                 (12, 'blue1', 'red3'), (30, 'red0', 'blue1'), (32, 'red0', 'blue2'),
+                 (50, 'red4', 'blue3')), side='blue')
+    assert (play.player, play.t, play.kills, play.deed) == (AT['red0'], 30_000, 2, 'got 3 kills')
 
 
 def test_a_sneaky_defuse_is_a_play_and_an_empty_site_is_not():
@@ -267,6 +277,25 @@ def test_the_same_play_means_more_in_a_close_match():
     assert worth[0] > worth[1] + .2
 
 
+def test_a_round_is_told_by_what_won_it():
+    def told(*rounds):
+        return {n: play.deed for n, play in deeds(facts(*rounds), 'red').items()}
+    clutch = ('red', *ALONE, *((60 + i, 'red0', f'blue{i}') for i in range(5)))
+    two = [(5, 0, 0), (9, 0, 1), (12, 1, 2), (14, 2, 3), (16, 3, 4)]
+    won, lost = (('red', *((t, f'red{a}', f'blue{v}') for t, a, v in two)),
+                 ('blue', *((t, f'blue{a}', f'red{v}') for t, a, v in two)))
+    three = ('blue', *((t, f'blue{a // 2}', f'red{v}') for t, a, v in two))
+    # An enemy's two kills are no news. A round nobody died in has nothing to tell.
+    assert told(clutch, won, lost, three, ('red',)) == {
+        1: 'won a 1v5', 2: 'got 2 kills', 4: 'got 3 kills'}
+
+
+def test_an_ace_is_told_whoever_did_more_for_the_round():
+    ace = ('blue', (30, 'plant', 'red0'), *((40 + i, 'blue0', f'red{i}') for i in range(4)),
+           (66, 'blue0', 'red4'), (74.9, 'defuse', 'blue3'))
+    assert deeds(attacking(facts(ace), 'red'), 'red')[1].deed == 'got an ace'
+
+
 @pytest.mark.parametrize('kills, alone, early, defused, left, deed, short', [
     (3, 0, False, False, 2, 'got 3 kills', '3 kills'),
     (1, 0, False, False, 0, 'got a kill', 'a kill'),
@@ -277,7 +306,7 @@ def test_the_same_play_means_more_in_a_close_match():
     (0, 0, False, True, 1, 'defused with an enemy alive', 'a sneaky defuse'),
     (0, 0, False, True, 4, 'defused with 4 enemies alive', 'a sneaky defuse')])
 def test_a_play_in_words(kills, alone, early, defused, left, deed, short):
-    play = Play(7, 0, 0, kills, alone, early, defused, left, .12, 1, 1)
+    play = Play(7, 0, 0, kills, kills, alone, early, defused, left, .12, 1, 1)
     assert (play.deed, play.short) == (deed, short)
     assert play.words == f'{deed} in round 7, from 12% to a win'
     assert play._replace(after=.8).words == f'{deed} in round 7, from 12% to 80%'

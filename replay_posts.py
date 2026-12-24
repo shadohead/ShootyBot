@@ -32,7 +32,8 @@ from replay_studio import MATCH, RECAP, studio
 from replay_view import (MISSING, ReplayState, _card, _plain, _result, _tell, _title, open_replay,
                          picked, stars, video_item)
 from replay_view import DYNAMIC_ITEMS as CARD_ITEMS
-from round_replay import HALF, Cast, Story, recap_rounds
+from round_picks import to_watch
+from round_replay import HALF, Cast, Story
 from utils import SEND_ERRORS, log_error, once
 from valorant_client import valorant_client
 from valorant_view import LinkButton
@@ -336,7 +337,7 @@ async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Gu
             logging.info(f"No round of match {match_id} can be shown")
             return
         replay, cast, told = found
-        best = recap_rounds(told) if highlights else []
+        best = await asyncio.to_thread(to_watch, replay, cast, told) if highlights else []
         videos = _ask(match_id, replay, cast, told, {s.number for s in best})
         # Only once there is a video to put in it.
         thread = saved = None
