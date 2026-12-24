@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Information
-APP_VERSION = "3.11.0"
+APP_VERSION = "3.12.0"
 
 # Discord Configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -48,6 +48,10 @@ RECAP_ROUNDS = os.getenv("RECAP_ROUNDS", "1") != "0"
 # Disk space for finished round videos, in GB (about 30 matches each). The
 # longest unused go first. 0 keeps none, so each is made when somebody asks.
 REPLAY_VIDEOS_GB = float(os.getenv("REPLAY_VIDEOS_GB") or 2)
+
+# Read what everybody's games say about a map from vstats.gg, a few files a day.
+# 0 turns it off, and what was read before is still used.
+VSTATS = os.getenv("VSTATS", "1") != "0"
 
 # Database Configuration (optimized for Raspberry Pi)
 DB_TIMEOUT = 30.0  # Database timeout in seconds (for slower SD card I/O)

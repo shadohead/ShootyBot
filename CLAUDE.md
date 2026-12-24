@@ -40,6 +40,7 @@ The bot follows a clean, modular architecture:
 - **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
 - **death_spots.py / death_map.py / map_scene.py / death_view.py / maps_view.py**: Where a player keeps dying on a map (see "Where a Player Keeps Dying")
+- **vstats.py / map_facts.py / map_card.py / map_brief.py / our_maps_view.py / ability_use.py / handlers/map_numbers.py**: What everybody's games say about a map next to how the squad plays it (see "What to Do on a Map")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
 ## Development Commands
@@ -851,7 +852,7 @@ Everything worth saying is in the pictures.
 The first has the result and every round.
 The second has the team against the other one, the squad with their numbers, openings and trades included, rank-ups and the coach's lines.
 The third has a tile for everyone, with their agent's portrait, their name on it and two accolades, and a gold one for the whole squad.
-Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
+Its **Match stats** button opens the match page privately, with five views: Scores, Duels, Rounds, Team and Map.
 With two or more linked players in the match there is also a **Face-off** button (see "Face-Off").
 It is there because the row under a recap can be full, and because the page opens under every old recap too.
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
@@ -869,7 +870,7 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`highlights.py`** - draws the third picture, and the sheet to read off where an agent's head is.
 - **`card_art.py`** - the game's pictures for one drawing (`Art`), and where in a portrait the head is (`HEADS`).
 - **`canvas.py`** - what every card is drawn on, used like Pillow's own `Image` and `ImageDraw`.
-- **`match_page.py`** - draws the page's views.
+- **`match_page.py`** - draws the page's views, except Map, which is `map_brief.look_back` (see "What to Do on a Map").
 - **`win_chance.py`** - pure: the chance to win a round after every kill, plant and defuse (`courses`), what that did to the match, and the plays that moved it most (`plays`).
   `play_of_the_match` is our team's best, for the page and for an accolade, or none when nobody of ours turned much.
   `deeds` has the play that tells each round, for the page and for the rounds under a recap, so both say the same.
@@ -1405,6 +1406,42 @@ The measurements are in `docs/coaching-design.md`.
   The review waits `coach_view.DEATHS_SECONDS` for it at most and comes without it after that.
 - `tests/deaths.py` has a small map of its own and made-up games on it.
 
+### What to Do on a Map
+
+The page **Our maps** says for each side of a map where to plant, where to fight and where to be careful, as marks on it, with everybody's early deaths next to the squad's below.
+**Map** on the match page looks back on one match: what came of the spike on each site next to how often everybody wins there, and who died early where.
+`map_brief.build(map_name, members, bot)` is the same as one picture of three lines, small and quick enough for a loading screen, and None when there is nothing to say.
+
+`vstats.py` reads and keeps what vstats.gg says, `map_facts.py` is the pure maths, `map_card.py` draws on top of `map_scene.py`, `map_brief.py` puts them together, and `our_maps_view.py` is the page.
+`ability_use.py` is one line in **My review** for somebody who clearly uses fewer abilities on an agent than everybody else.
+
+- **The site is a guest's house.**
+  It has no public API, so `vstats.Everyone` asks for few files, one at a time, a second apart, and only about maps the squad plays: 48 on the first day, and then about ten a day at most, because a file is good for a week (`FRESH`) and at most `RENEWED` things are read anew in a go.
+  What fails isn't asked for again that day, a refusal or `GIVE_UP` failures in a row leave the whole site alone for a day, and all of that is one line in the log.
+  A map that isn't on the site's own list for the act is not asked about, or its missing files would use up those failures every day.
+  Nothing we send says who we are.
+- **Everything works without it.**
+  The brief and the pages then speak of the squad's own games, and "vstats.gg" is only on a picture that uses its numbers.
+  `VSTATS=0` stops the asking.
+  A new kind of number needs a check that the file says what it used to (`_enough`, `ValueError`), because a page can change any day.
+- **None of its data is in the repository.**
+  It is read into `DATA_DIR/vstats.json`, and `tests/maps.py` has a made-up map with made-up files.
+- **`build` never fetches.**
+  `map_brief.warm(maps)` gets what is missing ahead of time and never raises, and `handlers/map_numbers.py` looks after the rest once a day.
+- **A heat map is read by its colours** (`read_falls`, `read_holds`), with the minimap we have to take away what is under them.
+  It ranks places and says nothing about how many percent die where, since that differs from our games on both teams alike.
+- **Our numbers are small.**
+  A few hundred rounds on a map are nothing next to a million, so "you do this differently" needs `APART` standard errors, widened for games that go well or badly as a whole, and that has yet to happen on any map.
+  Everything else says what everybody's games say, and counts ours next to it without judging.
+- **Fight where fights are won, not where they win rounds.**
+  In 405 of our matches, winning the first fight was worth the same in every place as far as luck lets one tell, and so was holding a place early.
+  Yet the spots from which everybody wins their early fights also held up in ours: 57% of 1,348 won.
+  A spot our own games speak against is left out.
+- **At most three things are on a map**, each with a shape, a colour and its name beside it, and no legend.
+  The brief has two for attack and one for defense, because a spike is only planted on one side.
+- **Abilities used are a habit and not a fault.**
+  Using more isn't known to win rounds, since who lives longer uses more, so the line gives the numbers only.
+
 ### Stats Site (`site/`, `site_export.py`)
 
 A static Svelte site on GitHub Pages that carries every stat the bot shows, for a fixed roster of Riot accounts.
@@ -1459,6 +1496,7 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `HENRIK_REQUESTS_PER_MINUTE`: leave it unset and the client follows the limit Henrik reports for the key (`x-ratelimit-limit`), starting from 30 until the first response; set it only to pin a lower cap.
 - `DATA_DIR` (default `data`): where the database and cached geometry live.
 - `TRENDS_TIMEZONE` (default `US/Pacific`), `TRENDS_SYNC_INTERVAL_HOURS` (default `3`, `0` disables the background sync and the analysis of past games).
+- `VSTATS` (default `1`, `0` stops reading what everybody's games say about a map from vstats.gg).
 - `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, their thread, and the reel of a night).
 - `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
   With `0` none are kept and past matches get none.

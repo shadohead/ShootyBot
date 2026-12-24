@@ -121,7 +121,8 @@ class TestSetupLogging:
 COGS = ["commands.session_commands", "commands.party_commands", "commands.admin_commands",
         "commands.menu_commands", "commands.faceoff_commands", "handlers.reaction_handler",
         "handlers.schedule", "handlers.queue_controls", "handlers.history_sync",
-        "handlers.replay_jobs", "handlers.year_recaps", "handlers.presence_recorder"]
+        "handlers.replay_jobs", "handlers.year_recaps", "handlers.presence_recorder",
+        "handlers.map_numbers"]
 
 
 class TestCogLoading:

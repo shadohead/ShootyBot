@@ -17,13 +17,14 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import discord
 
 import chart_runtime
+import map_brief
 from card_art import Art
 from coach_recap import Note
 from faceoff import MATCH
 from match_awards import accolades
 from match_card import Scene, described, in_words, printable, render_card
 from match_facts import Facts, Flow, flow, support, together
-from match_page import VIEWS, Page, render_view
+from match_page import VIEWS as DRAWN, Page, render_view
 from match_squad import one_party
 from menu import FaceoffButton
 from record_history import records
@@ -35,6 +36,7 @@ from utils import log_error, parse_henrik_timestamp
 from valorant_client import valorant_client
 from win_chance import play_of_the_match
 
+VIEWS = {**DRAWN, "map": "Map"}         # the last one is made by map_brief
 ART_SECONDS = 3                 # to wait for pictures that aren't saved yet
 CARD_SECONDS = 10               # for the whole card, then the recap goes without
 _MISSING = ("**No stats for this match.**\n"
@@ -185,7 +187,8 @@ async def build_page(match_id: str, view: str, guild: Optional[discord.Guild],
         # Drawn without all of the art, it is drawn again next time.
         whole = all(page.art.icons.get(agent) for agent in facts.agent)
         key = ("match", match_id, view, cast.us, tuple(names.values())) if whole else None
-        picture = await chart_runtime.render_cached(key, render_view, view, page)
+        picture = (await map_brief.look_back(replay, cast.us) if view == "map" else
+                   await chart_runtime.render_cached(key, render_view, view, page))
         files.append(discord.File(picture, filename=f"match-{view}.png"))
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(
             f"attachment://match-{view}.png",
