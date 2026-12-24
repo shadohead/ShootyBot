@@ -167,6 +167,7 @@ class FakeDiscord:
         self.commands = {}
         self.pings = []               # what each new message notified: set of ids
         self.presences = []
+        self.shown = {}                     # what everybody's Discord shows
         self.fail_next = []           # (method, status) to answer once with an error
         self.lose_next = 0                  # answers to posts that get lost on the way
         self.once = {}                      # nonce -> the message that has it
@@ -239,7 +240,8 @@ class FakeDiscord:
             'id': str(GUILD), 'name': 'The Boys', 'owner_id': '1', 'unavailable': False,
             'member_count': len(self.people), 'large': False, 'features': [], 'emojis': [], 'stickers': [],
             'roles': [role, {**role, 'id': str(ROLE), 'name': 'shooty', 'position': 1, 'mentionable': True}],
-            'members': [self.member(u) for u in self.people], 'threads': [], 'presences': [], 'voice_states': [],
+            'members': [self.member(u) for u in self.people], 'threads': [],
+            'presences': list(self.shown.values()), 'voice_states': [],
             'channels': [
                 {'id': str(FITNESS), 'type': 0, 'name': 'fitness', 'position': 0, 'permission_overwrites': []},
                 {'id': str(CHANNEL), 'type': 0, 'name': self.channel_name, 'position': 1, 'permission_overwrites': []},
@@ -586,11 +588,13 @@ class FakeDiscord:
 
     async def shows(self, uid, *activities):
         """Somebody's Discord shows these activities from now on, and nothing else."""
-        await self.dispatch('PRESENCE_UPDATE', {
+        self.shown[uid] = {
             'user': {'id': str(uid)}, 'guild_id': str(GUILD), 'status': 'online',
             'activities': [{'type': 0, 'name': 'VALORANT', 'created_at': 1, 'id': 'x', **activity}
                            for activity in activities],
-            'client_status': {'desktop': 'online'}})
+            'client_status': {'desktop': 'online'}}
+        if self._ws is not None and not self._ws.closed:        # else the bot isn't there
+            await self.dispatch('PRESENCE_UPDATE', self.shown[uid])
 
     async def react(self, uid, message, emoji, added=True):
         data = {'user_id': str(uid), 'channel_id': str(CHANNEL), 'message_id': message['id'],

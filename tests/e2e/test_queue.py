@@ -286,9 +286,25 @@ async def test_undoing_keeps_whoever_joined_since(server, launch):
         await settled(client)
 
 
+async def test_a_clear_can_be_undone_after_a_restart(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '5️⃣', '*alex\\_*, ming')
+        await server.typed(ALEX, '$stplus 1')
+        await server.until(lambda: '*alex\\_+1*, ming' in lines(queue), "a guest")
+        await settled(client)
+        panel = await open_panel(server)
+        await server.click(MING, panel, 'b:clear')
+        await server.until(lambda: 'sadge' in text_of(queue), "empty")
+        await settled(client)
+    async with launch() as client:
+        await server.click(MING, panel, 'b:restore')
+        await server.until(lambda: '*alex\\_+1*, ming' in lines(queue), "everyone")
+        await settled(client)
+
+
 async def test_a_running_game_is_seen_after_joining_with_a_tap(server, launch):
-    """An update used to restart the bot in the middle of a match, because whoever
-    a reaction comes with never hears of a game again."""
+    """Whoever a reaction comes with never hears of a game again."""
     async with launch() as client:
         queue = await open_queue(server)
         await react(server, ALEX, queue, '👍', '**2/5**')

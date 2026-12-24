@@ -64,19 +64,13 @@ class ShootyBot(commands.Bot):
         # What the status line last said, so clicks don't resend the same one.
         self._presence_name: Optional[str] = None
         self.health_check_file = ".bot_health"
-        # Marker read by the auto-updater (run_python_script.sh) so it can defer
-        # a restart while a session is in progress and not interrupt players.
+        # deploy/update_mac.sh waits for this file to see that the bot connected.
         self.active_session_file = ".active_session"
 
     def count_active_sessions(self) -> int:
-        """Count channels whose stack is actually mid-session.
-
-        Used to decide whether an auto-update may restart now. Only stacks that
-        are playing Valorant count (see ``MatchTracker.is_stack_in_progress``): a
-        queue for something else, one that is just gathering, or one that was
-        abandoned without playing loses nothing on a restart, and counting it
-        would wedge the update guard for as long as the queue lingers. Without a
-        running match tracker, fall back to counting any queue for Valorant.
+        """How many stacks are playing Valorant (``MatchTracker.is_stack_in_progress``),
+        so that work in the background stays out of their way. Without a running
+        match tracker every queue for Valorant counts.
         """
         return sum(self.match_tracker is None
                    or self.match_tracker.is_stack_in_progress(channel.id, context.users)
@@ -84,7 +78,7 @@ class ShootyBot(commands.Bot):
 
     @tasks.loop(minutes=2)
     async def health_check_task(self) -> None:
-        """Update health + active-session marker files every 2 minutes."""
+        """Tell the updater every 2 minutes that the bot is alive and connected."""
         now = str(int(time.time()))
         try:
             with open(self.health_check_file, "w") as f:
@@ -92,11 +86,9 @@ class ShootyBot(commands.Bot):
         except Exception as e:
             logging.error(f"Failed to update health check file: {e}")
 
-        # Write "<active_count> <timestamp>" so the updater can both read the
-        # count and tell whether the marker is fresh (bot still alive).
         try:
             with open(self.active_session_file, "w") as f:
-                f.write(f"{self.count_active_sessions()} {now}")
+                f.write(now)
         except Exception as e:
             logging.error(f"Failed to update active-session file: {e}")
 

@@ -8,11 +8,14 @@ import discord
 
 import match_recap
 import rank_ups
+import recap_work
 import replay_posts
 from channel_game import channel_games
 from config import RECAP_ROUNDS
-from match_squad import MIN_SQUAD
+from database import database_manager
+from match_squad import MIN_SQUAD, members_in
 from utils import SEND_ERRORS, log_error, once
+from valorant_client import valorant_client
 
 
 def channels_for(guild: discord.Guild, members: List[Dict[str, Any]]) -> List[Any]:
@@ -47,7 +50,7 @@ async def _send(channel, recap: match_recap.Recap) -> discord.Message:
 
 
 class RecapPosts:
-    """Posts recaps, and in the background what follows them."""
+    """Posts recaps, and in the background what follows them (``recap_work``)."""
 
     def __init__(self, bot: discord.Client) -> None:
         self.bot = bot
@@ -66,6 +69,40 @@ class RecapPosts:
             await replay_posts.follow(messages, match_id, guild, self.bot)
         except Exception as e:
             log_error("posting a recap's rounds", e)
+
+    async def _ranks(self, messages: List[discord.Message], guild: discord.Guild,
+                     recap: match_recap.Recap, untold: bool = False) -> None:
+        await rank_ups.follow_up(messages, recap, untold)
+        await asyncio.to_thread(recap_work.ranks_done, database_manager, recap.match_id, guild.id)
+
+    async def resume(self) -> None:
+        """Go on with what a restart cut short."""
+        try:
+            for owed in await asyncio.to_thread(recap_work.left, database_manager):
+                self._in_background(self._go_on(owed))
+        except Exception as e:
+            log_error("going on with the last recaps", e)
+
+    async def _go_on(self, owed: recap_work.Owed) -> None:
+        try:
+            guild, messages = self.bot.get_guild(owed.guild_id), []
+            for channel_id, message_id in owed.messages if guild else ():
+                channel = guild.get_channel(channel_id)
+                try:
+                    messages += [await channel.fetch_message(message_id)] if channel else []
+                except (discord.NotFound, discord.Forbidden):
+                    pass                    # it is gone, or out of reach by now
+            if not messages:
+                return
+            if owed.rounds:
+                self._in_background(self._rounds(messages, guild, owed.match_id))
+            match = owed.promoted is not None and await valorant_client.get_match_details(owed.match_id)
+            members = members_in(guild, match) if match else []
+            if members:
+                recap = await match_recap.build(match, members, self.bot)
+                await self._ranks(messages, guild, recap, not owed.promoted.issuperset(recap.rank_ups))
+        except Exception as e:
+            log_error(f"going on with the recap of match {owed.match_id}", e)
 
     async def post(self, guild: discord.Guild, match: Dict[str, Any],
                    members: List[Dict[str, Any]]) -> bool:
@@ -93,8 +130,16 @@ class RecapPosts:
             return not mendable
         if not recap.match_id:
             return True
+        if recap.pending or RECAP_ROUNDS:
+            try:
+                await asyncio.to_thread(
+                    recap_work.add, database_manager, recap.match_id, guild.id,
+                    [(message.channel.id, message.id) for message in messages],
+                    recap.rank_ups if recap.pending else None, RECAP_ROUNDS)
+            except Exception as e:      # only a restart would have needed it
+                log_error("saving what follows a recap", e)
         if recap.pending:
-            self._in_background(rank_ups.follow_up(messages, recap))
+            self._in_background(self._ranks(messages, guild, recap))
         if RECAP_ROUNDS:
             self._in_background(self._rounds(messages, guild, recap.match_id))
         return True

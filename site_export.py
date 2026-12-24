@@ -67,7 +67,7 @@ FACT_COLUMNS = (
 # and what someone is working on is private.
 _STATE_DROP = ('henrik_matches', 'henrik_player_stats', 'match_replays', 'player_goals',
                'round_threads', 'posted_recaps', 'year_recaps', 'presence_notes',
-               'live_matches')
+               'live_matches', 'recap_work')
 
 
 class Member(NamedTuple):

@@ -1,6 +1,5 @@
 # Timer to run the ShootyBot update check every 15 minutes.
-# The update service itself defers the restart while a session is in progress,
-# so frequent checks never interrupt players.
+# A restart loses nothing, so an update doesn't wait for a session to end.
 
 [Unit]
 Description=Run ShootyBot update check every 15 minutes

@@ -2,9 +2,8 @@
 # Keeps the bot on a Mac on the latest main. launchd runs this every minute
 # (com.shootybot.update.plist, installed by setup_launchd.sh).
 #
-# A new version is first tested in a folder of its own, then waits for a session
-# in progress to end. If the bot doesn't come up on it, the previous version
-# goes back. "Update cadence (launchd on the Mac)" in CLAUDE.md has the details.
+# A new version is first tested in a folder of its own. If the bot doesn't come up
+# on it, the previous version goes back. It never waits for a session to end. "Update cadence (launchd on the Mac)" in CLAUDE.md has the details.
 #
 #   deploy/update_mac.sh             one check, as launchd does it
 #   deploy/update_mac.sh --prepare   only install the packages (setup_launchd.sh)
@@ -14,7 +13,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 BOT_DIR="$(pwd -P)"
 BOT="gui/$(id -u)/com.shootybot.bot"
 LOG=update.log
-TESTED=.update_tested           # the version that passed and waits for its turn
+TESTED=.update_tested           # the version that passed, so that no other try tests it again
 REJECTED=.update_rejected       # the version that failed, and "for good" or nothing
 PATIENCE="${PATIENCE:-120}"     # seconds the bot gets to connect to Discord
 
@@ -83,14 +82,6 @@ passes() {
     return "${result}"
 }
 
-# How many stacks are playing, as the bot last reported. An old report means the
-# bot is down, so nobody would be interrupted.
-playing() {
-    local count=0 stamp=0
-    read -r count stamp 2>/dev/null < .active_session
-    [ "${count:-0}" -gt 0 ] && [ $(($(date +%s) - ${stamp:-0})) -lt 600 ]
-}
-
 # Restart the bot and wait until it reports in, which it does once connected.
 restart() {
     launchctl kickstart -k "${BOT}" >> "${LOG}" 2>&1
@@ -137,9 +128,7 @@ update() {
             return
         fi
         echo "${new}" > "${TESTED}"
-        playing && log "⏸️ ${new:0:7} passed and waits for the session in progress"
     fi
-    playing && return
 
     if ! git merge -q --ff-only "${new}" >> "${LOG}" 2>&1; then
         reject "${new}" "could not be pulled"

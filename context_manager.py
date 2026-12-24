@@ -278,7 +278,18 @@ class ShootyContext:
             'scheduled_for': self.scheduled_for,
             'last_active': dict(self.last_active),
             'reaction_users': {emoji: sorted(ids) for emoji, ids in self.reaction_users.items()},
+            'backup': self._backup and {
+                **self._backup, 'soloq': sorted(user.id for user in self._backup['soloq']),
+                'fullstack': sorted(user.id for user in self._backup['fullstack'])},
         }
+
+    def backup_from(self, saved: Optional[Dict[str, Any]], users: Dict[int, Any]) -> None:
+        """Take the backup from a snapshot. ``users`` are those who are still around."""
+        self._backup = saved and {
+            **{which: {users[uid] for uid in saved[which] if uid in users}
+               for which in ('soloq', 'fullstack')},
+            **{which: {int(uid): value for uid, value in saved[which].items()}
+               for which in ('plus_ones', 'last_active')}}
 
 class ContextManager:
     """Manages all ShootyContext instances and handles persistence"""

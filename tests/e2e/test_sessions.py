@@ -9,21 +9,26 @@ import pytest
 
 import chart_runtime
 import data_manager as dm_module
+import match_view
 import night_recaps
 import player_view
+import rank_ups
+import recap_posts
 import session_card
 import session_view
 from match_card import Panel
+from match_tracker import MatchTracker
 from tests import seasons
-from tests.e2e.fake_discord import GUILD, VOICE, text_of, walk
+from tests.e2e.fake_discord import CHANNEL, GUILD, VOICE, text_of, walk
 from tests.e2e.test_player import picture, private
 from tests.e2e.test_queue import (ALEX, MING, SAM, launch, lines, open_panel, open_queue,  # noqa: F401
                                   server, settled)
 from tests.evenings import Person, history, match
-from tests.matches import FakeArt
+from tests.matches import FakeArt, game
 from valorant_client import valorant_client
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
+RENDER = chart_runtime.render
 US = [Person(MING, 'Ming', 'red0'), Person(ALEX, 'Alex', 'red1')]
 
 
@@ -78,6 +83,44 @@ async def both_in(server):                                   # noqa: F811
     await server.react(ALEX, queue, '👍')
     await server.until(lambda: '**2/5**' in lines(queue), "both are in")
     return queue
+
+
+async def test_a_restart_in_the_middle_of_a_session_loses_nothing(server, playing, monkeypatch):  # noqa: F811
+    """An update may come at any time. A match that ends meanwhile still gets its recap."""
+    latest = []
+    monkeypatch.setattr(valorant_client, 'get_recent_competitive_updates',
+                        AsyncMock(side_effect=lambda *_, **__: latest[:1]))
+    monkeypatch.setattr(valorant_client, 'get_match_details',
+                        AsyncMock(side_effect=lambda name: game('rrb' + 'r' * 11, match_id=name)))
+    monkeypatch.setattr(rank_ups, 'check', AsyncMock(return_value=({}, [])))
+    monkeypatch.setattr(recap_posts, 'RECAP_ROUNDS', False)
+    monkeypatch.setattr(match_view, 'assets', FakeArt())
+
+    async def look(client):
+        """One check for finished matches, by a tracker that just started."""
+        monkeypatch.setattr(chart_runtime, 'render', RENDER)
+        tracker = MatchTracker(client, client.nights)
+        tracker._load_state_from_database()
+        await tracker._check_all_servers()
+        tracker._save_state_to_database()
+
+    def recaps():
+        return [name for post in server.visible() for name in ('match-7', 'match-8')
+                if f'tracker.gg/valorant/match/{name}' in str(post)]
+
+    async with playing() as client:
+        queue = await both_in(server)
+        session = client.contexts.get_context(CHANNEL).current_session_id
+        latest.insert(0, dict(match_id='match-7', started_at=ago(45), rr_change=20))
+        await look(client)
+        assert recaps() == ['match-7']
+    latest.insert(0, dict(match_id='match-8', started_at=ago(5), rr_change=20))
+    for _ in range(2):
+        server.once.clear()             # Discord stops the same post twice for minutes only
+        async with playing() as client:
+            assert client.contexts.get_context(CHANNEL).current_session_id == session
+            await look(client)
+            assert recaps() == ['match-7', 'match-8'] and '**2/5**' in lines(queue)
 
 
 async def test_a_night_is_summed_up_by_itself(server, playing):              # noqa: F811

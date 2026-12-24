@@ -42,8 +42,7 @@ class TestHealthCheckTask:
         with patch('builtins.open', create=True) as mock_open:
             mock_file = MagicMock()
             mock_open.return_value.__enter__.return_value = mock_file
-            with patch.object(bot, 'count_active_sessions', return_value=0):
-                await bot.health_check_task()
+            await bot.health_check_task()
 
             opened = [c.args[0] for c in mock_open.call_args_list]
             assert ".bot_health" in opened
@@ -64,7 +63,7 @@ class TestHealthCheckTask:
 
 
 class TestCountActiveSessions:
-    """Test the active-session counter used to defer auto-updates"""
+    """Test the counter that keeps background work out of the way"""
 
     @pytest.fixture
     def bot(self):
@@ -79,7 +78,7 @@ class TestCountActiveSessions:
         assert bot.count_active_sessions() == 2
 
     def test_with_tracker_counts_only_stacks_in_progress(self, bot):
-        """A queue that never started playing must not wedge the update guard."""
+        """A queue that never started playing must not hold up background work."""
         bot.match_tracker = Mock()
         bot.match_tracker.is_stack_in_progress.side_effect = lambda channel_id, users: users == {'b'}
         assert bot.count_active_sessions() == 1

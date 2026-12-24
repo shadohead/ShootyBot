@@ -21,6 +21,7 @@ import map_brief
 from channel_game import channel_games
 from config import MAP_BRIEFS
 from database import database_manager
+from handlers.reaction_handler import wait_until_party_ready
 from live_store import Live
 from match_squad import MIN_SQUAD
 from recap_posts import channels_for
@@ -87,6 +88,21 @@ class LiveMatches(commands.Cog):
                 await self._started(after)
         except Exception as e:
             log_error("telling about a match that starts", e)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """A match may have started while the bot didn't look, as during a restart."""
+        if not MAP_BRIEFS:
+            return
+        await wait_until_party_ready(self.bot)
+        for member in [member for guild in self.bot.guilds for member in guild.members]:
+            match = None if member.bot else live_game.read(member, self._maps)
+            if match and match.rounds == 0:
+                try:
+                    async with self._lock(member.guild.id):
+                        await self._started(member)
+                except Exception as e:
+                    log_error("telling about a match that started meanwhile", e)
 
     async def _started(self, member: discord.Member) -> None:
         match, guild = live_game.read(member, self._maps), member.guild

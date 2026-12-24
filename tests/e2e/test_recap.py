@@ -188,6 +188,37 @@ async def test_whatever_comes_later_joins_the_recap(server, played, recap, monke
         await server.until(lambda: state['followups'], "the page")
 
 
+async def test_a_rank_up_that_comes_after_a_restart(server, played, recap, monkeypatch):   # noqa: F811
+    """One rank was known in time. The others come while the bot restarts, and later."""
+    match = game('r' * 13, match_id='match-9')
+    answers = [({}, 2), ({MING: 'Gold 2'}, 1), ({ALEX: 'Gold 3'}, 0)]
+
+    async def check(squad, match_id):
+        found, unknown = answers.pop(0)
+        return found, squad[:unknown]
+    async with played() as client:
+        posts = await recap(client, match, check=check)
+        post = server.visible()[-1]
+    for task in posts._background_tasks:
+        task.cancel()                           # it waits for a minute first
+    assert 'ranked up' not in str(post['components'])
+    monkeypatch.setattr(valorant_client, 'get_match_details', AsyncMock(return_value=match))
+    monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
+    for _ in range(2):
+        async with played() as client:
+            monkeypatch.setattr(valorant_client, 'get_match_details', AsyncMock(return_value=match))
+            monkeypatch.setattr(chart_runtime, 'render', RENDER)
+            tracker = match_tracker.MatchTracker(client)
+            tracker.check_interval = 0
+            monkeypatch.setattr(tracker, '_check_all_servers', AsyncMock(side_effect=tracker.stop_tracking))
+            await tracker.start_tracking()
+            while tracker.posts._background_tasks:
+                await asyncio.gather(*tracker.posts._background_tasks)
+        said = str(post['components'])
+        assert 'ranked up to Gold 2' in said and 'ranked up to Gold 3' in said
+        assert not answers                      # the second time there is nothing left to do
+
+
 async def test_a_recap_goes_out_in_words_where_files_are_not_allowed(server, played, recap,  # noqa: F811
                                                                      monkeypatch):
     """All of it, with its buttons, and a late rank-up is put in words too."""
