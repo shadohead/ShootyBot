@@ -277,7 +277,7 @@ class FakeDiscord:
             form = await request.post()
             return json.loads(form['payload_json']), {
                 f.filename: f.file.read() for name, f in form.items() if name.startswith('files[')}
-        return await request.json() if request.can_read_body else None, {}
+        return await request.json() if request.can_read_body else dict(request.query), {}
 
     async def _route(self, method, parts, body, files):
         key = (method, parts[0])
@@ -316,6 +316,11 @@ class FakeDiscord:
             return 201, self.open_thread(int(parts[1]), int(parts[3]), body)
         if method == 'POST':
             return 200, self._create(body, files=files, channel=int(parts[1]))
+        if len(parts) == 3:          # the ones after a message, the newest first
+            there = [m for mid, m in sorted(self.messages.items(), reverse=True)
+                     if mid > int(body['after']) and int(m['channel_id']) == int(parts[1])
+                     and not m['flags'] & EPHEMERAL]
+            return 200, there[-int(body['limit']):]
         message = self.messages.get(int(parts[3]))
         if message is None:
             return 404, {'code': 10008, 'message': 'Unknown Message'}
@@ -572,6 +577,14 @@ class FakeDiscord:
             'content': text, 'embeds': [], 'components': [], 'attachments': [], 'type': 0, 'pinned': False,
             'flags': 0, 'mentions': [], 'mention_roles': [], 'mention_everyone': False, 'tts': False,
             'edited_timestamp': None, 'timestamp': '2026-12-21T00:00:00+00:00'})
+
+    async def shows(self, uid, *activities):
+        """Somebody's Discord shows these activities from now on, and nothing else."""
+        await self.dispatch('PRESENCE_UPDATE', {
+            'user': {'id': str(uid)}, 'guild_id': str(GUILD), 'status': 'online',
+            'activities': [{'type': 0, 'name': 'VALORANT', 'created_at': 1, 'id': 'x', **activity}
+                           for activity in activities],
+            'client_status': {'desktop': 'online'}})
 
     async def react(self, uid, message, emoji, added=True):
         data = {'user_id': str(uid), 'channel_id': str(CHANNEL), 'message_id': message['id'],

@@ -136,7 +136,7 @@ async def test_the_longest_recap_fits_a_message(ranks, monkeypatch):
                          Note('goal', long, "Goal reached", 'good', 1.0, long)) for i in range(5)}
     monkeypatch.setattr('match_recap.coach_recap.notes', AsyncMock(return_value=notes))
     award = Award('clutch', 'Generous donation', f'gave {name} {long}')
-    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who, started: {
+    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, *_: {
         i: (award, award) for i in (None, *squad)})
     monkeypatch.setattr(match_recap, 'someone_to_link', lambda *_: True)
     ranks.return_value = ({k: 'Ascendant 3' for k in range(1, 5)}, [])
@@ -188,7 +188,7 @@ async def test_a_surrendered_match_is_told_as_it_was_played(ranks):
 async def test_the_accolades_are_told_in_words_without_the_picture(ranks, monkeypatch):
     match = game('bbbbb' + 'r' * 13)
     match['players']['all_players'][3]['name'] = '_x_'
-    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who, started: {
+    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, *_: {
         0: (Award('clutch', 'Clutch gene', 'won a 1v3 in round 7', '🧊'),
             Award('casts', 'Utility belt', 'used 40 abilities', '🧰')),
         3: (Award('victim', 'Rent free', '7 kills on *you*', '🏠'),),
@@ -323,6 +323,34 @@ async def test_art_that_takes_too_long_is_done_without(ranks, monkeypatch):
     match, start = game('rrb'), time.monotonic()
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
     assert recap.card and time.monotonic() - start < .9
+
+
+@pytest.mark.parametrize('parties, called', [('aaaaa', '5 stack'), ('aaaab', 'Team'), ('', 'Team')])
+async def test_who_queued_together_is_called_a_stack(ranks, parties, called):
+    match = game('rrbrr')
+    for player, party in zip(match['players']['all_players'], parties):
+        player['party_id'] = party
+    recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
+    assert recap.card.scene.tiles()[-1].name == called
+
+
+async def test_a_card_does_without_the_portraits_nobody_could_load(ranks, monkeypatch):
+    class Faceless(FakeArt):
+        def agent_portrait(self, name):
+            return None if name in ('Jett', 'Sova') else super().agent_portrait(name)
+    whole = await match_recap.build(game('rrbrr'), squad(game('rrbrr'), ('red0', 'Ming')), 'the bot')
+    monkeypatch.setattr(match_view, 'assets', Faceless())
+    recap = await match_recap.build(game('rrbrr'), squad(game('rrbrr'), ('red0', 'Ming')), 'the bot')
+    assert not all(recap.card.scene.art.portraits.values())
+    assert [words for _, words in recap.card.panels] == [words for _, words in whole.card.panels]
+
+
+async def test_everything_on_a_card_is_loaded_before_it_is_drawn(ranks, monkeypatch):
+    """The icon of a gun can be a download, and nobody else could draw meanwhile."""
+    monkeypatch.setattr('highlights.award_icon', MagicMock(side_effect=AssertionError))
+    match = game('rrbrr')
+    recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
+    assert len(recap.card.panels) == 3
 
 
 async def test_the_card_is_drawn_off_the_event_loop(ranks, monkeypatch):

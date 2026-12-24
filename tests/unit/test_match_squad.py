@@ -7,7 +7,7 @@ import pytest
 
 import match_squad
 from database import DatabaseManager
-from match_squad import called, members_in, puuid_of, someone_to_link, teammates
+from match_squad import called, members_in, one_party, puuid_of, someone_to_link, teammates
 from tests.matches import game
 
 
@@ -75,6 +75,19 @@ def test_a_teammate_without_a_name_still_has_one():
     match = game('r')
     match['players']['all_players'][1].update(name='', puuid=None)
     assert called(teammates(match, ours(match, 'red0'))[0]) == 'Unknown'
+
+
+def test_who_queued_together():
+    match = game('r')
+    everyone = match['players']['all_players']
+    team = [p['puuid'] for p in everyone[:5]]
+    assert not one_party(match, team)                       # nothing says so
+    for k, player in enumerate(everyone):
+        player['party_id'] = 'ours' if k < 4 else f'party{k}'
+    assert one_party(match, team[:4]) and not one_party(match, team)
+    everyone[1]['party_id'] = None
+    assert not one_party(match, team[:4]) and one_party(match, team[2:4])
+    assert not one_party(match, ['nobody'])
 
 
 class Person(SimpleNamespace):

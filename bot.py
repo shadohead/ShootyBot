@@ -32,6 +32,7 @@ from stack_view import DYNAMIC_ITEMS as STACK_DYNAMIC_ITEMS
 from trend_view import DYNAMIC_ITEMS as TREND_DYNAMIC_ITEMS
 from utils import log_error
 from valorant_view import DYNAMIC_ITEMS as VALORANT_DYNAMIC_ITEMS
+from year_view import DYNAMIC_ITEMS as YEAR_DYNAMIC_ITEMS
 
 
 class ShootyBot(commands.Bot):
@@ -152,7 +153,7 @@ class ShootyBot(commands.Bot):
             *VALORANT_DYNAMIC_ITEMS, *ACCOUNT_DYNAMIC_ITEMS, *PLAYER_DYNAMIC_ITEMS,
             *GAMES_DYNAMIC_ITEMS, *MATCH_DYNAMIC_ITEMS, *TREND_DYNAMIC_ITEMS,
             *INSIGHT_DYNAMIC_ITEMS, *STACK_DYNAMIC_ITEMS, *REPLAY_DYNAMIC_ITEMS,
-            *COACH_DYNAMIC_ITEMS, *SESSION_DYNAMIC_ITEMS)
+            *COACH_DYNAMIC_ITEMS, *SESSION_DYNAMIC_ITEMS, *YEAR_DYNAMIC_ITEMS)
         # Finish warming the shared Agg renderer before accepting interactions.
         try:
             await chart_runtime.render(warm_up_charts)
@@ -369,6 +370,8 @@ class ShootyBot(commands.Bot):
             "handlers.queue_controls",
             "handlers.history_sync",
             "handlers.replay_jobs",
+            "handlers.year_recaps",
+            "handlers.presence_recorder",
         ]
 
         loaded = 0
