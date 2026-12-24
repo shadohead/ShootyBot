@@ -7,13 +7,14 @@ out already (``sessions``). Blocking: draw through ``chart_runtime``.
 """
 
 from datetime import datetime
+from functools import partial
 from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from canvas import small
+from card_art import face
 from match_card import (BAR, EDGE, FACE, GOLD, HEAD, INDENT, INNER, PAD, ROW, SMALL, THEM, US, WIDTH,
-                        Panel, Spacing, Table, best_of, cells, face, glyph, head, names_from,
-                        panels, row)
+                        Panel, Spacing, Table, best_of, cells, glyph, head, names_from, panels, row)
 from player_card import Gallery, Sheet, rank_badge
 from replay_chart import BG, CHIP, INK2, _mark, _tint
 from sessions import Climb, Game, Member, Night, story, tally
@@ -25,7 +26,6 @@ TILES = 20                      # the most to show
 SQUARE = 46                     # a match in the list of sessions
 LINE = 104                      # a session in it
 ROWS = Spacing(ROW, FACE)
-NAME = 350                      # the least room for a name, and for the rank below it
 
 
 def day(at: datetime) -> str:
@@ -42,7 +42,7 @@ def _badge(sheet: Sheet, won: Optional[bool], x: float, y: float, size: int) -> 
     """A result by colour and by shape."""
     colour = CHIP if won is None else US if won else _tint(THEM, .92)
     sheet.box(x, y, x + size, y + size, colour, 6)
-    mark = glyph({True: "bomb defused", False: "eliminated"}.get(won, ""), round(size * .6))
+    mark = glyph({True: "tick", False: "cross"}.get(won, ""), round(size * .6))
     sheet.paste(mark, x + (size - mark.width) / 2, y + (size - mark.height) / 2)
 
 
@@ -88,19 +88,20 @@ def _games(sheet: Sheet, games: Sequence[Game], art: Gallery) -> None:
     sheet.y += -(-len(games) // across) * (TILE + GAP)
 
 
-def _climb(sheet: Sheet, climb: Optional[Climb], left: float, y: float) -> None:
-    """The rank after the session, and what the session did to it."""
-    if climb is None:
-        return
-    sheet.paste(rank_badge(climb.tier, 42), left - 5, y - 21)
-    left += 44
-    left += sheet.text(left, y, climb.tier, SMALL, bold=True) + 14
-    if climb.rr is not None:
-        tone = "good" if climb.rr > 0 else "bad" if climb.rr else None
-        if tone:
-            _mark(sheet.d, left + 6, y, tone)
-            left += 20
-        sheet.text(left, y, f"{abs(climb.rr)} RR", SMALL)
+def _under(sheet: Sheet, climb: Optional[Climb], came: str, left: float, y: float) -> None:
+    """The rank after the session and what the session did to it, and for how many games
+    somebody ``came`` who wasn't there all the time."""
+    if climb:
+        sheet.paste(rank_badge(climb.tier, 42), left - 5, y - 21)
+        left += 44
+        left += sheet.text(left, y, climb.tier, SMALL, bold=True) + 14
+        if climb.rr is not None:
+            tone = "good" if climb.rr > 0 else "bad" if climb.rr else None
+            if tone:
+                _mark(sheet.d, left + 6, y, tone)
+                left += 20
+            left += sheet.text(left, y, f"{abs(climb.rr)} RR", SMALL) + 24
+    sheet.text(left, y, came, SMALL, INK2)
 
 
 def squads_best(members: Sequence[Member], games: int) -> Dict[str, int]:
@@ -127,24 +128,19 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
     blocks = [(0, round(sheet.y) - GAP)]
     top = blocks[0][1] + EDGE
     sheet.y = top + 14
-    squad = len(night.members) > 1
-    grey = "grey is their usual" if any(m.usual for m in night.members) else ""
     best = squads_best(night.members, len(night.games))
-    rows = [cells(m.line, best) for m in night.members]
-    called = [(names[m.puuid], f"{m.games} game{'s' * (m.games != 1)}"
-               if m.games < len(night.games) else "") for m in night.members]
-    table = Table(sheet.d, names_from(FACE), rows, called, NAME, 32)
-    table.head(sheet.y, squad * ("is best, " + grey if grey else "is best of the squad"))
-    if not squad:
-        sheet.text(PAD, sheet.y, grey.capitalize(), SMALL, INK2)
+    rows = [cells(m.line, best, moved=dict(m.moved)) for m in night.members]
+    table = Table(sheet.d, names_from(sheet.d.look, FACE), rows,
+                  [names[m.puuid] for m in night.members], 32)
+    table.head(sheet.y)
     sheet.y += 22
-    for m, (name, aside), numbers in zip(night.members, called, rows):
+    for m, numbers in zip(night.members, rows):
         y = round(sheet.y)
-        sheet.y = row(sheet.image, sheet.d, y, name, m.agent, table, numbers,
+        came = f"{m.games} game{'s' * (m.games != 1)}" if m.games < len(night.games) else ""
+        sheet.y = row(sheet.image, sheet.d, y, names[m.puuid], m.agent, table, numbers,
                       notes.get(m.puuid, ()), art, ROWS,
-                      lambda left, at, m=m: _climb(sheet, m.climb, left, at),
-                      cells(m.usual, {}) if m.usual else (), aside)
-        if m is mvp and squad:
+                      partial(_under, sheet, m.climb, came) if m.climb or came else None)
+        if m is mvp and len(night.members) > 1:
             _crown(sheet, y)
         blocks.append((top, sheet.y - ROWS.gap))
         top = sheet.y

@@ -17,11 +17,13 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import discord
 
 import chart_runtime
+from card_art import Art
 from coach_recap import Note
 from match_awards import accolades
-from match_card import Art, Scene, described, in_words, printable, render_card
+from match_card import Scene, described, in_words, printable, render_card
 from match_facts import Facts, Flow, flow, support, together
 from match_page import VIEWS, Page, render_view
+from match_squad import one_party
 from replay_assets import assets
 from replay_view import _card, _plain, _tell
 from round_replay import build
@@ -105,15 +107,16 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
               or facts.agent[i] for i, puuid in enumerate(puuids)}
     metadata = match.get("metadata") or {}
     started = parse_henrik_timestamp(metadata.get("game_start"))
-    art = await _collect(Art(replay["map"], facts.agent[squad[0]],
-                             [facts.agent[i] for i in squad]))
+    earned = accolades(facts, team, squad, called.get, started and started.astimezone(_timezone()))
+    agents = [facts.agent[i] for i in squad]
+    art = await _collect(Art(replay["map"], agents, agents,
+                             [award.key for theirs in earned.values() for award in theirs]))
     return await _drawn(Scene(
-        facts, flow(replay, team), squad, called,
-        accolades(facts, team, squad, called.get, started and started.astimezone(_timezone())),
+        facts, flow(replay, team), squad, called, earned,
         {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art,
         {i: support(facts, i) for i in squad} if facts.kills_known else {},
         together(facts, team), together(facts, next((t for t in facts.team if t != team), None)),
-        kind(metadata)), puuids, ranks)
+        kind(metadata), party=one_party(match, [puuids[i] for i in squad])), puuids, ranks)
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],

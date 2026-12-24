@@ -25,6 +25,7 @@ GAP = timedelta(hours=5)            # between the starts of two matches of a nig
 ROUND = timedelta(seconds=100)      # what a round takes, buying included
 FULL_PARTY = 3                      # linked teammates whose party was always five in the data
 MOST = 10                           # players on a card
+COMPARED = ("acs", "hs", "kast")    # with a player's usual
 
 Row = Dict[str, Any]
 
@@ -162,8 +163,8 @@ class Member(NamedTuple):
     agent: str                      # played most
     games: int
     line: Line
-    usual: Optional[Line]           # in as many rounds
     climb: Optional[Climb] = None
+    moved: Tuple[Tuple[str, int], ...] = ()     # numbers far above (1) or below (-1) their usual
 
 
 class Night(NamedTuple):
@@ -177,28 +178,17 @@ def _total(rows: Iterable[Row], field: str) -> float:
     return sum(coach._sum(r, field) for r in rows)
 
 
-def line(rows: Sequence[Row], rounds: Optional[int] = None) -> Line:
-    """Several games as one scoreboard line, or what they would come to in so
-    many ``rounds``."""
-    played = _total(rows, "rounds_played")
-    scale = rounds / played if rounds else 1
-
+def line(rows: Sequence[Row]) -> Line:
+    """Several games as one scoreboard line."""
     def total(field: str) -> int:
-        return round(_total(rows, field) * scale)
+        return round(_total(rows, field))
 
     def share(key: str) -> Optional[int]:
         value = coach.value(key, rows)
         return None if value is None else round(value)
     return Line(total("kills"), total("deaths"), total("assists"),
-                round(_total(rows, "score") / played), share("adr"), share("hs"),
+                share("acs"), share("adr"), share("hs"),
                 share("kast"), None, None, None)
-
-
-def usual_line(history: Sequence[Row], first: Row, rounds: int) -> Optional[Line]:
-    """A player's usual in so many rounds, from their games before ``first``."""
-    before = [r for r in history if coach.started(r) < coach.started(first)]
-    before = before[-coach.BASELINE_GAMES:]
-    return line(before, rounds) if len(before) >= coach.MIN_USUAL_GAMES else None
 
 
 def _row_of(facts: Facts, i: int) -> Optional[Row]:
@@ -258,10 +248,13 @@ def _ranked(tier: Optional[str]) -> bool:
 
 
 def member(user: Optional[int], puuid: str, name: Optional[str], rows: Sequence[Row],
-           history: Sequence[Row] = ()) -> Member:
+           history: Sequence[Row] = (), role_of: coach.RoleOf = lambda agent: None) -> Member:
+    """What somebody did in ``rows``, next to the games before the first of them."""
     agent = Counter(r.get("agent") or "?" for r in rows).most_common(1)[0][0]
-    usual = usual_line(history, rows[0], _total(rows, "rounds_played")) if history else None
-    return Member(user, puuid, name or agent, agent, len(rows), line(rows), usual)
+    before = [r for r in history if coach.started(r) < coach.started(rows[0])]
+    moved = ((key, coach.moved(key, rows, before, role_of)) for key in COMPARED)
+    return Member(user, puuid, name or agent, agent, len(rows), line(rows),
+                  moved=tuple((key, way) for key, way in moved if way))
 
 
 def ranked(members: Iterable[Member], games: int) -> Tuple[Member, ...]:

@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from io import BytesIO
 from pathlib import Path
@@ -125,6 +126,7 @@ class Assets:
         self._folder = folder
         self._get = get
         self._index = None
+        self._looking = threading.Lock()    # several pictures are loaded at the same time
         self._tried = 0.0
         self._images = {}
         self._failed = {}
@@ -197,6 +199,10 @@ class Assets:
 
     def _find(self, kind, name):
         """Look a name up, refreshing the index once when it is new to us."""
+        with self._looking:
+            return self._entry(kind, name)
+
+    def _entry(self, kind, name):
         if self._index is None:
             try:
                 self._index = json.loads((self.folder / "index.json").read_text())
@@ -219,8 +225,9 @@ class Assets:
         return found
 
     def _image(self, kind, entry, pixels):
-        """The cached picture: ``pixels`` square, shrunk to fit when ``pixels``
-        is a (width, height), or cut to what is drawn on it when it is None."""
+        """The cached picture: ``pixels`` square, without its empty edges and
+        shrunk to fit when ``pixels`` is a (width, height), or only without them
+        when it is None."""
         from PIL import Image
         name = f"{kind}-{entry['uuid']}.png"
         if name in self._images:
@@ -237,11 +244,12 @@ class Assets:
                     raise ValueError(f"unexpected image host {url.hostname}")
                 image = Image.open(BytesIO(self._get(entry["url"], MAX_IMAGE_BYTES)))
                 image = image.convert("RGBA")
-                if isinstance(pixels, tuple):
-                    image.thumbnail(pixels, Image.LANCZOS)
+                if isinstance(pixels, int):
+                    image = image.resize((pixels, pixels), Image.LANCZOS)
                 else:
-                    image = (image.resize((pixels, pixels), Image.LANCZOS) if pixels
-                             else image.crop(image.getbbox()))
+                    image = image.crop(image.getbbox())
+                    if pixels:
+                        image.thumbnail(pixels, Image.LANCZOS)
                 buffer = BytesIO()
                 image.save(buffer, "PNG")
                 self._write(name, buffer.getvalue())

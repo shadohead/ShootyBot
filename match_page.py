@@ -15,10 +15,12 @@ from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional
 
 from canvas import Canvas
-from match_card import (GOLD, PAD, SMALL, STRIP, WIDTH, Art, Columns, face, rounds_strip)
+from card_art import Art, face
+from match_card import GOLD, PAD, SMALL, WIDTH
 from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesis, support, together)
 from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tint)
 from round_replay import KEY_WEIGHT, SWING_LEAD, Story, key_rounds
+from round_strip import NUMBERS, TWO_ROWS, Columns, two_rows
 
 VIEWS = {"scores": "Scores", "duels": "Duels", "rounds": "Rounds", "team": "Team"}
 INNER = WIDTH - 2 * PAD
@@ -143,7 +145,7 @@ def _scores(page: Page) -> BytesIO:
             joined(1000, y, ((line.first_kills, "first_kills"), (line.first_deaths, None)))
             sheet.y += 90
         sheet.y += 18
-    sheet.note("Gold: best of the match. FK/FD: first kills and first deaths.")
+    sheet.note("FK/FD: first kills and first deaths.")
     return sheet.save()
 
 
@@ -225,7 +227,7 @@ def _duels(page: Page) -> BytesIO:
 def _rounds(page: Page) -> BytesIO:
     sheet, facts, played = _Sheet(), page.facts, page.played
     replay, d = facts.replay, sheet.d
-    columns = Columns(played)
+    columns = Columns(played, PAD, WIDTH - PAD)
     middles = [columns.middle(n) for n in range(1, facts.rounds + 1)]
     end = columns.starts[-1] + columns.tile
     us = facts.team[page.ours[0]]
@@ -255,8 +257,8 @@ def _rounds(page: Page) -> BytesIO:
     sheet.y += tall + 60
 
     told = [s for s in key_rounds(page.stories, MOMENTS) if s.weight >= KEY_WEIGHT]
-    rounds_strip(sheet.image, d, replay, played, sheet.y, columns, [s.number for s in told])
-    sheet.y += STRIP + 14 + 30 * bool(told)
+    two_rows(sheet.image, d, replay, played, sheet.y, columns, [s.number for s in told])
+    sheet.y += TWO_ROWS + 34 + NUMBERS * bool(told)
 
     # Whose first kill it was, under the round it belongs to
     openings = {k.round: facts.team[k.killer] == us for k in facts.kills if k.opening}

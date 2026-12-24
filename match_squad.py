@@ -47,6 +47,13 @@ def members_in(guild: discord.Guild, match: Dict[str, Any]) -> List[Dict[str, An
     return sorted(found, key=lambda dm: order.index(dm['account']['puuid']))
 
 
+def one_party(match: Dict[str, Any], puuids: Iterable[str]) -> bool:
+    """Whether these players queued together, as far as the match says."""
+    puuids = set(puuids)
+    parties = {p.get('party_id') for p in _players(match) if p.get('puuid') in puuids}
+    return len(parties) == 1 and all(parties)
+
+
 def puuid_of(player: Dict[str, Any]) -> Optional[str]:
     return ((player.get('account') or {}).get('puuid')
             or (player.get('player_data') or {}).get('puuid'))
