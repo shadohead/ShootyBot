@@ -10,7 +10,7 @@ from typing import Sequence, Tuple
 
 from canvas import Look
 from replay_chart import _font
-from replay_ground import BG, CELL, SIZE, Ground
+from replay_ground import CELL, SIZE, Ground
 
 OWN = (74, 201, 176)            # teal, as nothing else on a map is
 FINER = 3                       # it is drawn this much larger, for smooth edges
@@ -23,16 +23,18 @@ class Scene:
     """The part of the map that matters, ``size`` in the layout, and what is put on it."""
 
     def __init__(self, ground: Ground, look: Look, size: int, around: Sequence[Point]) -> None:
-        from PIL import ImageOps
         self.ground, self.look, self.size = ground, look, size
         (left, top), (right, bottom) = (tuple(f(v) for v in zip(*map(ground.pixel, around)))
                                         for f in (min, max))
         self.shown = min(max(right - left, bottom - top, _LEAST_SHOWN * SIZE) + 2 * _ROOM, SIZE)
         self.corner = tuple(min(max((low + high - self.shown) / 2, 0), SIZE - self.shown)
                             for low, high in ((left, right), (top, bottom)))
+        # Without the colours of its own: here only what is marked has one.
+        from PIL import Image, ImageOps
+        dark = Image.new("RGB", (1, 1), look.ground).convert("L").getpixel((0, 0))
         plain = ground.view(*self.corner, self.shown, size * FINER).convert("L")
         self.image = ImageOps.colorize(plain, look.ground, look.tint(look.ink, .62),
-                                       blackpoint=BG[0], whitepoint=140)
+                                       blackpoint=dark, whitepoint=140)
 
     def at(self, art: Point) -> Tuple[float, float]:
         """Art pixels to places on it, in the layout."""

@@ -4,7 +4,7 @@ import pytest
 from PIL import Image, ImageChops
 
 import round_strip
-from canvas import Canvas, Look, Navy, real
+from canvas import Canvas, Look, real
 from match_card import EDGE, HEAD, PAD, TALLEST, WIDTH
 from match_facts import flow
 from replay_chart import THEM, US
@@ -25,7 +25,7 @@ def played(results, half=12, endings=()):
     return replay, flow(replay, "red")
 
 
-def rows(*match, look=Navy()):
+def rows(*match, look=Look()):
     canvas = Canvas(WIDTH, TALLEST, look)
     return halves(canvas, canvas.d, *played(*match), HEAD + 8, WIDTH - look.margin)
 
@@ -34,7 +34,7 @@ def tiles(monkeypatch, *match):
     """Every tile as (place, colour, whether it's the upper corner that is off), and all marks."""
     seen, marks = [], []
 
-    class Noting(Navy):
+    class Noting(Look):
         def box(self, d, place, colour, kind="row", more=0, upper=False):
             seen.append((place, colour, upper))
     monkeypatch.setattr(round_strip, "mark", lambda *how: marks.append(how[0]) or mark(*how))
@@ -69,7 +69,7 @@ def test_a_round_says_who_won_by_more_than_its_colour(monkeypatch):
 def test_an_ending_nobody_knows_leaves_a_plain_tile(monkeypatch):
     seen, marks = tiles(monkeypatch, "rrbr-r", 12, (
         "eliminated", "Something new", None, "bomb detonated", "eliminated", "round timer expired"))
-    assert [colour for _, colour, _ in seen] == [US, US, THEM, US, Navy.empty, US]
+    assert [colour for _, colour, _ in seen] == [US, US, THEM, US, Look.empty, US]
     assert marks == ["eliminated", "bomb detonated", "round timer expired"]
 
 
@@ -81,7 +81,7 @@ def test_every_half_has_a_row_unless_all_fit_in_one(monkeypatch, results, half, 
     assert len(seen) == len(results)
     assert len({place[1] for place, *_ in seen}) == count
     for (left, top, right, bottom), *_ in seen:
-        assert Navy.margin < left < right <= WIDTH - Navy.margin + .01 and bottom - top == ROW
+        assert Look.margin < left < right <= WIDTH - Look.margin + .01 and bottom - top == ROW
     # Even gaps within a row, and the same width everywhere.
     assert max(p[2] - p[0] for p, *_ in seen) - min(p[2] - p[0] for p, *_ in seen) < .01
     for (a, *_), (b, *_) in zip(seen, seen[1:]):
@@ -98,7 +98,7 @@ def test_each_part_has_its_score(monkeypatch):
 
 def test_a_match_without_rounds_has_no_rows():
     replay, _ = played("r")
-    canvas = Canvas(WIDTH, 400, Navy())
+    canvas = Canvas(WIDTH, 400)
     nothing = {**replay, "rounds": []}
     assert halves(canvas, canvas.d, nothing, flow(nothing, "red"), 300, WIDTH) == 300
 
@@ -113,6 +113,6 @@ def test_columns_keep_inside_the_picture_whatever_their_number(monkeypatch):
         assert columns.starts == sorted(columns.starts) and columns.tile > 8
 
         def draw():
-            canvas = Canvas(WIDTH, 400, Look())
+            canvas = Canvas(WIDTH, 400)
             two_rows(canvas, canvas.d, replay, told, 20, columns, range(1, n + 1))
         check_words(monkeypatch, draw)

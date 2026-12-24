@@ -15,7 +15,7 @@ import match_card
 import match_page
 import round_strip
 import win_chance
-from canvas import Canvas, Look, Navy, real
+from canvas import Canvas, Look, real
 from card_art import Art
 from coach_recap import Note
 from match_awards import accolades
@@ -176,7 +176,7 @@ def test_a_panel_has_everything_of_its_blocks_and_nothing_of_the_others():
     colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
     image, blocks = Canvas(WIDTH, 1500), [(0, 500), (520, 1000), (1010, 1490)]
     for colour, (top, bottom) in zip(colours, blocks):
-        image.d.rounded_rectangle((0, top, WIDTH, bottom - 1), 0, fill=colour)
+        image.d.cut_rectangle((0, top, WIDTH, bottom - 1), 0, colour)
     first, *others = [Image.open(BytesIO(p.picture)).convert("RGB") for p in panels(image, blocks)]
     edge = match_card.EDGE
 
@@ -369,7 +369,7 @@ def test_a_name_that_is_too_long_is_thin_before_it_is_cut(monkeypatch):
         return any(name in line for line in shown(monkeypatch, page))
     d, made = table(["W" * 32], (18, 13, 4, 212, 18, 73))
     assert all(b[0] - a[1] >= match_card.LEAST - .01 for a, b in zip(made.boxes, made.boxes[1:]))
-    thin = "mmmmmmmmmmmmmM"
+    thin = "mmmmmmmmmmmmmmM"
     assert d.textlength(thin, font=match_card._font(SMALL, True)) > made.room
     assert drawn(thin) and not drawn("W" * 32)
 
@@ -397,7 +397,7 @@ def test_an_arrow_hangs_behind_its_number(monkeypatch):
 def test_openings_is_only_shortened_when_the_names_need_the_room():
     numbers = (18, 13, 4, 212, 18, 73)
     assert table(("Al", "Bo"), numbers)[1].headings[4] == "Openings"
-    assert table(("Al", "WanderingMammoth"), numbers)[1].headings[4] == "Opens"
+    assert table(("Al", "M" * 16), numbers)[1].headings[4] == "Opens"
 
 
 def test_a_rank_goes_in_front_of_a_coachs_line_that_leaves_room_for_it(monkeypatch):
@@ -418,8 +418,7 @@ def test_nothing_on_the_result_and_the_scoreboard_is_too_small_to_read(monkeypat
     assert len(texts) > 50 and min(text.size for text in texts if text.words) >= SMALL
 
 
-def test_the_look_of_a_recap_is_in_one_place(monkeypatch):
-    """The ground, the corners and the headings of a recap can all be changed there."""
+def test_a_recap_is_drawn_with_the_look_of_its_canvas(monkeypatch):
     class Other(Look):
         ground, margin = (15, 25, 60), 30
         boxes, headings, faces = [], [], []
@@ -436,8 +435,7 @@ def test_the_look_of_a_recap_is_in_one_place(monkeypatch):
             self.headings.append(words)
             return super().heading(d, at, words, *args, **kwargs)
     page = telling(game("rrbrrb"))
-    assert isinstance(match_card.RECAP, Navy)
-    monkeypatch.setattr(match_card, "RECAP", Other())
+    monkeypatch.setattr(match_card, "Canvas", lambda wide, tall, look=Other(): Canvas(wide, tall, look))
     for picture in (picture.convert("RGB") for picture in pictures(page)):
         near = picture.getpixel((5, picture.height - 5))
         assert max(abs(a - b) for a, b in zip(near, Other.ground)) < 6
@@ -548,7 +546,7 @@ def test_the_painting_and_the_portrait_are_on_the_card():
     with_art = pictures(page)[0].convert("RGB")
     without = pictures(telling(game("rrb"), art=False))[0].convert("RGB")
     corner = real((WIDTH - 60, 40))
-    near = [abs(a - b) for a, b in zip(without.getpixel(corner), match_card.RECAP.ground)]
+    near = [abs(a - b) for a, b in zip(without.getpixel(corner), Look.ground)]
     assert max(near) < 6 and with_art.getpixel(corner)[1] > without.getpixel(corner)[1] + 10
     assert with_art.getpixel(real((WIDTH - 190, 120)))[0] > 150
 

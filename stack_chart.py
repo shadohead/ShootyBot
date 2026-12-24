@@ -3,28 +3,28 @@
 One renderer per view, built on ``insight_chart``'s scaffolding so a stack
 chart reads exactly like an insights chart: the title states the finding,
 every bar chart is the same list (name on the left, thin bar, value at the
-tip, supporting numbers in aligned columns), blue is the measured thing and
-gray is context or too few games to trust. Each renderer returns a PNG
-``BytesIO`` or ``None``, and is blocking - run it in an executor.
+tip, supporting numbers in aligned columns), blue is the measured thing,
+gray is context, and a row that is gray as a whole has too few games to trust.
+Each renderer returns a PNG ``BytesIO`` or ``None``, and is blocking - run it
+in an executor.
 """
 
 import io
-import math
 from typing import Dict, Optional, Sequence
 
 import insight_chart
 import insights
-from insight_chart import (_BIG_EFFECT, _BLUE, _NEUTRAL, _NO_EFFECT, _RED, _bar, _column, _legend,
-                           _reference_line, _render,
-                           _row_axes, _row_label, _tip_label)
+import palette
+from insight_chart import (_BLUE, _CARD, _NEUTRAL, GapRow, _bar, _card, _column, _games,
+                           _reference_line, _render, _row_axes, _row_label, _tip_label)
 from insights import Group
 from stack_insights import MemberCompare, MemberImpact, MemberTrend, PairResult
-from trend_chart import (_AXIS, _GRID, _SURFACE, _TEXT, _TEXT_SECONDARY,
-                         _tick_decimals, _tick_label)
+from trend_chart import _AXIS, _TEXT, _TEXT_SECONDARY, _date_axis, _tick_decimals, _tick_label
 from trends import STATS, format_value
 
 # Other members' lines behind each strip: visible, but never competing.
-_CONTEXT_LINE = '#3d4148'
+_CONTEXT_LINE = palette.css(palette.tint(palette.FAINT, .3, palette.CARD))
+_MARKED = 30                    # points of a line that still get a dot each
 
 _WIN = STATS['win']
 
@@ -73,13 +73,11 @@ def render_duos(pairs: Sequence[PairResult], names: Dict[int, str], title: str,
     if not shown:
         return None
     pitch = 0.44
-    rows_height = len(shown) * pitch
-    thin = [p for p in shown if p.games < min_games]
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=2.55, bottom=0.25, width=3.0)
+        ax = _row_axes(fig, len(shown), pitch, left=2.75, bottom=0.18, width=2.8)
         rates = [p.win_rate for p in shown]
-        ax.set_xlim(0, max(rates + [1]) * 1.22)
+        ax.set_xlim(0, max(rates + [1]) * 1.28)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
         baseline = shown[0].baseline
         if baseline is not None:
@@ -87,23 +85,18 @@ def render_duos(pairs: Sequence[PairResult], names: Dict[int, str], title: str,
         _column(ax, 1.25, None, 'vs average', header=True)
         _column(ax, 2.05, None, 'games', header=True)
         for i, pair in enumerate(shown):
-            y = len(shown) - 1 - i
-            _bar(ax, 0, pair.win_rate, y,
-                 _NEUTRAL if pair in thin else _BLUE, thickness=34)
-            _tip_label(ax, pair.win_rate, y, format_value(_WIN, pair.win_rate))
-            _row_label(ax, y, f"{names.get(pair.a, '?')} + {names.get(pair.b, '?')}")
-            if pair in thin:
+            y, thin = len(shown) - 1 - i, pair.games < min_games
+            ink = _TEXT_SECONDARY if thin else _TEXT
+            _bar(ax, 0, pair.win_rate, y, _NEUTRAL if thin else _BLUE, thickness=34)
+            _tip_label(ax, pair.win_rate, y, format_value(_WIN, pair.win_rate), color=ink)
+            _row_label(ax, y, f"{names.get(pair.a, '?')} + {names.get(pair.b, '?')}", color=ink)
+            if thin:
                 _muted_delta_column(ax, 1.25, y, 'win', pair.delta)
             else:
                 _delta_column(ax, 1.25, y, 'win', pair.delta, pair.baseline)
-            _column(ax, 2.05, y, str(pair.games), color=_TEXT_SECONDARY)
-        if thin:
-            _legend(fig, [(_BLUE, f"{min_games} or more games"),
-                          (_NEUTRAL, f"under {min_games} games: too few to trust")],
-                    bottom=0.25 + rows_height + 0.42)
+            _games(ax, 2.05, y, pair.games, thin)
 
-    return _render(draw, title, subtitle,
-                   body_height=0.25 + rows_height + (0.78 if thin else 0.42))
+    return _render(draw, title, subtitle, body_height=0.18 + len(shown) * pitch + 0.42)
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +111,7 @@ def render_compare(compares: Sequence[MemberCompare], names: Dict[int, str],
     Unlike the warm-up chart every row shares one scale: it is the same stat
     for everyone, so bar lengths compare members as well as sides. A member
     with under ``min_games`` eligible games on either side is muted: both
-    bars gray and the change uncoloured, so one game cannot read as a rise.
+    bars gray and no change, so one game cannot read as a rise.
     """
     shown = [c for c in compares
              if c.with_stack is not None and c.without_stack is not None]
@@ -126,38 +119,32 @@ def render_compare(compares: Sequence[MemberCompare], names: Dict[int, str],
         return None
     stat = STATS[stat_key]
     pitch = 0.8
-    rows_height = len(shown) * pitch
-    thin = [c for c in shown
-            if c.with_games < min_games or c.without_games < min_games]
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=1.95, bottom=0.2, width=4.0)
+        ax = _row_axes(fig, len(shown), pitch, left=1.95, bottom=0.18, width=4.0)
         values = [v for c in shown for v in (c.with_stack, c.without_stack)]
         lo, hi = min(values + [0]), max(values + [0])
         span = (hi - lo) or 1
-        ax.set_xlim(lo - (span * 0.2 if lo < 0 else 0), hi + span * 0.2)
+        room = span * 0.36          # for the value and what its bar is
+        ax.set_xlim(lo - (room if lo < 0 else 0), hi + room)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        _column(ax, 1.75, None, 'with vs without', header=True)
+        _column(ax, 1.65, None, 'difference', header=True)
         for i, compare in enumerate(shown):
             y = len(shown) - 1 - i
-            with_color = _NEUTRAL if compare in thin else _BLUE
-            for value, offset, color in ((compare.with_stack, 0.2, with_color),
-                                         (compare.without_stack, -0.2, _NEUTRAL)):
+            thin = min(compare.with_games, compare.without_games) < min_games
+            ink = _TEXT_SECONDARY if thin else _TEXT
+            for value, offset, color, what in (
+                    (compare.with_stack, 0.2, _NEUTRAL if thin else _BLUE, 'with'),
+                    (compare.without_stack, -0.2, _NEUTRAL, 'without')):
                 _bar(ax, 0, value, y + offset, color, thickness=30)
-                _tip_label(ax, value, y + offset, format_value(stat, value),
-                           bold=color == _BLUE)
-            _row_label(ax, y, names.get(compare.member_id, '?'))
-            if compare in thin:
-                _muted_delta_column(ax, 1.75, y, stat_key, compare.delta)
+                _tip_label(ax, value, y + offset, format_value(stat, value), what, ink)
+            _row_label(ax, y, names.get(compare.member_id, '?'), color=ink)
+            if thin:
+                _column(ax, 1.65, y, 'too few games', color=_TEXT_SECONDARY)
             else:
-                _delta_column(ax, 1.75, y, stat_key, compare.delta,
-                              compare.without_stack)
-        entries = [(_BLUE, 'with the stack'), (_NEUTRAL, 'without the stack')]
-        if thin:
-            entries.append((_NEUTRAL, f"under {min_games} games a side: too few"))
-        _legend(fig, entries, bottom=0.2 + rows_height + 0.4)
+                _delta_column(ax, 1.65, y, stat_key, compare.delta, compare.without_stack)
 
-    return _render(draw, title, subtitle, body_height=0.2 + rows_height + 0.75)
+    return _render(draw, title, subtitle, body_height=0.18 + len(shown) * pitch + 0.42)
 
 
 # ---------------------------------------------------------------------------
@@ -168,75 +155,11 @@ def render_impact(impacts: Sequence[MemberImpact], names: Dict[int, str],
                   stat_key: str, title: str,
                   subtitle: str = '') -> Optional[io.BytesIO]:
     """Each member ranked by how far apart their stat is in wins and losses."""
-    shown = list(impacts)
-    if not shown:
-        return None
     stat = STATS[stat_key]
-    pitch = 0.44
-    rows_height = len(shown) * pitch
-
-    def mixed_of(impact: MemberImpact) -> bool:
-        return insights.directions_disagree(impact.effect, impact.gap, stat)
-
-    def color_of(impact: MemberImpact) -> str:
-        # A mixed member's pooled columns point the other way, so they get
-        # no directional colour: gray, with the row labelled "(mixed)".
-        if mixed_of(impact) or abs(impact.effect) < _NO_EFFECT:
-            return _NEUTRAL
-        return _BLUE if impact.effect > 0 else _RED
-
-    def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=2.0, bottom=0.62, width=2.75)
-        # Complete separation has no finite effect, so it stays out of the
-        # scale maths and is labelled in words instead of drawn as a bar.
-        effects = [i.effect for i in shown if not math.isinf(i.effect)] or [0.0]
-        hi = max(max(effects) * 1.06, _BIG_EFFECT * 1.25)
-        lo = min(min(effects) * 1.06, 0)
-        ax.set_xlim(lo, hi)
-        for x in (_BIG_EFFECT, -_BIG_EFFECT):
-            if lo < x < hi:
-                ax.axvline(x, color=_GRID, linewidth=1, zorder=1)
-                ax.annotate('big gap', xy=(x, 1), xycoords=('data', 'axes fraction'),
-                            xytext=(0, 6), textcoords='offset points',
-                            color=_TEXT_SECONDARY, fontsize=10, ha='center', va='bottom')
-        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        ax.annotate("longer bar = bigger gap between stack wins and losses",
-                    xy=(0.5, 0), xycoords='axes fraction', xytext=(0, -9),
-                    textcoords='offset points', color=_TEXT_SECONDARY, fontsize=10,
-                    ha='center', va='top')
-
-        _column(ax, 1.15, None, 'in wins', header=True)
-        _column(ax, 2.35, None, 'in losses', header=True)
-        for i, impact in enumerate(shown):
-            y = len(shown) - 1 - i
-            if impact.separated:
-                ax.annotate('completely separates', xy=(0, y),
-                            xytext=(7 if impact.effect > 0 else -7, 0),
-                            textcoords='offset points',
-                            color=_BLUE if impact.effect > 0 else _RED,
-                            fontsize=10.5, fontweight='bold',
-                            ha='left' if impact.effect > 0 else 'right',
-                            va='center', zorder=6)
-            else:
-                _bar(ax, 0, impact.effect, y, color_of(impact), thickness=34)
-            name = names.get(impact.member_id, '?')
-            _row_label(ax, y, f"{name} (mixed)" if mixed_of(impact) else name)
-            _column(ax, 1.15, y, format_value(stat, impact.in_wins))
-            _column(ax, 2.35, y, format_value(stat, impact.in_losses),
-                    color=_TEXT_SECONDARY)
-
-        if mixed:
-            neutral = ('mixed / about the same'
-                       if any(mixed_of(i) for i in shown) else 'about the same')
-            _legend(fig, [(color, label) for color, label in (
-                (_BLUE, 'higher in stack wins'), (_RED, 'higher in stack losses'),
-                (_NEUTRAL, neutral)) if color in colors],
-                bottom=0.62 + rows_height + 0.42)
-
-    colors = {color_of(i) for i in shown}
-    mixed = colors != {_BLUE}
-    return _render(draw, title, subtitle,
-                   body_height=0.62 + rows_height + (0.78 if mixed else 0.42))
+    return insight_chart.render_gaps([GapRow(
+        names.get(i.member_id, '?'), i.effect, insights.directions_disagree(i.effect, i.gap, stat),
+        format_value(stat, i.in_wins), format_value(stat, i.in_losses)) for i in impacts],
+        title, subtitle)
 
 
 # ---------------------------------------------------------------------------
@@ -259,11 +182,10 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
     if not shown:
         return None
     stat = STATS[stat_key]
-    panel, gap = 0.62, 0.36           # inches: strip height, room for the name
+    panel, gap = 0.62, 0.42           # inches: strip height, room for the name
     pitch = panel + gap
     bottom = 0.5                      # date labels under the last strip
-    body = bottom + pitch * len(shown) + 0.1
-    left, width = 1.0, 4.85
+    left, width = 0.95, 4.7
 
     all_x = [p[0] for t in shown for p in t.points]
     values = [p[1] for t in shown for p in t.points]
@@ -287,21 +209,17 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
         for index, trend in enumerate(shown):
             y_inches = bottom + pitch * (len(shown) - 1 - index)
             ax = insight_chart._axes(fig, left, y_inches, width, panel)
+            _card(ax, y_inches - 0.06, y_inches + pitch - 0.115)
             ax.set_xlim(x0 - margin, x1 + margin)
             ax.set_ylim(y_lo, y_hi)
-            ax.grid(axis='y', color=_GRID, linewidth=0.8)
+            ax.grid(axis='y', color=_AXIS, linewidth=0.8)
             ax.yaxis.set_major_locator(MaxNLocator(nbins=2, min_n_ticks=2))
             decimals = _tick_decimals(ax.get_yticks())
             ax.yaxis.set_major_formatter(
                 FuncFormatter(lambda v, _: _tick_label(stat, v, decimals)))
             ax.tick_params(axis='y', labelsize=9)
-            ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=6))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %-d'))
-            if index == len(shown) - 1:
-                ax.spines['bottom'].set_visible(True)
-                ax.spines['bottom'].set_color(_AXIS)
-            else:
-                ax.tick_params(axis='x', labelbottom=False)
+            _date_axis(ax, 6)
+            ax.tick_params(axis='x', labelbottom=index == len(shown) - 1, pad=11)
             if stat.signed:
                 ax.axhline(0, color=_AXIS, linewidth=1.0, zorder=1)
 
@@ -316,13 +234,13 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
             # drawn gray so a game or two cannot read as a standing.
             line_color = _NEUTRAL if trend.games < min_games else _BLUE
             ax.plot(xs, ys, color=line_color, linewidth=2.4, zorder=4,
-                    marker='o', markersize=4.5, markeredgecolor=_SURFACE,
-                    markeredgewidth=1.0, solid_capstyle='round')
+                    marker='o' if len(xs) <= _MARKED else None, markersize=4.5,
+                    markeredgecolor=_CARD, markeredgewidth=1.0, solid_capstyle='round')
             ax.scatter([xs[-1]], [ys[-1]], s=46, color=line_color,
-                       edgecolors=_SURFACE, linewidths=1.6, zorder=5)
+                       edgecolors=_CARD, linewidths=1.6, zorder=5)
 
             ax.annotate(names.get(trend.member_id, '?'), xy=(0, 1),
-                        xycoords='axes fraction', xytext=(0, 5),
+                        xycoords='axes fraction', xytext=((0.31 - left) * 72, 5),
                         textcoords='offset points', color=_TEXT, fontsize=11.5,
                         fontweight='bold', ha='left', va='bottom')
             y_mid = (y_lo + y_hi) / 2
@@ -339,19 +257,12 @@ def render_trend(member_trends: Sequence[MemberTrend], names: Dict[int, str],
                 _column(ax, 1.9, None, f"vs {window} before" if window else 'vs before',
                         header=True)
 
-    return _render(draw, title, subtitle, body_height=body)
+    return _render(draw, title, subtitle, body_height=bottom + pitch * len(shown) + 0.24)
+
 
 # ---------------------------------------------------------------------------
-# Team shapes and possible lurks: the same list, gray below evidence gates
+# Team shapes and possible lurks: the same list, gray below the evidence gates
 # ---------------------------------------------------------------------------
-
-_LIMITED = 'limited data: counts only'
-
-
-def _footnote(fig, text: str) -> None:
-    fig.text(0.32 / fig.get_size_inches()[0], 0.16 / fig.get_size_inches()[1], text,
-             color=_TEXT_SECONDARY, fontsize=9.5, ha='left', va='bottom')
-
 
 def render_setups(rows, title: str = 'Team shape at first contact',
                   subtitle: str = '') -> Optional[io.BytesIO]:
@@ -369,89 +280,64 @@ def render_setups(rows, title: str = 'Team shape at first contact',
             layout.append(side.capitalize())
             layout.extend(side_rows)
     pitch = 0.62
-    bottom = 0.6
-    height = len(layout) * pitch
-    gray = any(not r['sufficient'] for r in rows)
-    keyed = gray and any(r['sufficient'] for r in rows)
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(layout), pitch, left=2.9, bottom=bottom, width=2.4)
+        ax = _row_axes(fig, len(layout), pitch, left=2.9, bottom=0.18, width=2.4,
+                       headings=[i for i, item in enumerate(layout) if isinstance(item, str)])
         ax.set_xlim(0, 118)
-        ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
         _column(ax, 0.85, None, 'rounds won', header=True)
         _column(ax, 1.55, None, 'games', header=True)
-        _column(ax, 2.35, None, 'share', header=True)
+        _column(ax, 2.35, None, 'of rounds', header=True)
         for i, item in enumerate(layout):
             y = len(layout) - 1 - i
             if isinstance(item, str):
                 ax.annotate(item, xy=(0, y), xycoords=('axes fraction', 'data'),
-                            xytext=(-2.75 * 72, -4), textcoords='offset points',
-                            color=_TEXT, fontsize=12, fontweight='bold',
-                            ha='left', va='center')
+                            xytext=((insight_chart._SIDE - 2.9) * 72, -4),
+                            textcoords='offset points', color=_TEXT, fontsize=13,
+                            fontweight='bold', ha='left', va='center')
                 continue
-            color = _BLUE if item['sufficient'] else _NEUTRAL
+            color, ink = (_BLUE, _TEXT) if item['sufficient'] else (_NEUTRAL, _TEXT_SECONDARY)
             if item['rate'] is not None:
                 _bar(ax, 0, item['rate'], y, color, thickness=26)
-                _tip_label(ax, item['rate'], y, f"{item['rate']:.0f}%",
-                           bold=item['sufficient'])
-            detail = f"most often {item['common_split']}" if item['common_split'] else ''
-            _row_label(ax, y, item['label'], detail)
-            muted = _TEXT if item['sufficient'] else _TEXT_SECONDARY
-            _column(ax, 0.85, y, f"{item['wins']}/{item['rounds']}", color=muted)
+                _tip_label(ax, item['rate'], y, f"{item['rate']:.0f}%", color=ink)
+            _row_label(ax, y, item['label'],
+                       f"most often {item['common_split']}" if item['common_split'] else '', ink)
+            _column(ax, 0.85, y, f"{item['wins']}/{item['rounds']}", color=ink)
             _column(ax, 1.55, y, str(item['games']), color=_TEXT_SECONDARY)
             _column(ax, 2.35, y, f"{item['share']:.0%}", color=_TEXT_SECONDARY)
-        if keyed:
-            _legend(fig, [(_BLUE, 'enough rounds to compare'), (_NEUTRAL, _LIMITED)],
-                    bottom=bottom + height + 0.42)
-        _footnote(fig, 'Share: of that side\'s classified rounds. Association only, '
-                       'not a recommendation.')
 
-    return _render(draw, title, subtitle,
-                   body_height=bottom + height + (0.8 if keyed else 0.42))
+    return _render(draw, title, subtitle, body_height=0.18 + len(layout) * pitch + 0.42)
 
 
 def render_lurk(rows, names: Dict[int, str], title: str = 'Possible lurks on attack',
                 subtitle: str = '') -> Optional[io.BytesIO]:
     """Per member: the team's attack round win rate when they were the possible
-    lurk (blue) against their other attack rounds (gray), on one 0-100% scale."""
+    lurk against their other attack rounds, on one 0-100% scale."""
     shown = [r for r in rows if r['rate'] is not None or r['other']['rate'] is not None]
     if not shown:
         return None
     pitch = 0.86
-    bottom = 0.6
-    height = len(shown) * pitch
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=2.35, bottom=bottom, width=2.9)
-        ax.set_xlim(0, 118)
+        ax = _row_axes(fig, len(shown), pitch, left=1.95, bottom=0.18, width=3.4)
+        ax.set_xlim(0, 142)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        _column(ax, 1.15, None, 'vs other rounds', header=True)
-        _column(ax, 2.3, None, 'as the lurk', header=True)
+        _column(ax, 1.05, None, 'difference', header=True)
+        _column(ax, 2.25, None, 'rounds', header=True)
         for i, row in enumerate(shown):
-            y = len(shown) - 1 - i
-            lurk_color = _BLUE if row['sufficient'] else _NEUTRAL
-            for value, offset, color in ((row['rate'], 0.2, lurk_color),
-                                         (row['other']['rate'], -0.2, _NEUTRAL)):
+            y, enough = len(shown) - 1 - i, row['sufficient']
+            ink = _TEXT if enough else _TEXT_SECONDARY
+            for value, rounds, offset, color, what in (
+                    (row['rate'], row['rounds'], 0.2, _BLUE if enough else _NEUTRAL, 'as the lurk'),
+                    (row['other']['rate'], row['other']['rounds'], -0.2, _NEUTRAL, 'otherwise')):
                 if value is not None:
-                    _bar(ax, 0, value, y + offset, color, thickness=24)
-                    _tip_label(ax, value, y + offset, f"{value:.0f}%",
-                               bold=color == _BLUE)
-            counts = f"{row['rounds']} + {row['other']['rounds']} rounds"
-            _row_label(ax, y, names.get(row['member'], '?'),
-                       counts if row['sufficient'] else 'limited: ' + counts)
-            if row['sufficient']:
-                _delta_column(ax, 1.15, y, 'win', row['delta'], row['other']['rate'])
+                    _bar(ax, 0, value, y + offset, color, thickness=26)
+                    _tip_label(ax, value, y + offset, f"{value:.0f}%", what, ink)
+                _column(ax, 2.25, y + offset, f"{rounds:,}", color=_TEXT_SECONDARY)
+            _row_label(ax, y, names.get(row['member'], '?'), f"lurks {row['share']:.0%} of rounds", ink)
+            if enough:
+                _delta_column(ax, 1.05, y, 'win', row['delta'], row['other']['rate'])
             else:
-                _muted_delta_column(ax, 1.15, y, 'win', row['delta'])
-            _column(ax, 2.3, y, f"{row['share']:.0%} of {row['attack_rounds']}",
-                    color=_TEXT_SECONDARY)
-        if any(r['sufficient'] for r in shown):
-            _legend(fig, [(_BLUE, 'as the possible lurk'),
-                          (_NEUTRAL, 'their other attack rounds, or limited data')],
-                    bottom=bottom + height + 0.42)
-        _footnote(fig, 'Top bar: team rounds won with them as the possible lurk. '
-                       'Bottom bar: their other attack rounds.')
+                _muted_delta_column(ax, 1.05, y, 'win', row['delta'])
 
-    keyed = any(r['sufficient'] for r in shown)
-    return _render(draw, title, subtitle,
-                   body_height=bottom + height + (0.8 if keyed else 0.42))
+    return _render(draw, title, subtitle, body_height=0.18 + len(shown) * pitch + 0.42)

@@ -419,16 +419,16 @@ def test_what_a_card_says(monkeypatch):
             night(shape, people), {m.puuid: f'P{m.user}' for m in people}, {}, start,
             gallery('Jett')))]
     said = words(games(3, lambda k: k != 1), members)
-    assert "WINNING NIGHT" in said and "Ended on a win" in said and said.count("MVP") == 1
+    assert "Winning night" in said and "Ended on a win" in said and said.count("MVP") == 1
     assert ["41 RR", "8 RR", "0 RR"] == [w for w in said if w.endswith(" RR")]
     assert "1 game" in said and "3 games" not in said
     # Without a score there is still a result, and alone nobody is the best.
     said = words(games(2, lambda k: False, None), members[1:2], START.replace(hour=11))
-    assert "TOUGH DAY" in said and said.count("Lost") == 2 and "MVP" not in said
+    assert "Tough day" in said and said.count("Lost") == 2 and "MVP" not in said
     # No card explains its colours or marks.
     said = " ".join(words(games(3), members))
     assert not re.search("grey|best|usual|gold(?! [12])", said, re.I)
-    assert {"EVEN NIGHT", "Draw"} <= set(words(games(1, lambda k: None, None), members,
+    assert {"Even night", "Draw"} <= set(words(games(1, lambda k: None, None), members,
                                                START.replace(hour=2)))
 
 

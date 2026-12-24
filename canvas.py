@@ -7,16 +7,17 @@ times as large, with fonts and small pictures that really have those pixels. Not
 else knows about it: it is used like Pillow's ``Image``, and its ``d`` like an
 ``ImageDraw``.
 
-Each has a ``Look``: the colours, margins, corners and headings of a kind of card.
-What several kinds share is drawn in the look of the canvas it goes on, so a kind of
-card gets another one by drawing on a canvas with it.
+Each has a ``Look``: the colours (``palette``), margins, corners and headings, the same
+for every card. They are the game's own screens: dark blue, with a corner cut off
+everything, and square faces on the agent's colour.
 """
 
 import math
 from functools import lru_cache
 from typing import Tuple, Union
 
-from replay_chart import BG, CHIP, INK, INK2, _fit, _font
+import palette
+from replay_chart import _fit, _font
 
 SCALE = 1.5
 FINER = 4                       # an edge is drawn so much larger and shrunk, which makes it smooth
@@ -39,31 +40,25 @@ def small(large, size: Union[int, Tuple[int, int]]):
 
 
 class Look:
-    """The look of the cards. Another one overrides what is different."""
-    ground = BG
-    card = CHIP                 # what a row stands on
-    empty = (38, 38, 37)        # a place with nothing in it
-    rule = (70, 70, 68)
-    ink, faint = INK, INK2
-    margin = 40                 # left and right
-    corners = {"row": 10, "tile": 14, "round": 5, "bar": 4, "badge": 8}     # how much is taken off
-
-    def tint(self, colour, strength: float):
-        """A colour as a background dark enough for white text."""
-        return tuple(round(c * strength + g * (1 - strength)) for c, g in zip(colour, self.ground))
+    ground, card, empty = palette.GROUND, palette.CARD, palette.EMPTY
+    rule, ink, faint = palette.RULE, palette.INK, palette.FAINT
+    margin = 24                 # left and right
+    corners = {"row": 16, "tile": 22, "round": 10, "bar": 0, "badge": 8}    # how much is cut off
+    tint = staticmethod(palette.tint)
 
     def box(self, d, place, colour, kind: str = "row", more: int = 0, upper: bool = False) -> None:
-        """What everything stands on. A box around another of the same ``kind`` loses
-        a little ``more`` at its corners. If only one is cut off it can be the ``upper`` one."""
-        d.rounded_rectangle(place, self.corners[kind] + more, fill=colour)
+        """What everything stands on, without its lower right corner or the ``upper`` one.
+        A box around another of the same ``kind`` loses a little ``more`` there."""
+        d.cut_rectangle(place, self.corners[kind] + more, colour, upper)
 
     def frame(self, d, size: int) -> None:
         """The outline of an agent's face, on the mask ``d``."""
-        d.ellipse((0, 0, size - 1, size - 1), fill=255)
+        cut = round(size * .22)
+        d.polygon([(0, 0), (size, 0), (size, size - cut), (size - cut, size), (0, size)], fill=255)
 
     def behind(self, art, agent: str):
         """The colour behind an agent's face."""
-        return self.rule
+        return self.tint(art.colour(agent), .75)
 
     def wide(self, d, words: str, size: int, strong: bool = True) -> float:
         """How wide a heading comes out."""
@@ -75,26 +70,6 @@ class Look:
         words, font = _fit(d, words, size, width, strong, smallest)
         d.text(at, words, font=font, fill=colour or self.ink, anchor=anchor)
         return d.textlength(words, font=font)
-
-
-class Navy(Look):
-    """More like the game's own screens: dark blue, with the lower right corner cut off
-    everything, and square faces on the agent's colour."""
-    ground, card, empty = (15, 25, 35), (38, 53, 68), (21, 31, 42)
-    rule = (70, 86, 100)
-    ink, faint = (236, 232, 225), (178, 184, 186)
-    margin = 24
-    corners = {"row": 16, "tile": 22, "round": 10, "bar": 0, "badge": 8}
-
-    def box(self, d, place, colour, kind: str = "row", more: int = 0, upper: bool = False) -> None:
-        d.cut_rectangle(place, self.corners[kind] + more, colour, upper)
-
-    def frame(self, d, size: int) -> None:
-        cut = round(size * .22)
-        d.polygon([(0, 0), (size, 0), (size, size - cut), (size - cut, size), (0, size)], fill=255)
-
-    def behind(self, art, agent: str):
-        return self.tint(art.colour(agent), .75)
 
 
 @lru_cache(maxsize=None)
@@ -145,9 +120,6 @@ class Pen:
     def ellipse(self, box, fill=None, outline=None, width: int = 1) -> None:
         self._d.ellipse(real(box), fill=fill, outline=outline, width=real(width))
 
-    def rounded_rectangle(self, box, radius: int, fill) -> None:
-        self._d.rounded_rectangle(real(box), real(radius), fill=fill)
-
     def cut_rectangle(self, box, cut: int, fill, upper: bool = False) -> None:
         """One without its lower right corner, or without the ``upper`` one."""
         (x0, y0, x1, y1), c = real(box), real(cut)
@@ -179,6 +151,14 @@ class Canvas:
         if mask is not None:
             mask = shown if mask is picture else full(mask)
         self.image.paste(shown, (left, top), mask)
+
+    def cut_out(self, picture, at, kind: str = "tile") -> None:
+        """``paste`` without the corner that a box of this ``kind`` loses."""
+        wide, tall = picture.size
+        shape = Canvas(wide, tall, self.look)
+        shape.image.paste((0, 0, 0), (0, 0, *shape.image.size))
+        self.look.box(shape.d, (0, 0, wide, tall), (255, 255, 255), kind)
+        self.paste(picture, at, small(shape.image.convert("L"), picture.size))
 
     def crop(self, box):
         """A part of it, as a picture with all of its pixels."""

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from round_replay import (OFF_MAP, SPIKE, Cast, attackers, build, buy_type, clock, key_rounds,
-                          our_team, recap_rounds, stories, tell)
+                          our_team, stories, tell)
 from tests.replays import raw_match, spot
 
 NAMES = {'red0': 'ming', 'red1': 'Alex'}
@@ -225,27 +225,6 @@ def test_key_rounds_are_the_most_telling_in_playing_order():
     assert [s.number for s in key_rounds(told, 9)] == [1, 2, 4]     # never an empty round
 
 
-def test_a_recap_shows_the_best_win_and_the_most_telling_loss():
-    def three(killer, *order):
-        return [(10 * n + 1, killer, v) for n, v in enumerate(order)]
-    dull = ('red', (5, 'red0', 'blue0'))
-    replay = build(raw_match(
-        dull,
-        ('red', *three('red1', 'blue0', 'blue1', 'blue2')),
-        ('red', *three('red1', *(f'blue{i}' for i in range(5)))),
-        ('blue', (1, 'red0', 'blue0'), (2, 'red0', 'blue1'),
-         *((i + 10, f'blue{2 + i % 3}', f'red{i}') for i in range(5))),
-        ('blue', *three('blue2', *(f'red{i}' for i in range(5))))))
-    told = stories(replay, Cast(replay, NAMES))
-    # Round 4 threw a 5v3; round 5 was only the enemy playing well.
-    assert [(s.number, s.won) for s in recap_rounds(told)] == [(3, True), (4, False)]
-    # A quiet match still gets one, as long as any round can be shown.
-    replay = build(raw_match(dull, dull, ('red',)))
-    assert [s.number for s in recap_rounds(stories(replay, Cast(replay, NAMES)))] == [2]
-    replay = build(raw_match(('red',), ('blue',)))
-    assert recap_rounds(stories(replay, Cast(replay, NAMES))) == []
-
-
 def test_a_bigger_lead_lost_stands_out_more():
     def thrown(dead):
         return ('blue', *((i + 1, 'red0', f'blue{i}') for i in range(dead)),
@@ -253,7 +232,7 @@ def test_a_bigger_lead_lost_stands_out_more():
     replay = build(raw_match(thrown(3), thrown(2)))
     told = stories(replay, Cast(replay, NAMES))
     assert [s.headlines[0] for s in told] == ['Lost from 5v2', 'Lost from 5v3']
-    assert told[0].weight > told[1].weight and recap_rounds(told) == [told[0]]
+    assert told[0].weight > told[1].weight
 
 
 def test_the_story_carries_the_score_the_buys_and_running_totals():

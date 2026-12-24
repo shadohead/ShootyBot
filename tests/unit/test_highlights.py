@@ -4,11 +4,11 @@ import pytest
 from PIL import Image
 
 import highlights
-from canvas import SCALE, Canvas, Navy, real
+from canvas import SCALE, Canvas, Look, real
 from card_art import Art
 from highlights import FACE, NAME, NAME_ROOM, PINK, TILE, Tile, bust, draw, in_lines
 from match_awards import LINE, ROOM, TITLE, Award
-from match_card import EDGE, RECAP, TALLEST, WIDTH, printable
+from match_card import EDGE, TALLEST, WIDTH, printable
 from replay_chart import _font
 from tests.drawings import check_words, written
 from tests.matches import FakeArt
@@ -23,7 +23,7 @@ def tiles(names, called="Team"):
 
 
 def drawn(names=("Al",) * 5, called="5 stack", art=None):
-    canvas = Canvas(WIDTH, TALLEST, RECAP)
+    canvas = Canvas(WIDTH, TALLEST)
     return canvas, draw(canvas, tiles(names, called), art or Art(None, AGENTS, AGENTS).fetch(FakeArt()))
 
 
@@ -38,7 +38,7 @@ def drawn(names=("Al",) * 5, called="5 stack", art=None):
     ("影の武者", None), ("a", None), ("x y", None), ("A" * 5 + " " + "W" * 12, None),
 ])
 def test_a_name_is_broken_before_it_is_cut(name, lines):
-    d = Canvas(WIDTH, 10, RECAP).d
+    d = Canvas(WIDTH, 10).d
     shown = printable(name) or "Jett"
     found, font = in_lines(d, shown)
     assert lines is None or found == lines
@@ -68,25 +68,25 @@ def test_accolades_have_the_room_they_were_written_for(monkeypatch, size, bold, 
     words = "to"
     while _font(size, bold).getlength(words + " to") <= ROOM:
         words += " to"
-    award, canvas = GOOD._replace(**{field: words}), Canvas(WIDTH, TALLEST, RECAP)
+    award, canvas = GOOD._replace(**{field: words}), Canvas(WIDTH, TALLEST)
     texts = written(monkeypatch, lambda: draw(canvas, [Tile("Al", (award,), "Jett")], Art()))
     shown = next(text for text in texts if text.words == words)
     assert shown.size >= size - 1
-    assert shown.box[2] <= Navy.margin + (WIDTH - 2 * Navy.margin - highlights.GAP) / 2
+    assert shown.box[2] <= Look.margin + (WIDTH - 2 * Look.margin - highlights.GAP) / 2
 
 
 def test_only_what_teases_is_pink():
     canvas, _ = drawn(["Al"])
-    x, y = Navy.margin + FACE + highlights.WORDS, highlights.TOP + highlights.AIR
+    x, y = Look.margin + FACE + highlights.WORDS, highlights.TOP + highlights.AIR
     first, second = (
         {colour for _, colour in canvas.crop((x, y + down, x + 200, y + down + 30)).getcolors(9999)}
         for down in (0, highlights.ICON + highlights.AIR))
-    assert Navy.ink in first and PINK not in first
-    assert PINK in second and Navy.ink not in second
+    assert Look.ink in first and PINK not in first
+    assert PINK in second and Look.ink not in second
 
 
 def test_a_portrait_nobody_could_load_leaves_a_tile_in_their_colour():
-    look, blue = Navy(), Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+    look, blue = Look(), Image.new("RGBA", (128, 128), (0, 0, 0, 0))
     blue.paste((30, 60, 200, 255), (30, 10, 98, 128))
     small_face, nothing = Art(), Art()
     small_face.icons["Jett"] = blue
@@ -107,7 +107,7 @@ def test_a_face_is_above_the_name_wherever_it_is_in_the_portrait(agent):
     portrait.paste((250, 250, 250, 255), (x - 30, y, x + 30, y + 100))
     art = Art()
     art.portraits[agent] = portrait
-    lit = bust(art, agent, Navy(), 2).large.convert("L").point(lambda level: 255 * (level > 200))
+    lit = bust(art, agent, Look(), 2).large.convert("L").point(lambda level: 255 * (level > 200))
     left, above, right, below = (side / SCALE for side in lit.getbbox())
     assert abs((left + right) / 2 - highlights.HEAD_AT) < 2 and 5 < above < 12
     assert below < TILE - highlights.ABOVE - highlights.NAME_STEP - 13

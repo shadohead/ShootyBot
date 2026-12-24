@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Information
-APP_VERSION = "3.12.0"
+APP_VERSION = "3.13.0"
 
 # Discord Configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")

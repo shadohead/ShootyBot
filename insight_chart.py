@@ -1,6 +1,6 @@
 """Charts for the insights views.
 
-One renderer per view, all sharing the trend chart's dark style. Each returns a
+One renderer per view, all in the look of the match card (``palette``). Each returns a
 PNG ``BytesIO`` or ``None`` (nothing to plot, or matplotlib unavailable), and
 is blocking - run it in an executor.
 
@@ -9,34 +9,34 @@ The charts are built to be read in a few seconds on a phone:
 * **The title is the finding** ("You win more often after a warm-up"), not a
   description of the axes. The caller writes it; the subtitle carries who,
   which mode, which range and how many games.
-* **Every bar chart is the same list**: a name on the left, a thin bar, the
-  value at the bar's tip, supporting numbers in aligned columns. Nothing has
-  to be read off an axis.
+* **Every bar chart is the same list**: a card for each row with a name on the
+  left, a thin bar, the value at the bar's tip, supporting numbers in aligned
+  columns. Nothing has to be read off an axis.
+* **Nothing needs a legend.** What a bar is stands next to it, and a row that
+  says little because of too few games is gray as a whole, with their number.
 * **Colour means something or is absent.** Blue is the thing being measured,
-  gray is context (the comparison, or too few games to trust), and blue/red
-  is reserved for the two directions of "higher in wins" / "higher in losses".
-  Green and red text mark a change as good or bad and always come with an
-  arrow and a signed number, never colour alone.
+  gray is context, and blue/red is reserved for the two directions of "higher
+  in wins" / "higher in losses". Green and red text mark a change as good or
+  bad and always come with an arrow and a signed number, never colour alone.
 """
 
 import io
 import logging
 import math
 import textwrap
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, Collection, List, NamedTuple, Optional, Sequence, Tuple
 
+import palette
 from insights import Factor, Group, Level, Relationship, Warmup, MIN_WARMUP_GAMES
-from trend_chart import _AXIS, _GRID, _SURFACE, _TEXT, _TEXT_SECONDARY
+from palette import css, lighter
+from trend_chart import _AXIS, _GRID, _SIDE, _SURFACE, _TEXT, _TEXT_SECONDARY
 from trends import STATS, Stat, format_value
 
 logger = logging.getLogger(__name__)
 
-_BLUE = '#338ced'
-_RED = '#eb6263'
-_ORANGE = '#e76624'
-_NEUTRAL = '#6b7380'        # context: comparisons and low-confidence bars
-_GOOD = '#53c556'           # delta text only, always with an arrow
-_BAD = '#eb6263'
+_CARD, _BLUE, _RED = map(css, (palette.CARD, palette.US, palette.BAD))
+_NEUTRAL = css(palette.OTHER)   # context: comparisons and low-confidence bars
+_GOOD, _BAD = (css(lighter(c)) for c in (palette.GOOD, palette.BAD))    # words on a card
 
 MAX_FACTORS = 10
 MAX_GROUPS = 12
@@ -44,7 +44,7 @@ MAX_GROUPS = 12
 _WIDTH = 8.0                # inches; 1200 px at the export dpi
 _DPI = 150
 _TITLE_WRAP = 52            # most characters that fit on a title line
-_BAR_RADIUS = 8             # px: rounded data end, square at the baseline
+_GAP, _CUT = 0.055, 0.12    # inches: between two cards, and off their lower right corner
 # Standardised wins-vs-losses gaps (see insights.effect_label): below the
 # first there is no real difference, from the second the gap is big.
 _NO_EFFECT, _BIG_EFFECT = 0.2, 0.8
@@ -77,10 +77,10 @@ def _render(draw: Callable, title: str, subtitle: str,
         fig = plt.figure(figsize=(_WIDTH, height), dpi=_DPI)
         fig.patch.set_facecolor(_SURFACE)
         draw(fig, plt)
-        fig.text(0.04, 1 - 0.22 / height, '\n'.join(lines), color=_TEXT, fontsize=17,
+        fig.text(_SIDE / _WIDTH, 1 - 0.22 / height, '\n'.join(lines), color=_TEXT, fontsize=17,
                  fontweight='bold', ha='left', va='top', linespacing=1.25)
         if subtitle:
-            fig.text(0.04, 1 - (0.3 + 0.33 * len(lines)) / height, subtitle,
+            fig.text(_SIDE / _WIDTH, 1 - (0.3 + 0.33 * len(lines)) / height, subtitle,
                      color=_TEXT_SECONDARY, fontsize=11, ha='left', va='top')
         buf = io.BytesIO()
         fig.savefig(buf, format='png', facecolor=_SURFACE)
@@ -114,7 +114,7 @@ def _axes(fig, left: float, bottom: float, width: float, height: float):
     fig_width, fig_height = fig.get_size_inches()
     ax = fig.add_axes([left / fig_width, bottom / fig_height,
                        width / fig_width, height / fig_height])
-    ax.set_facecolor(_SURFACE)
+    ax.set_facecolor('none')
     ax.tick_params(colors=_TEXT_SECONDARY, labelsize=11, length=0, pad=7)
     for spine in ax.spines.values():
         spine.set_visible(False)
@@ -122,66 +122,68 @@ def _axes(fig, left: float, bottom: float, width: float, height: float):
     return ax
 
 
-def _row_axes(fig, rows: int, pitch: float, left: float, bottom: float, width: float):
+def _card(ax, bottom: float, top: float) -> None:
+    """What a row stands on, from ``bottom`` to ``top`` inches above the figure's edge."""
+    from matplotlib.patches import Polygon
+    end = _WIDTH - _SIDE
+    ax.add_patch(Polygon(
+        [(_SIDE, top), (end, top), (end, bottom + _CUT), (end - _CUT, bottom), (_SIDE, bottom)],
+        facecolor=_CARD, transform=ax.figure.dpi_scale_trans, clip_on=False, zorder=0))
+
+
+def _row_axes(fig, rows: int, pitch: float, left: float, bottom: float, width: float,
+              headings: Collection[int] = ()):
     """Axes for a list of horizontal bars: row ``i`` (from the top) sits at
-    y = rows - 1 - i, with no ticks of its own."""
+    y = rows - 1 - i on a card of its own, unless it is one of the ``headings``."""
     ax = _axes(fig, left, bottom, width, rows * pitch)
     ax.set_ylim(-0.5, rows - 0.5)
     ax.set_xticks([])
     ax.set_yticks([])
+    for i in set(range(rows)) - set(headings):
+        low = bottom + (rows - 1 - i) * pitch
+        _card(ax, low + _GAP / 2, low + pitch - _GAP / 2)
     return ax
 
 
 def _bar(ax, base: float, value: float, center: float, color: str,
          thickness: float, zorder: float = 3) -> None:
-    """A horizontal bar from ``base`` to ``value`` at y = ``center``, ``thickness``
-    px thick, rounded at the data end and square at the baseline.
-
-    Drawn in pixels so the corner radius is the same on every bar whatever the
-    axis scale; call it after the axis limits are final.
-    """
-    from matplotlib.patches import PathPatch
-    from matplotlib.path import Path
-    from matplotlib.transforms import IdentityTransform
-
-    (x0, y), (x1, _) = ax.transData.transform([(base, center), (value, center)])
-    if x0 == x1:
-        return
-    half = thickness / 2
-    direction = 1 if x1 > x0 else -1
-    radius = min(_BAR_RADIUS, abs(x1 - x0), half)
-    inner = x1 - direction * radius
-    path = Path(
-        [(x0, y - half), (inner, y - half), (x1, y - half), (x1, y - half + radius),
-         (x1, y + half - radius), (x1, y + half), (inner, y + half), (x0, y + half),
-         (x0, y - half)],
-        [Path.MOVETO, Path.LINETO, Path.CURVE3, Path.CURVE3,
-         Path.LINETO, Path.CURVE3, Path.CURVE3, Path.LINETO, Path.CLOSEPOLY])
-    ax.add_patch(PathPatch(path, facecolor=color, edgecolor='none',
-                           transform=IdentityTransform(), clip_on=False, zorder=zorder))
+    """A horizontal bar from ``base`` to ``value`` at y = ``center``, ``thickness`` px thick."""
+    (_, low), (_, high) = ax.transData.transform([(0, 0), (0, 1)])
+    ax.barh(center, value - base, left=base, height=thickness / (high - low), color=color,
+            zorder=zorder)
 
 
-def _row_label(ax, y: float, text: str, detail: str = '') -> None:
-    """Name of a row, right-aligned against the bars; ``detail`` goes under it."""
-    ax.annotate(text, xy=(0, y), xycoords=('axes fraction', 'data'),
-                xytext=(-12, 9 if detail else 0), textcoords='offset points',
-                color=_TEXT, fontsize=11.5, ha='right', va='center')
-    if detail:
-        ax.annotate(detail, xy=(0, y), xycoords=('axes fraction', 'data'),
-                    xytext=(-12, -9), textcoords='offset points',
-                    color=_TEXT_SECONDARY, fontsize=10, ha='right', va='center')
+def _row_label(ax, y: float, text: str, detail: str = '', color: str = _TEXT) -> None:
+    """Name of a row at the start of its card, smaller when there is no room for
+    it; ``detail`` goes under it."""
+    start = ax.get_position().x0 * _WIDTH * 72
+    x = (_SIDE + 0.13) * 72 - start
+    for words, size, ink, up in ((text, 11.5, color, 9 if detail else 0),
+                                 (detail, 10, _TEXT_SECONDARY, -9)):
+        if words:
+            drawn = ax.annotate(words, xy=(0, y), xycoords=('axes fraction', 'data'),
+                                xytext=(x, up), textcoords='offset points', color=ink,
+                                fontsize=size, ha='left', va='center')
+            wide = drawn.get_window_extent().width / _DPI * 72
+            if wide > -x - 6:
+                drawn.set_fontsize(size * (-x - 6) / wide)
 
 
-def _tip_label(ax, value: float, y: float, text: str, bold: bool = True) -> None:
-    """The value at the end of a bar, on the far side from the baseline."""
+def _tip_label(ax, value: float, y: float, text: str, what: str = '',
+               color: str = _TEXT) -> None:
+    """The value at the end of a bar, on the far side from the baseline, and
+    ``what`` the bar is."""
     left = value < 0
-    ax.annotate(text, xy=(value, y), xytext=(-7 if left else 7, 0),
-                textcoords='offset points', color=_TEXT, fontsize=11.5,
-                fontweight='bold' if bold else 'normal',
-                ha='right' if left else 'left', va='center', zorder=6,
-                # Keeps a reference line from striking through the number.
-                bbox=dict(facecolor=_SURFACE, edgecolor='none', pad=1.5))
-
+    drawn = ax.annotate(text, xy=(value, y), xytext=(-7 if left else 7, 0),
+                        textcoords='offset points', color=color, fontsize=11.5,
+                        fontweight='bold' if color == _TEXT else 'normal',
+                        ha='right' if left else 'left', va='center', zorder=6,
+                        # Keeps a reference line from striking through the number.
+                        bbox=dict(facecolor=_CARD, edgecolor='none', pad=1.5))
+    if what:
+        ax.annotate(what, xy=(0 if left else 1, 0), xycoords=drawn, xytext=(-4 if left else 4, 0),
+                    textcoords='offset points', color=_TEXT_SECONDARY, fontsize=10.5,
+                    ha='right' if left else 'left', va='bottom', zorder=6)
 
 
 # A change smaller than this share of the value it is compared against is
@@ -224,22 +226,14 @@ def _column(ax, inches: float, y: Optional[float], text: str, header: bool = Fal
                     color=color, fontsize=11.5, ha='right', va='center')
 
 
-def _legend(fig, entries: Sequence[Tuple[str, str]], bottom: float,
-            left: float = 0.32) -> None:
-    """A one-line colour key, ``bottom`` inches above the figure's bottom edge."""
-    from matplotlib.patches import Patch
-    fig_width, fig_height = fig.get_size_inches()
-    fig.legend(handles=[Patch(facecolor=color, edgecolor='none', label=label)
-                        for color, label in entries],
-               loc='lower left', bbox_to_anchor=(left / fig_width, bottom / fig_height),
-               ncol=len(entries), frameon=False, fontsize=10.5,
-               labelcolor=_TEXT_SECONDARY, handlelength=0.9, handleheight=0.9,
-               handletextpad=0.5, columnspacing=1.8, borderaxespad=0)
+def _games(ax, inches: float, y: float, games: int, thin: bool) -> None:
+    """The column with a row's games, which says so when they are too few to trust."""
+    _column(ax, inches, y, f"only {games}" if thin else str(games), color=_TEXT_SECONDARY)
 
 
-def _reference_line(ax, x: float, text: str) -> None:
-    """A vertical "this is your overall level" line, named above the rows."""
-    ax.axvline(x, color=_TEXT_SECONDARY, linewidth=1, zorder=4)
+def _reference_line(ax, x: float, text: str, zorder: float = 4) -> None:
+    """A vertical line like the overall level, named above the rows."""
+    ax.axvline(x, color=_TEXT_SECONDARY, linewidth=1, zorder=zorder)
     ax.annotate(text, xy=(x, 1), xycoords=('data', 'axes fraction'),
                 xytext=(0, 6), textcoords='offset points',
                 color=_TEXT_SECONDARY, fontsize=10, ha='center', va='bottom')
@@ -249,76 +243,71 @@ def _reference_line(ax, x: float, text: str) -> None:
 # Win factors: ranked bars of how far apart wins and losses are
 # ---------------------------------------------------------------------------
 
+class GapRow(NamedTuple):
+    """One bar of ``render_gaps``: a stat, or a member of a stack."""
+    label: str
+    effect: float               # the standardised gap, infinite when wins and losses separate
+    mixed: bool                 # the numbers say the opposite of it
+    in_wins: str
+    in_losses: str
+
+
 def render_factors(factors: Sequence[Factor], title: str,
                    subtitle: str = '') -> Optional[io.BytesIO]:
-    shown = list(factors[:MAX_FACTORS])
-    if not shown:
+    return render_gaps([GapRow(
+        STATS[f.stat].label, f.effect, f.mixed, format_value(STATS[f.stat], f.in_wins),
+        format_value(STATS[f.stat], f.in_losses)) for f in factors[:MAX_FACTORS]], title, subtitle)
+
+
+def render_gaps(rows: Sequence[GapRow], title: str, subtitle: str = '') -> Optional[io.BytesIO]:
+    """How far apart wins and losses are: to the right what is higher in wins."""
+    if not rows:
         return None
     pitch = 0.44
-    rows_height = len(shown) * pitch
-
-    def color_of(factor: Factor) -> str:
-        # A mixed factor's pooled columns point the other way, so it gets no
-        # directional colour: gray, with the row labelled "(mixed)".
-        if factor.mixed or abs(factor.effect) < _NO_EFFECT:
-            return _NEUTRAL
-        return _BLUE if factor.effect > 0 else _RED
+    # Complete separation has no finite effect, so it stays out of the scale
+    # maths and is labelled in words instead of drawn as a bar.
+    effects = [row.effect for row in rows if not math.isinf(row.effect)] or [0.0]
+    both = any(row.effect < 0 for row in rows)
+    bottom, width = 0.45 if both else 0.18, 3.0
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=2.25, bottom=0.62, width=2.75)
-        # Complete separation has no finite effect, so it stays out of the
-        # scale maths and is labelled in words instead of drawn as a bar.
-        effects = [f.effect for f in shown if not math.isinf(f.effect)] or [0.0]
+        ax = _row_axes(fig, len(rows), pitch, left=2.25, bottom=bottom, width=width)
         # Always reach the "big gap" mark, so a bar can be read against it.
         hi = max(max(effects) * 1.06, _BIG_EFFECT * 1.25)
         lo = min(min(effects) * 1.06, 0)
         ax.set_xlim(lo, hi)
         for x in (_BIG_EFFECT, -_BIG_EFFECT):
             if lo < x < hi:
-                ax.axvline(x, color=_GRID, linewidth=1, zorder=1)
-                ax.annotate('big gap', xy=(x, 1), xycoords=('data', 'axes fraction'),
-                            xytext=(0, 6), textcoords='offset points',
-                            color=_TEXT_SECONDARY, fontsize=10, ha='center', va='bottom')
+                # Very large gaps push the two so close together that one name has to do.
+                named = x > 0 or 2 * _BIG_EFFECT * width / (hi - lo) > 0.7
+                _reference_line(ax, x, 'big gap' if named else '', zorder=2)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        ax.annotate("longer bar = bigger gap between wins and losses",
-                    xy=(0.5, 0), xycoords='axes fraction', xytext=(0, -9),
-                    textcoords='offset points', color=_TEXT_SECONDARY, fontsize=10,
-                    ha='center', va='top')
+        if both:
+            for words, side, align in (('higher in losses', -9, 'right'), ('higher in wins', 9, 'left')):
+                ax.annotate(words, xy=(0, 0), xycoords=('data', 'axes fraction'),
+                            xytext=(side, -6), textcoords='offset points', ha=align, va='top',
+                            color=_TEXT_SECONDARY, fontsize=10)
 
         _column(ax, 1.15, None, 'in wins', header=True)
         _column(ax, 2.35, None, 'in losses', header=True)
-        for i, factor in enumerate(shown):
-            y = len(shown) - 1 - i
-            stat = STATS[factor.stat]
-            if factor.separated:
-                ax.annotate('completely separates', xy=(0, y),
-                            xytext=(7 if factor.effect > 0 else -7, 0),
-                            textcoords='offset points',
-                            color=_BLUE if factor.effect > 0 else _RED,
-                            fontsize=10.5, fontweight='bold',
-                            ha='left' if factor.effect > 0 else 'right',
-                            va='center', zorder=6)
+        for i, row in enumerate(rows):
+            y = len(rows) - 1 - i
+            higher = row.effect > 0
+            if math.isinf(row.effect):
+                ax.annotate('completely separates', xy=(0, y), xytext=(7 if higher else -7, 0),
+                            textcoords='offset points', color=_TEXT, fontsize=10.5,
+                            fontweight='bold', ha='left' if higher else 'right', va='center',
+                            zorder=6, bbox=dict(facecolor=_CARD, edgecolor='none', pad=1.5))
             else:
-                _bar(ax, 0, factor.effect, y, color_of(factor), thickness=34)
-            _row_label(ax, y, f"{stat.label} (mixed)" if factor.mixed
-                       else stat.label)
-            _column(ax, 1.15, y, format_value(stat, factor.in_wins))
-            _column(ax, 2.35, y, format_value(stat, factor.in_losses),
-                    color=_TEXT_SECONDARY)
+                # A mixed row's numbers point the other way, so it gets no colour
+                # of a direction: gray, and the name says it.
+                _bar(ax, 0, row.effect, y, _NEUTRAL if row.mixed or abs(row.effect) < _NO_EFFECT
+                     else _BLUE if higher else _RED, thickness=34)
+            _row_label(ax, y, f"{row.label} (mixed)" if row.mixed else row.label)
+            _column(ax, 1.15, y, row.in_wins)
+            _column(ax, 2.35, y, row.in_losses, color=_TEXT_SECONDARY)
 
-        if mixed:
-            neutral = ('mixed / about the same'
-                       if any(f.mixed for f in shown) else 'about the same')
-            _legend(fig, [(color, label) for color, label in (
-                (_BLUE, 'higher when you win'), (_RED, 'higher when you lose'),
-                (_NEUTRAL, neutral)) if color in colors],
-                bottom=0.62 + rows_height + 0.42)
-
-    # One colour needs no key when it is the expected one: the title says it.
-    colors = {color_of(f) for f in shown}
-    mixed = colors != {_BLUE}
-    return _render(draw, title, subtitle,
-                   body_height=0.62 + rows_height + (0.78 if mixed else 0.42))
+    return _render(draw, title, subtitle, body_height=bottom + len(rows) * pitch + 0.42)
 
 
 # ---------------------------------------------------------------------------
@@ -327,36 +316,29 @@ def render_factors(factors: Sequence[Factor], title: str,
 
 def render_levels(levels: Sequence[Level], stat_key: str, title: str,
                   subtitle: str = '', min_games: int = 1) -> Optional[io.BytesIO]:
-    """``min_games``: levels with fewer games are drawn gray, as too few to trust."""
+    """``min_games``: levels with fewer games are gray, as too few to trust."""
     if not levels:
         return None
     stat = STATS[stat_key]
     games = sum(level.games for level in levels)
     overall = sum(level.wins for level in levels) / games * 100
     pitch = 0.68
-    rows_height = len(levels) * pitch
-    thin = [level for level in levels if level.games < min_games]
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(levels), pitch, left=3.0, bottom=0.3, width=4.0)
-        ax.set_xlim(0, max([level.win_rate for level in levels] + [overall, 1]) * 1.16)
+        ax = _row_axes(fig, len(levels), pitch, left=2.5, bottom=0.18, width=5.1)
+        ax.set_xlim(0, max([level.win_rate for level in levels] + [overall, 1]) * 1.22)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
         _reference_line(ax, overall, f"overall {overall:.0f}%")
         for i, level in enumerate(levels):
-            y = len(levels) - 1 - i
-            _bar(ax, 0, level.win_rate, y,
-                 _NEUTRAL if level in thin else _BLUE, thickness=40)
-            _tip_label(ax, level.win_rate, y, f"{level.win_rate:.0f}% won")
+            y, thin = len(levels) - 1 - i, level.games < min_games
+            ink = _TEXT_SECONDARY if thin else _TEXT
+            _bar(ax, 0, level.win_rate, y, _NEUTRAL if thin else _BLUE, thickness=40)
+            _tip_label(ax, level.win_rate, y, f"{level.win_rate:.0f}% won", color=ink)
             _row_label(ax, y, f"{level.label} {stat.label}",
-                       f"{format_value(stat, level.low)} to {format_value(stat, level.high)}"
-                       f"  ·  {level.games} game{'s' if level.games != 1 else ''}")
-        if thin:
-            _legend(fig, [(_BLUE, f"{min_games} or more games"),
-                          (_NEUTRAL, f"under {min_games} games: too few to trust")],
-                    bottom=0.3 + rows_height + 0.42)
+                       f"{format_value(stat, level.low)} to {format_value(stat, level.high)}  ·  "
+                       f"{'only ' * thin}{level.games} game{'s' if level.games != 1 else ''}", ink)
 
-    return _render(draw, title, subtitle,
-                   body_height=0.3 + rows_height + (0.78 if thin else 0.4))
+    return _render(draw, title, subtitle, body_height=0.18 + len(levels) * pitch + 0.42)
 
 
 # ---------------------------------------------------------------------------
@@ -393,11 +375,11 @@ def render_relationship(rel: Relationship, x_stat: str, y_stat: str, x_label: st
         ax.set_xlim(min(xs) - x_pad, max(xs) + x_pad)
         ax.set_ylim(min(ys) - y_pad, max(ys) + y_pad)
         if rel.slope is not None:
-            # A flat-ish cloud gets a gray line: orange would promise a trend.
+            # A flat-ish cloud gets a gray line: a bright one would promise a trend.
             real = rel.r is not None and abs(rel.r) >= 0.2
             x0, x1 = min(xs), max(xs)
             y0, y1 = rel.slope * x0 + rel.intercept, rel.slope * x1 + rel.intercept
-            ax.plot([x0, x1], [y0, y1], color=_ORANGE if real else _NEUTRAL,
+            ax.plot([x0, x1], [y0, y1], color=_TEXT if real else _NEUTRAL,
                     linewidth=2.6, solid_capstyle='round', zorder=4)
             ax.annotate('trend' if real else 'no clear trend', xy=(x1, y1),
                         xytext=(0, 9), textcoords='offset points', color=_TEXT,
@@ -426,34 +408,28 @@ def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io
     rows_height = len(metrics) * pitch
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(metrics), pitch, left=1.75, bottom=0.65, width=3.6)
+        ax = _row_axes(fig, len(metrics), pitch, left=1.6, bottom=0.18, width=3.75)
         # Each stat has its own unit, so each row is scaled to its own larger
         # bar: lengths compare warm with cold, never one stat with another.
-        ax.set_xlim(0, 1.2)
+        ax.set_xlim(0, 1.3)
         ax.axvline(0, color=_AXIS, linewidth=1.2, zorder=4)
-        _column(ax, 0.95, None, 'eligible games', header=True)
+        _column(ax, 0.95, None, 'games', header=True)
         _column(ax, 2.25, None, 'difference', header=True)
         for i, metric in enumerate(metrics):
             y = len(metrics) - 1 - i
             stat = STATS[metric.stat]
             scale = max(metric.warm, metric.cold) or 1
-            for value, offset, color in ((metric.warm, 0.2, _BLUE),
-                                         (metric.cold, -0.2, _NEUTRAL)):
+            for value, games, offset, color, what in (
+                    (metric.warm, metric.warm_games, 0.2, _BLUE, 'warm'),
+                    (metric.cold, metric.cold_games, -0.2, _NEUTRAL, 'cold')):
                 _bar(ax, 0, max(value, 0) / scale, y + offset, color, thickness=30)
-                _tip_label(ax, max(value, 0) / scale, y + offset,
-                           format_value(stat, value), bold=color == _BLUE)
+                _tip_label(ax, max(value, 0) / scale, y + offset, format_value(stat, value), what)
+                _column(ax, 0.95, y + offset, str(games), color=_TEXT_SECONDARY)
             _row_label(ax, y, stat.label)
             text, color = delta_cell(stat, metric.warm - metric.cold, metric.cold)
-            _column(ax, 0.95, y, f'{metric.warm_games} / {metric.cold_games}')
             _column(ax, 2.25, y, text, color=color)
-        _legend(fig, [(_BLUE, 'warm-up'), (_NEUTRAL, 'no recorded warm-up')],
-                bottom=0.65 + rows_height + 0.4)
 
-        fig.text(0.04, 0.13 / fig.get_figheight(),
-                 'Start-to-start within 2 hours. Bars scaled per stat: compare within each row.\n'
-                 f'Eligible games shown as warm-up / no warm-up; minimum {MIN_WARMUP_GAMES} each.',
-                 color=_TEXT_SECONDARY, fontsize=9.5, ha='left', va='bottom')
-    return _render(draw, title, subtitle, body_height=0.65 + rows_height + 0.75)
+    return _render(draw, title, subtitle, body_height=0.18 + rows_height + 0.42)
 
 
 # ---------------------------------------------------------------------------
@@ -463,17 +439,15 @@ def render_warmup(warmup: Warmup, title: str, subtitle: str = '') -> Optional[io
 def render_breakdown(groups: Sequence[Group], stat_key: str, overall: Optional[float],
                      title: str, subtitle: str = '',
                      min_games: int = 1) -> Optional[io.BytesIO]:
-    """``min_games``: groups with fewer games are drawn gray, as too few to trust."""
+    """``min_games``: groups with fewer games are gray, as too few to trust."""
     shown: List[Group] = [g for g in groups if g.value is not None][:MAX_GROUPS]
     if not shown:
         return None
     stat = STATS[stat_key]
     pitch = 0.44
-    rows_height = len(shown) * pitch
-    thin = [g for g in shown if g.games < min_games]
 
     def draw(fig, plt):
-        ax = _row_axes(fig, len(shown), pitch, left=1.9, bottom=0.25, width=4.2)
+        ax = _row_axes(fig, len(shown), pitch, left=1.9, bottom=0.18, width=4.2)
         values = [g.value for g in shown]
         lo = min(values + [0, overall or 0])
         hi = max(values + [0, overall or 0])
@@ -485,15 +459,11 @@ def render_breakdown(groups: Sequence[Group], stat_key: str, overall: Optional[f
             _reference_line(ax, overall, f"overall {format_value(stat, overall)}")
         _column(ax, 1.55, None, 'games', header=True)
         for i, group in enumerate(shown):
-            y = len(shown) - 1 - i
-            _bar(ax, 0, group.value, y, _NEUTRAL if group in thin else _BLUE, thickness=34)
-            _tip_label(ax, group.value, y, format_value(stat, group.value))
-            _row_label(ax, y, group.label)
-            _column(ax, 1.55, y, str(group.games), color=_TEXT_SECONDARY)
-        if thin:
-            _legend(fig, [(_BLUE, f"{min_games} or more games"),
-                          (_NEUTRAL, f"under {min_games} games: too few to trust")],
-                    bottom=0.25 + rows_height + 0.42)
+            y, thin = len(shown) - 1 - i, group.games < min_games
+            ink = _TEXT_SECONDARY if thin else _TEXT
+            _bar(ax, 0, group.value, y, _NEUTRAL if thin else _BLUE, thickness=34)
+            _tip_label(ax, group.value, y, format_value(stat, group.value), color=ink)
+            _row_label(ax, y, group.label, color=ink)
+            _games(ax, 1.55, y, group.games, thin)
 
-    return _render(draw, title, subtitle,
-                   body_height=0.25 + rows_height + (0.78 if thin else 0.42))
+    return _render(draw, title, subtitle, body_height=0.18 + len(shown) * pitch + 0.42)

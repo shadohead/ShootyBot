@@ -16,11 +16,11 @@ from typing import List, Optional, Sequence, Tuple
 
 import replay_sound
 from canvas import Canvas, real, small
-from match_card import GOLD, RECAP, hero, scenery
+from match_card import hero, scenery
+from palette import FAINT, GOLD, SPIKE_INK, THEM, US
 from reel_moments import TITLE_MS, Moment, parts, said
-from replay_chart import (DISC, GROW_MS, HEIGHT, INK2, SPIKE_INK, THEM, US, WIDTH, Painter,
-                          _font, _paste, _spike)
-from replay_ground import BG, SIZE, Ground, ground_for
+from replay_chart import DISC, GROW_MS, HEIGHT, WIDTH, Painter, _font, _paste, _spike
+from replay_ground import SIZE, Ground, ground_for
 from replay_magnifier import View
 from replay_video import FPS, encode
 from round_replay import SPIKE_MS
@@ -87,9 +87,6 @@ class Clip:
         self._words = self._title(replay["map"], assets)
         self._card = _whole(self._words)
         self._last: Tuple = (None, None)
-        # The painter's grey ground becomes the look's, and what is bright stays.
-        self._ground = [round(v + (to - was) * (1 - v / 255)) if v > was - to else 0
-                        for to, was in zip(self._words.look.ground, BG) for v in range(256)]
 
     def _at(self, ms: float) -> float:
         """The time in the round's own video."""
@@ -142,13 +139,13 @@ class Clip:
     def _map(self, video: float):
         from PIL import Image
         part = self.painter.part(self._view, video)
-        return part.resize((MAP, MAP), Image.BICUBIC).point(self._ground)
+        return part.resize((MAP, MAP), Image.BICUBIC)
 
     # -- beside it ------------------------------------------------------------
 
     def _title(self, name: str, assets) -> Canvas:
         """Who and what, over the painting of the map."""
-        moment, cast, canvas = self.moment, self.moment.cast, Canvas(WIDE, TALL, RECAP)
+        moment, cast, canvas = self.moment, self.moment.cast, Canvas(WIDE, TALL)
         d, look = canvas.d, canvas.look
         scenery(canvas, assets.map_splash(name), TALL)
         headline, line = said(moment)
@@ -166,7 +163,7 @@ class Clip:
         """The title with everybody in the round below it, crossed out when they are down."""
         if self._last[0] == n:
             return self._last[1]
-        painter, moment, canvas = self.painter, self.moment, Canvas(WIDE, TALL, RECAP)
+        painter, moment, canvas = self.painter, self.moment, Canvas(WIDE, TALL)
         canvas.image.paste(self._words.image)
         d, look = canvas.d, canvas.look
         fallen = moment.story.beats[n].fallen if n >= 0 else frozenset()
@@ -181,8 +178,8 @@ class Clip:
                 canvas.paste(face, (x, y), face)
                 if down:
                     near, far = FACE * .27, FACE * .73
-                    d.line((x + near, y + near, x + far, y + far), INK2, 7)
-                    d.line((x + near, y + far, x + far, y + near), INK2, 7)
+                    d.line((x + near, y + near, x + far, y + far), FAINT, 7)
+                    d.line((x + near, y + far, x + far, y + near), FAINT, 7)
         self._last = n, _whole(canvas)
         return self._last[1]
 
@@ -194,7 +191,7 @@ class Clip:
         spike = {b.kind: b.t for b in story.beats[:n + 1] if b.kind != "kill"}
         if "plant" in spike:
             left = max(0, spike["plant"] + SPIKE_MS - min(t, story.end)) / 1000
-            colour = INK2 if "defuse" in spike else SPIKE_INK
+            colour = FAINT if "defuse" in spike else SPIKE_INK
             _paste(image, _spike(50, colour), 60, 420)
             ImageDraw.Draw(image).text((92, 420), f"{left:.1f}", font=_font(46, True),
                                        fill=colour, anchor="lm")

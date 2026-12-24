@@ -28,6 +28,7 @@ from games_view import GAMES, GameSelect, build_game
 from menu import Place
 from round_replay import build
 from tests import seasons
+from tests.drawings import chart_words
 from tests.layouts import controls, shown
 from tests.replays import raw_match
 
@@ -351,7 +352,7 @@ def test_a_review_shows_form_and_what_stood_out(db):
     assert form.score.isdigit() and form.caption.endswith("of the last 100 games")
     assert len(form.recent) == 8 and form.current == 7
     assert [(t.tag, t.label) for t in tracks] == [
-        ("WENT WELL", "Headshot %"), ("WORK ON THIS", "First death %")]
+        ("Went well", "Headshot %"), ("Work on this", "First death %")]
     assert strip is None and "Work on first death %" in labels(view)
     assert f'shooty:coach:go:work:{ME}:fdr' in controls(view)
 
@@ -408,7 +409,7 @@ def test_an_old_verdict_leaves_the_review(db):
     set_goal(db, 'hs', play(db, 120))
     play(db, 25, first=120, seed=3)
     review('m144')
-    assert db.drawn[-1][2].heading in {name.upper() for name, *_ in coach_view.VERDICTS.values()}
+    assert db.drawn[-1][2].heading in {name for name, *_ in coach_view.VERDICTS.values()}
     play(db, 1, first=145, seed=4)
     view = review('m145')
     assert db.drawn[-1][2] is None and "My goal" in labels(view)
@@ -713,30 +714,31 @@ async def test_a_button_from_before_leads_to_the_same_round():
 def test_right_is_better_whichever_way_a_stat_goes(stat, value):
     usual, low, high = (130, 110, 150) if stat == 'adr' else (10, 6, 14)
     track = coach_view._track(coach.Comparison(
-        stat, value, usual, low, high, 2.0, 100, None, usual, 2.0), "WENT WELL", 'good')
+        stat, value, usual, low, high, 2.0, 100, None, usual, 2.0), "Went well", 'good')
     assert track.low < track.usual < track.high < track.value
     assert track.shown == coach.text(stat, value) and '-' not in track.note + track.shown
 
 
-def test_every_picture_can_be_drawn():
+def test_every_picture_can_be_drawn(monkeypatch):
     from PIL import Image
     rnd = random.Random(1)
     marks = tuple((rnd.randrange(101), rnd.choice('WLD')) for _ in range(8))
-    track = coach_chart.Track("WENT WELL", 'good', "Headshot %", 38.2, 24, 17, 31, "38.2%", "Usually")
-    strip = coach_chart.GoalStrip("ADR", "GOAL", 'plain', (True, False), 1, 20, "So far 120")
+    track = coach_chart.Track("Went well", 'good', "Headshot %", 38.2, 24, 17, 31, "38.2%", "Usually")
+    strip = coach_chart.GoalStrip("ADR", "Goal", 'plain', (True, False), 1, 20, "So far 120")
     goal = coach_chart.GoalChart(
         "ADR", "2 of 20 games", 'plain', "120", "so far", (100.0, 140.0), (100.0, 120.0), 130, 140,
         136, 120, "usual 130", "140", 20, True)
     row = coach_chart.StandingRow("ADR", "120", 'bad', 120, 130, 125, 135, "usual 130")
-    drawn = [
-        coach_chart.render_review(coach_chart.Form("72", "Better", marks, 7), (track,), strip),
-        coach_chart.render_review(coach_chart.Form(None, "Soon", (), None, 0, 60), (), None),
-        coach_chart.render_review(coach_chart.Form("0", "Lowest", marks[:1], 0),
-                                  (track._replace(tag="", tone='plain'),) * 3, None),
-        coach_chart.render_goal(goal), coach_chart.render_goal(goal._replace(games=(), running=())),
-        coach_chart.render_goal(goal._replace(higher_is_better=False, improved=120, better=124,
-                                              slipped=140, block=40)),
-        coach_chart.render_standings("Lately", (row, row._replace(recent=None, shown="")))]
-    for picture in drawn:
-        image = Image.open(picture)
+    review, goals = coach_chart.render_review, coach_chart.render_goal
+    made = []
+    for render, *args in (
+            (review, coach_chart.Form("72", "Better", marks, 7), (track,), strip),
+            (review, coach_chart.Form(None, "Soon", (), None, 0, 60), (), None),
+            (review, coach_chart.Form("0", "Lowest", marks[:1], 0),
+             (track._replace(tag="", tone='plain'),) * 3, None),
+            (goals, goal), (goals, goal._replace(games=(), running=())),
+            (goals, goal._replace(higher_is_better=False, improved=120, better=124, slipped=140, block=40)),
+            (coach_chart.render_standings, "Lately", (row, row._replace(recent=None, shown="")))):
+        chart_words(monkeypatch, lambda: made.append(render(*args)) or made[-1])
+        image = Image.open(made[-1])
         assert image.width == 900 and image.height > 150

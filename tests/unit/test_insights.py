@@ -1,5 +1,6 @@
 """Stat insights: side analysis, relationship maths, charts, the card and command."""
 
+import math
 import os
 import re
 import sys
@@ -19,6 +20,7 @@ import insight_view
 import insights
 import trends
 from database import DatabaseManager
+from tests.drawings import chart_words
 from trend_view import PlayerData
 from valorant_client import ValorantClient
 
@@ -505,15 +507,30 @@ class TestCharts:
         groups = [insights.Group('Ascent', 60.0, 9), insights.Group('Bind', 100.0, 1)]
         chart = insight_chart.render_breakdown(groups, 'win', 64.0, 'T', 'S', min_games=3)
         plain = insight_chart.render_breakdown(groups, 'win', 64.0, 'T', 'S')
-        # The colour key only appears (making the image taller) when it is needed.
-        assert _png_height(chart) > _png_height(plain)
+        assert chart.getvalue() != plain.getvalue()
 
-    def test_factors_in_both_directions_get_a_colour_key(self):
-        one_way = [insights.Factor('kd', 1.3, 0.7, 9, 9, 1.4)]
-        both = one_way + [insights.Factor('mk', 0.6, 0.9, 9, 9, -0.5),
-                          insights.Factor('hs', 21.0, 20.6, 9, 9, 0.05)]
-        short = _png_height(insight_chart.render_factors(one_way * 3, 'T'))
-        assert _png_height(insight_chart.render_factors(both, 'T')) > short
+    def test_words_never_overlap_and_no_colour_is_explained(self, monkeypatch):
+        rows, factor = self.rows(), insights.Factor
+        gaps = [factor('kd', 1.3, 0.7, 9, 9, 1.4), factor('def', 61.0, 35.0, 9, 9, math.inf),
+                factor('mk', 0.6, 0.9, 9, 9, -1.5), factor('atk', 61.0, 65.0, 9, 9, 0.5)]
+        warmup = insights.Warmup(5, 5, [insights.WarmupMetric('win', 100.0, 0.0, 5, 5),
+                                        insights.WarmupMetric('dd', -30.0, 120.0, 5, 5),
+                                        insights.WarmupMetric('kd', 0.9, 1.2, 5, 1)])
+        groups = [insights.Group('Ascent', 60.0, 9), insights.Group('Iron 1 and Bronze 3', -100.0, 1)]
+        rel = insights.relationship(rows, 'hs', 'competitive', 'dd', 'competitive')
+
+        def words(render, *args, **kwargs):
+            shown = chart_words(monkeypatch, lambda: render(*args, 'A title', 'who', **kwargs))
+            assert not re.search('gr[ae]y|colou?r|longer|better|dot|bar', ' '.join(shown), re.I)
+            return shown
+        shown = words(insight_chart.render_factors, gaps)
+        assert {'higher in losses', 'higher in wins', 'completely separates'} <= set(shown)
+        assert 'Attack round win % (mixed)' in shown and shown.count('big gap') == 2
+        assert 'higher in wins' not in words(insight_chart.render_factors, gaps[:2])
+        assert 'only 1' in words(insight_chart.render_breakdown, groups, 'dd', 64.0, min_games=3)
+        assert {'warm', 'cold'} <= set(words(insight_chart.render_warmup, warmup))
+        words(insight_chart.render_levels, insights.win_rate_by_level(rows, 'hs'), 'hs')
+        words(insight_chart.render_relationship, rel, 'hs', 'dd', 'X', 'Y')
 
     def test_warmup_with_no_difference_and_a_drop(self):
         warmup = insights.Warmup(5, 5, [insights.WarmupMetric('win', 50.0, 50.0, 5, 5),
