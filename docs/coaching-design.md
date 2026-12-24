@@ -52,7 +52,7 @@ Every number below marked "measured" comes from the six roster players on the st
 - What was different about a single outlier game.
 - Thrown rounds, comebacks and upsets as rounds to rewatch.
   The replay cards name them.
-- Trade stats, the death map, and a goals page on the site.
+- Trade stats, and a goals page on the site.
 
 ## Principles
 
@@ -367,8 +367,7 @@ These are marked in words, with a shape and a colour:
 - 3+ kill rounds
 - leads of two or more players that were lost, and deficits of two or more that were won
 
-A **death map** was prototyped and is not built yet.
-It would show where the whole squad died in a match, and later across many games on one map, which is where habits show up.
+Where one player keeps dying across many games on one map is a picture of its own, see below.
 
 ### Rules
 
@@ -401,6 +400,49 @@ Discord can show pictures and buttons, but it cannot let someone drag players ar
 A round page on the stats site could: a play and scrub bar, moving agents, drawing lines, and a link back to the Discord message.
 The exact snapshots are small enough to publish as data.
 Publishing them means rounds become public, so it needs a decision first, and strangers must stay unnamed.
+
+## Where a player keeps dying
+
+The question is whether a player dies in one place more than others do, and whether that is a habit or a few bad rounds.
+It was measured on the seven linked players and seven maps, which is 45 pairs of a player and a map with 10 to 30 ranked games.
+
+### What didn't hold up
+
+- **The biggest pile of deaths** is where everybody fights, so it says more about the map than about the player.
+- **A bar for each place**, like "more often than 95% of the others": with hundreds of places to choose from it finds a habit in 30 to 90% of made-up players who have none.
+- **The named places of the map** as they are: they are of very different sizes, and circles of 8 metres on foot around any point find more that comes back.
+- **How many of the fights there are won, and how many deaths are traded**: neither comes back in a player's other games, so both are only counted.
+- **Guns**: no place had deaths that were clearly to one kind of gun.
+
+### The rule
+
+Take the place where a player fights the most in excess of what everybody else in the same games does there on the same side, among those where they die at least 1.5 times as often as they get a kill.
+It counts if at most 2.5% of made-up players have a place as striking.
+A made-up player is put together from single games of as many strangers, so they have no habits, and the same number of games.
+It also needs 5 deaths, in a third of the games, and one in the last 5 games.
+Their own best spot is the same with kills instead of deaths, on the same side.
+
+| Bar | Pairs with a habit | Again in the other half of the games | Strangers put together, with a "habit" |
+|---|---|---|---|
+| 1% | 6 of 45 | 3 of 4 | 1 to 3% |
+| 2.5% | 13 of 45 | 4 of 6 | 3 to 5% |
+| 5% | 15 of 45 | 6 of 8 | 5 to 9% |
+| 10% | 23 of 45 | 9 of 13 | 11 to 13% |
+
+"Again" is a place found in every other game, with more deaths than others have there in the games in between too.
+There they had 1.6 times as many as others at the bar that was chosen.
+The bot finds 12 of the 13, with every one of the seven players on at least one map.
+With 45 pairs to look at, one or two of those will be luck.
+
+With 5 or 6 games on a map a third of what was found was luck, so nothing is said before the tenth.
+
+### Limits
+
+- A death counts where it happened and with whoever was near at that moment.
+  Why the player was there, and what utility was used, is not in the data.
+- "Others" are everyone in the same matches, whatever agent they play.
+  A place that comes with an agent can look like a habit of the player.
+- Seven players are few, so the rates above are rough.
 
 ## Showing the real VOD
 
@@ -479,7 +521,8 @@ This was the plan.
 | `/shootycoach` | `commands/trend_commands.py` |
 | New stats (first-death rate, assists per round, 2+ kill rounds) | `trends.STATS`, so trends, insights and the site get them too |
 | Goals, round pointers and snapshots | New tables in `database.py` |
-| Moment, time lapse and death map | New `round_replay.py` (pure positions and routes) and `round_chart.py` (Pillow) |
+| Moment and time lapse | New `round_replay.py` (pure positions and routes) and `round_chart.py` (Pillow) |
+| Where a player keeps dying | `death_spots.py` (pure), `death_map.py` (Pillow), `death_view.py` and `maps_view.py` |
 | Recap line and button | `match_tracker.py` and `recap_view` in `replay_posts.py` |
 
 ```sql
@@ -524,8 +567,7 @@ Things to watch:
 3. **Rounds to rewatch.**
    Start saving moments and snapshots as early as step 1, so there is history to show.
 4. **The round on a map.**
-   Built: the moment and the round played back, for the whole stack.
-   The death map is still to do.
+   Built: the moment and the round played back, for the whole stack, and where a player keeps dying.
 5. **What goes with it.**
    Conditions for the goal stat.
 6. **Trade stats**, then a round page and a goals page on the site.

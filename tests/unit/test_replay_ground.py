@@ -198,19 +198,36 @@ def test_what_nobody_can_walk_is_one_short_blink_right_before_it(ground):
     assert gone[0] > 1_000 + ms - 700
 
 
-def test_teleporters_are_used_and_the_line_between_them_is_no_floor(monkeypatch):
-    """On Bind people used to walk inside the line drawn for a teleporter."""
+@pytest.fixture
+def teleporter(monkeypatch):
+    """The rooms, with a way from one corner to the other and a line drawn for it."""
     art = Rooms().map_art('')
     ImageDraw.Draw(art.image).rectangle((440, 480, 583, 559), fill=(20, 170, 140, 255))
     monkeypatch.setitem(replay_ground.TELEPORTERS, 'rooms',
                         ((tuple(world((60, 100))), tuple(world((960, 900)))),))
-    ground = Ground(art, 'Rooms')
+    return Ground(art, 'Rooms')
+
+
+def test_teleporters_are_used_and_the_line_between_them_is_no_floor(teleporter):
+    """On Bind people used to walk inside the line drawn for a teleporter."""
+    ground = teleporter
     assert (512 // CELL, 520 // CELL) not in ground.walk
     tracks = two(ground, (100, 100), (900, 900), 4_000)
     spots = [tracks.at(t)[0] for t in range(1_000, 5_001, 20)]
     leaps = [(a, b) for a, b in zip(spots, spots[1:]) if metres(a.at, b.at) > 1]
     assert len(leaps) == 1 and leaps[0][0].shown < .2
     assert metres(leaps[0][0].at, (60, 100)) < 1 and metres(leaps[0][1].at, (960, 900)) < 1
+
+
+@pytest.mark.parametrize('ms', [1, 60, 150, 200, 300, 400])
+def test_a_teleporter_can_be_taken_in_no_time(teleporter, ms):
+    """Two things recorded right before and after it used to cost the whole video."""
+    a, b = (80, 100), (944, 900)
+    tracks = two(teleporter, a, b, ms)
+    leg = tracks._legs[max(leg for leg in tracks._legs if leg[0] == 0)]
+    assert leg.second and 1_000 < leg.cut < 1_000 + ms
+    assert metres(tracks.at(1_000)[0].at, a) < .1 and metres(tracks.at(1_000 + ms)[0].at, b) < .1
+    assert all(0 <= tracks.at(1_000 + ms * k / 20)[0].shown <= 1 for k in range(21))
 
 
 @pytest.mark.parametrize('kind,since', [('plant', 13_000), ('defuse', 17_000)])

@@ -528,7 +528,8 @@ class Tracks:
             return Leg(self._walk(i, parts[0], a.t, b, run))
         if parts:
             one, two = parts
-            cut = a.t + min(max(ms * Walk(one).length / (far or 1), BLINK_MS / 2), ms - BLINK_MS / 2)
+            edge = min(BLINK_MS / 2, ms / 4)        # both walks take some time
+            cut = a.t + min(max(ms * Walk(one).length / (far or 1), edge), ms - edge)
             return Leg(self._walk(i, one, a.t, Point(cut, one[-1], None), run),
                        self._walk(i, two, cut, b, run), cut)
         # Nobody walks that, so they are gone here and there again, at a time

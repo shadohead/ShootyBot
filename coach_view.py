@@ -20,7 +20,9 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from pathlib import PurePosixPath
 from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit
 
 import discord
 
@@ -29,6 +31,7 @@ import coach
 import coach_chart
 import coach_moments
 import coach_store
+import death_view
 import replay_video
 import trends
 from database import database_manager
@@ -49,6 +52,8 @@ logger = logging.getLogger(__name__)
 PICTURE = "coach.png"
 PLAYING = 1001                  # the id of what is shown of a round; Discord numbers the rest from 1
 RECENT_FORMS = 8
+DEATHS = 2                      # rounds to watch where the player keeps dying
+DEATHS_SECONDS = 5              # to find out where that is, before the review goes without
 PAST_GOALS = 4
 VERDICT_GAMES = 5               # later reviews that still show an ended goal
 AWAY = timedelta(days=14)
@@ -288,13 +293,39 @@ def _score(game: dict, replay: Optional[dict]) -> str:
     return word if game.get('won') is not None else ''
 
 
+def watch_section(match_id: str, number: int, words: str) -> discord.ui.Section:
+    """A round and what there is to see in it."""
+    return discord.ui.Section(discord.ui.TextDisplay(words),
+                              accessory=WatchButton(match_id, number))
+
+
 def _watch(match_id: str, moment: coach_moments.Moment) -> discord.ui.Section:
     result = {True: ', won', False: ', lost'}.get(moment.won, '')
-    return discord.ui.Section(
-        discord.ui.TextDisplay(
-            f"{'🏅' if moment.good else '🔍'} **Round {moment.round}, {clock(moment.t)}**{result}\n"
-            f"{moment.what}.\n-# {moment.ask}"),
-        accessory=WatchButton(match_id, moment.round))
+    return watch_section(
+        match_id, moment.round,
+        f"{'🏅' if moment.good else '🔍'} **Round {moment.round}, {clock(moment.t)}**{result}\n"
+        f"{moment.what}.\n-# {moment.ask}")
+
+
+async def _deaths(player: Player, game: dict, shown: Iterable[int]) -> Built:
+    """Where the player keeps dying on the game's map, or nothing. The rounds that are
+    ``shown`` above already aren't offered again."""
+    match_id = game['match_id']
+    try:
+        habits = await asyncio.wait_for(asyncio.to_thread(
+            death_view.habits, str(game.get('map')), player.data.puuids), DEATHS_SECONDS)
+        if not habits or not habits.found.habit or match_id not in habits.found.matches:
+            return [], []
+        picture, file = await death_view.picture(habits, player.data.name)
+    except Exception as e:
+        log_error("looking for where a player keeps dying", e)
+        return [], []
+    played = {r['match_id']: coach.started(r) for r in player.data.rows}
+    rounds = death_view.rounds(habits, match_id, DEATHS, {(match_id, n) for n in shown})
+    return [discord.ui.Separator(),
+            discord.ui.TextDisplay(death_view.headline(habits, match_id)), picture,
+            *(watch_section(d.match, d.round, death_view.about(habits, d, played, match_id))
+              for d in rounds)], [file]
 
 
 class Judged(NamedTuple):
@@ -406,6 +437,10 @@ async def build_review(match_id: str, user_id: int, guild: Optional[discord.Guil
         if chosen:
             items.append(discord.ui.Separator())
             items += [_watch(match_id, m) for m in chosen]
+        if ranked:
+            deaths, pictures = await _deaths(player, game, [m.round for m in chosen])
+            items += deaths
+            files += pictures
     if posted:
         controls = [ReviewButton(match_id), CoachButton('open', user_id)]
     else:
@@ -660,8 +695,11 @@ def _open_game(interaction: discord.Interaction, match_id: str = '') -> Awaitabl
         interaction, Place('games', interaction.user.id, match_id))
 
 
+_REVIEW_RE = r'shooty:review:(?P<match_id>[\w-]{1,48})'
+
+
 class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
-                   template=r'shooty:review:(?P<match_id>[\w-]{1,48})'):
+                   template=_REVIEW_RE):
     """Sits under a match recap. Everyone who presses it gets their own review."""
 
     def __init__(self, match_id: str) -> None:
@@ -685,34 +723,36 @@ _GO_RE = r'shooty:coach:go:(?P<action>\w+):(?P<player>\d+)(?::(?P<value>[\w-]{1,
 
 
 def _as_it_is(message: discord.Message) -> Built:
-    """A review the way its message shows it, to change something about it. The
-    picture stays the upload that it is, so it doesn't load again."""
+    """A card the way its message shows it, to change something about it. The
+    pictures stay the uploads that they are, so they don't load again."""
     view = discord.ui.LayoutView.from_message(message, timeout=None)
     view.stop()                 # its buttons are found by their custom ids
     files = []
     for part in view.walk_children():
         if isinstance(part, discord.ui.MediaGallery) and part.id != PLAYING:
             picture, = part.items           # the message's own, so it isn't changed itself
-            files.append(Upload(picture.media.attachment_id, PICTURE))
+            name = PurePosixPath(urlsplit(picture.media.url).path).name
+            files.append(Upload(picture.media.attachment_id, name))
             part.items = [discord.MediaGalleryItem(
-                f"attachment://{PICTURE}", description=picture.description)]
+                f"attachment://{name}", description=picture.description)]
     return view, files
 
 
 def _put_round(view: discord.ui.LayoutView, state: ReplayState,
                shown: Optional[discord.ui.Item] = None, hide: bool = False) -> None:
-    """Have ``shown`` under a round of a review and nothing under any other. With
+    """Have ``shown`` under a round of a card and nothing under any other. With
     ``hide`` the round's button takes it away again."""
     card = view.children[0]
     parts = [part for part in card.children if part.id != PLAYING]
     rounds = {}
     for part in parts:
         if isinstance(part, discord.ui.Section):
-            number = int(re.fullmatch(_ROUND_RE, part.accessory.custom_id)['round'])
-            part.accessory = WatchButton(state.match_id, number, hide and number == state.round)
-            rounds[number] = part
+            button = re.fullmatch(_ROUND_RE, part.accessory.custom_id)
+            of = ReplayState(button['match_id'], int(button['round']))
+            part.accessory = WatchButton(*of, hide and of == state)
+            rounds[of] = part
     # A review can have changed since it was posted, and tell of other rounds by now.
-    above = rounds.get(state.round) or next(reversed(rounds.values()), parts[0])
+    above = rounds.get(state) or next(reversed(rounds.values()), parts[0])
     card.clear_items()
     for part in parts:
         card.add_item(part)
@@ -722,11 +762,16 @@ def _put_round(view: discord.ui.LayoutView, state: ReplayState,
 
 
 def _own_copy(interaction: discord.Interaction, match_id: str) -> Builder:
-    """What builds a private copy of a posted review: for the player the one they
-    get themselves, and for anyone else the same as everyone sees."""
+    """What builds a private copy of a posted review, with ``match_id`` if it doesn't
+    say which: for the player the one they get themselves, and for anyone else the
+    same as everyone sees."""
     me, guild, client = interaction.user.id, interaction.guild, interaction.client
-    found = (re.fullmatch(_GO_RE, custom_id) for custom_id in custom_ids(interaction.message))
+    controls = custom_ids(interaction.message)
+    found = (re.fullmatch(_GO_RE, custom_id) for custom_id in controls)
     player = next((int(button['player']) for button in found if button), me)
+    # A round in it can be of another match than the review.
+    found = (re.fullmatch(_REVIEW_RE, custom_id) for custom_id in controls)
+    match_id = next((button['match_id'] for button in found if button), match_id)
     if player == me:
         return client.get_cog('MenuCommands').page(Place('games', me, match_id), interaction)[0]
 
