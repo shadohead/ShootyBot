@@ -11,7 +11,7 @@ import match_card
 import match_page
 from match_awards import awards
 from coach_recap import Note
-from match_card import Art, Columns, printable, render_card
+from match_card import SHOWN, TALLEST, Art, Columns, panels, printable, render_card
 from match_facts import Facts, flow
 from match_page import VIEWS, Page, render_view
 from replay_chart import BG
@@ -39,6 +39,10 @@ def telling(raw, art=True):
 def card(page, notes=None):
     given = awards(page.facts, page.ours, page.names.get)
     return render_card(page.facts, page.played, page.ours, page.names, given, notes or {}, page.art)
+
+
+def pictures(page, notes=None):
+    return [Image.open(BytesIO(panel.picture)) for panel in card(page, notes)]
 
 
 def odd_names(raw):
@@ -78,10 +82,11 @@ MATCHES = {
 @pytest.mark.parametrize("art", [True, False])
 def test_every_match_can_be_drawn(name, art):
     page = telling(MATCHES[name](), art)
-    data = card(page).getvalue()
-    image = Image.open(BytesIO(data))
-    assert image.width == match_card.WIDTH and 900 < image.height < 1500
-    assert len(data) < 700_000
+    cut = card(page)
+    assert [list(panel.blocks) for panel in cut] == [[0], [1, 2, 3, 4, 5]]
+    for panel, image in zip(cut, pictures(page)):
+        assert image.width == match_card.WIDTH and 400 < image.height <= TALLEST
+        assert len(panel.picture) < 400_000
     for view in VIEWS:
         drawn = Image.open(render_view(view, page))
         assert drawn.width == match_card.WIDTH and 400 < drawn.height < 2000
@@ -89,10 +94,53 @@ def test_every_match_can_be_drawn(name, art):
 
 def test_a_coachs_lines_make_room_for_themselves():
     page = telling(game("rrbrr"))
-    plain = Image.open(card(page))
+    plain = sum(image.height for image in pictures(page))
     up, down = Note('up', "38% headshots, usually 24%"), Note('down', "To work on: 0.4 K/D")
-    more = Image.open(card(page, {page.ours[1]: (up, down), page.ours[3]: (down,)}))
-    assert more.height == plain.height + 3 * match_card.NOTE
+    more = pictures(page, {page.ours[1]: (up, down), page.ours[3]: (down,)})
+    # One more panel, so an edge above and below it in place of the gap between two rows.
+    assert sum(image.height for image in more) == (
+        plain + 3 * match_card.NOTE + 2 * match_card.EDGE - match_card.GAP)
+
+
+def test_a_card_is_never_too_tall_to_be_shown_at_full_width():
+    """Discord shrinks a taller picture, and a whole card came out a third of its width."""
+    page = telling(game("rb" * 12))
+    lines = (Note('up', "a"), Note('down', "b"), Note('goal', "c"))
+    for loud in range(32):
+        notes = {page.ours[k]: lines for k in range(5) if loud >> k & 1}
+        cut = card(page, notes)
+        heights = [Image.open(BytesIO(panel.picture)).height for panel in cut]
+        assert all(match_card.WIDTH / tall >= SHOWN[0] / SHOWN[1] for tall in heights), loud
+        assert [b for panel in cut for b in panel.blocks] == list(range(6)) and len(cut) <= 4
+
+
+@pytest.mark.parametrize("blocks, expected", [
+    ([(0, 100)], [[0]]), ([(0, 500), (500, 1000)], [[0], [1]]),
+    ([(0, 300), (300, 500), (500, 600), (600, 700), (700, 800)], [[0, 1], [2, 3, 4]]),    # even
+    ([(0, 2000), (2010, 2100), (2110, 2200)], [[0], [1, 2]])])                  # nothing helps the first
+def test_as_few_panels_as_can_be(blocks, expected):
+    image = Image.new("RGB", (match_card.WIDTH, blocks[-1][1]))
+    assert [list(panel.blocks) for panel in panels(image, blocks)] == expected
+
+
+def test_a_panel_has_everything_of_its_blocks_and_nothing_of_the_others():
+    colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
+    image, blocks = Image.new("RGB", (match_card.WIDTH, 1500), BG), [(0, 500), (520, 1000), (1010, 1490)]
+    for colour, (top, bottom) in zip(colours, blocks):
+        image.paste(colour, (0, top, match_card.WIDTH, bottom))
+    first, *others = [Image.open(BytesIO(p.picture)).convert("RGB") for p in panels(image, blocks)]
+    edge = match_card.EDGE
+
+    def at(picture, y):
+        colour = picture.getpixel((500, y))
+        return next((k for k, c in enumerate(colours)
+                     if max(abs(a - b) for a, b in zip(c, colour)) < 12), None)
+    assert first.height == 500 + edge and at(first, 0) == at(first, 490) == 0
+    assert at(first, 500 + edge - 1) is None
+    for k, picture in enumerate(others, 1):
+        assert picture.height == 480 + 2 * edge
+        assert [at(picture, y) for y in (4, edge + 4, 480 + edge - 5, 480 + 2 * edge - 5)] == [
+            None, k, k, None]
 
 
 def test_a_line_to_work_on_has_a_mark_of_its_own():
@@ -187,13 +235,13 @@ def test_pictures_nobody_could_fetch_are_done_without():
             return lambda *_: None
     page = telling(game("rrb"), art=False)
     page.art.fetch(Down())
-    assert page.art.splash is None and Image.open(card(page)).width == match_card.WIDTH
+    assert page.art.splash is None and pictures(page)[0].width == match_card.WIDTH
 
 
 def test_the_painting_and_the_portrait_are_on_the_card():
     page = telling(game("rrb"))
-    with_art = Image.open(card(page)).convert("RGB")
-    without = Image.open(card(telling(game("rrb"), art=False))).convert("RGB")
+    with_art = pictures(page)[0].convert("RGB")
+    without = pictures(telling(game("rrb"), art=False))[0].convert("RGB")
     corner = (match_card.WIDTH - 60, 40)
     near = [abs(a - b) for a, b in zip(without.getpixel(corner), BG)]
     assert max(near) < 6 and with_art.getpixel(corner)[1] > without.getpixel(corner)[1] + 10

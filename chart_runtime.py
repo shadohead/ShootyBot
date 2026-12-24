@@ -1,4 +1,4 @@
-"""Run all pyplot work serially and reuse recent card PNGs."""
+"""Run all drawing serially and reuse recent pictures."""
 
 import asyncio
 import logging
@@ -46,30 +46,40 @@ async def render(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(_executor, fn, *args)
 
 
+def _size(drawn) -> int:
+    return len(drawn) if isinstance(drawn, bytes) else sum(len(p.picture) for p in drawn)
+
+
+def _handed_out(drawn):
+    return BytesIO(drawn) if isinstance(drawn, bytes) else list(drawn)
+
+
 def _render_cached(key, fn, args):
     # Keep the lookup and insertion on the worker too, so concurrent misses
     # for the same state only render once.
     global _png_bytes
     if key in _pngs:
         _pngs.move_to_end(key)
-        return BytesIO(_pngs[key])
-    chart = fn(*args)
-    if chart is None:
+        return _handed_out(_pngs[key])
+    drawn = fn(*args)
+    if drawn is None:
         return None
-    with chart:
-        png = chart.getvalue()
-    if len(png) <= _MAX_CHART_BYTES:
-        while (len(_pngs) >= _MAX_CHARTS
-               or _png_bytes + len(png) > _MAX_CHART_BYTES):
+    if isinstance(drawn, BytesIO):
+        with drawn:
+            drawn = drawn.getvalue()
+    size = _size(drawn)
+    if size <= _MAX_CHART_BYTES:
+        while len(_pngs) >= _MAX_CHARTS or _png_bytes + size > _MAX_CHART_BYTES:
             _, oldest = _pngs.popitem(last=False)
-            _png_bytes -= len(oldest)
-        _pngs[key] = png
-        _png_bytes += len(png)
-    return BytesIO(png)
+            _png_bytes -= _size(oldest)
+        _pngs[key] = drawn
+        _png_bytes += size
+    return _handed_out(drawn)
 
 
 async def render_cached(key, fn, *args):
-    """Return a fresh buffer for a card with a stable state and data key."""
+    """Return a card with a stable state and data key: a fresh buffer, or its
+    panels (``match_card.Panel``) if ``fn`` cuts it into some."""
     if key is None:
         return await render(fn, *args)
     return await render(_render_cached, key, fn, args)

@@ -12,6 +12,7 @@ import discord
 
 from context_manager import context_manager
 from database import database_manager
+from utils import plain
 
 MIN_SQUAD = 2       # so many linked players make a match worth a recap
 
@@ -79,4 +80,4 @@ def someone_to_link(guild: Optional[discord.Guild], players: Iterable[int]) -> b
 
 def called(player: Dict[str, Any]) -> str:
     """A player's name, safe to put in a message."""
-    return discord.utils.escape_markdown(player['member'].display_name)
+    return plain(player['member'].display_name)

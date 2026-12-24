@@ -25,6 +25,7 @@ from database import database_manager
 from replay_studio import studio
 from round_replay import Cast, Story, key_rounds, stories
 from trend_view import _ACCENT, post, show
+from utils import plain as _plain
 from valorant_client import valorant_client
 
 STARRED = 5                     # standout rounds marked in the menu
@@ -63,11 +64,6 @@ def squad_names(replay: dict, guild: Optional[discord.Guild],
         if name:
             names[account['puuid']] = name.strip()
     return names
-
-
-def _plain(text: str) -> str:
-    """Text holding player names, made safe to put in a message."""
-    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
 
 
 def _result(replay: dict, cast: Cast) -> str:
@@ -138,7 +134,7 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     if data:
         filename = f"round-{story.number}.mp4"
         files.append(discord.File(BytesIO(data), filename=filename))
-        items.append(video_item(filename, story, replay['map']))
+        items.append(discord.ui.MediaGallery(video_item(filename, story, replay['map'])))
     else:
         items.append(discord.ui.TextDisplay(f"-# {note}"))
     items.append(discord.ui.ActionRow(RoundSelect(state, _options(told, story))))
@@ -150,9 +146,9 @@ async def build_replay_message(state: ReplayState, guild: Optional[discord.Guild
     return _card(*items), files
 
 
-def video_item(filename: str, story: Story, map_name: str) -> discord.ui.MediaGallery:
-    return discord.ui.MediaGallery(discord.MediaGalleryItem(
-        f"attachment://{filename}", description=f"{_title(story)} on the {map_name} map"[:1024]))
+def video_item(filename: str, story: Story, map_name: str) -> discord.MediaGalleryItem:
+    return discord.MediaGalleryItem(
+        f"attachment://{filename}", description=f"{_title(story)} on the {map_name} map"[:1024])
 
 
 def stars(told: List[Story]) -> Set[int]:

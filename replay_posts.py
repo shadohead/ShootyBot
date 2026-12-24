@@ -17,11 +17,12 @@ import logging
 from datetime import timedelta
 from functools import partial
 from io import BytesIO
-from typing import AsyncIterator, Dict, List, NamedTuple, Optional, Set, Tuple, Union
+from typing import AsyncIterator, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import discord
 from discord.utils import snowflake_time, utcnow
 
+import recap_message
 import replay_store
 import replay_video
 from coach_view import ReviewButton
@@ -104,19 +105,21 @@ def rounds_button(match_id: str, link: Optional[str], label: str = "All rounds"
     return button
 
 
-def recap_view(match_id: Optional[str], link: Optional[str] = None,
-               invite: bool = False) -> Optional[discord.ui.View]:
-    """The buttons under a recap, or None without a match id. ``link`` is where
-    its rounds are. An ``invite`` adds one to link a Riot account."""
+def recap_buttons(match_id: Optional[str], link: Optional[str] = None,
+                  invite: bool = False) -> List[discord.ui.Item]:
+    """What is under a recap, nothing without a match id. ``link`` is where its
+    rounds are. An ``invite`` adds a button to link a Riot account."""
     if not match_id:
-        return None
-    view = discord.ui.View(timeout=None)
-    for item in (AdvancedStatsButton(match_id), ReviewButton(match_id),
-                 rounds_button(match_id, link)):
-        view.add_item(item)
-    if invite:
-        view.add_item(LinkButton(discord.ButtonStyle.secondary))
-    return view
+        return []
+    buttons = [AdvancedStatsButton(match_id), ReviewButton(match_id), rounds_button(match_id, link)]
+    return buttons + [LinkButton(discord.ButtonStyle.secondary)] * invite
+
+
+def is_recap(message: discord.Message) -> bool:
+    """Whether a message is about one match for everyone. Someone's own review of
+    a match has the same buttons."""
+    return not message.flags.ephemeral and any(
+        custom_id.startswith("shooty:advstats:") for custom_id in recap_message.custom_ids(message))
 
 
 # ---------------------------------------------------------------------------
@@ -125,18 +128,16 @@ def recap_view(match_id: Optional[str], link: Optional[str] = None,
 
 def _watch_card(match_id: str, replay: dict, cast: Cast, rounds: List[Shown],
                 link: Optional[str]) -> discord.ui.LayoutView:
-    items = [discord.ui.TextDisplay(
-        f"### Rounds to watch: {_plain(str(replay['map']))}, {_result(replay, cast)}")]
-    for shown in rounds:
-        story = shown.story
-        label = "🏅 Best round we won" if story.won else "🔍 Worth a rewatch"
-        more = ' · '.join(_plain(h) for h in story.headlines[1:3])
-        items += [discord.ui.TextDisplay(
-            f"{label}\n**{_title(story)}: {_plain(story.headlines[0])}**"
-            + (f"\n-# {more}" if more else '')),
-            video_item(shown.filename, story, replay['map'])]
-    items.append(discord.ui.ActionRow(rounds_button(match_id, link)))
-    return _card(*items)
+    """The headlines, and under them the videos. Discord puts two that share a
+    gallery next to each other, and each in its own below the other."""
+    lines = [f"### Rounds to watch: {_plain(str(replay['map']))}, {_result(replay, cast)}"]
+    lines += [f"{'🏅' if story.won else '🔍'} **{_title(story)}: {_plain(story.headlines[0][:LONGEST])}**"
+              for story in (shown.story for shown in rounds)]
+    return _card(
+        discord.ui.TextDisplay('\n'.join(lines)),
+        discord.ui.MediaGallery(*(
+            video_item(shown.filename, shown.story, replay['map']) for shown in rounds)),
+        discord.ui.ActionRow(rounds_button(match_id, link)))
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +202,7 @@ def _page_card(replay: dict, told: List[Story], page: List[Shown], opens: bool
         star = " ⭐" if story.number in starred else ""
         items += [discord.ui.TextDisplay(
             f"{mark} **Round {story.number}: {_plain(story.headlines[0][:LONGEST])}**{star}"),
-            video_item(shown.filename, story, replay['map'])]
+            discord.ui.MediaGallery(video_item(shown.filename, story, replay['map']))]
     return _card(*items)
 
 
@@ -372,14 +373,18 @@ def _end(key: Tuple[str, int], opened: asyncio.Future, videos: Dict[int, asyncio
         video.cancel()
 
 
-async def _lead_there(recap: Union[discord.Message, discord.PartialMessage], match_id: str,
-                      link: Optional[str]) -> None:
+async def _lead_there(recap: discord.Message, match_id: str, link: Optional[str]) -> None:
     """Make the recap's button a plain link, one tap instead of two, or without
     a link the button that opens a thread."""
-    invite = any(getattr(button, 'custom_id', None) == LinkButton.ID
-                 for row in getattr(recap, 'components', ()) for button in row.children)
+    buttons = recap_buttons(match_id, link, LinkButton.ID in recap_message.custom_ids(recap))
     try:
-        await recap.edit(view=recap_view(match_id, link, invite))
+        if recap.flags.components_v2:
+            await recap_message.change(recap, partial(recap_message.put_buttons, buttons=buttons))
+        else:       # from when a recap was an embed
+            view = discord.ui.View(timeout=None)
+            for button in buttons:
+                view.add_item(button)
+            await recap.edit(view=view)
     except SEND_ERRORS as e:
         log_error("linking a recap to its rounds", e)
 
@@ -391,7 +396,11 @@ async def thread_deleted(thread_id: int, channel: Optional[discord.TextChannel])
         return
     await asyncio.to_thread(replay_store.forget_thread, database_manager, saved)
     if channel is not None:             # a thread has the id of the message it is on
-        await _lead_there(channel.get_partial_message(thread_id), saved.match_id, None)
+        try:
+            recap = await channel.fetch_message(thread_id)
+        except SEND_ERRORS:             # deleted as well, or out of reach
+            return
+        await _lead_there(recap, saved.match_id, None)
 
 
 async def finish(client: discord.Client) -> None:
@@ -454,7 +463,7 @@ async def _answer(interaction: discord.Interaction, match_id: str, number: int =
     message, guild, client = interaction.message, interaction.guild, interaction.client
     say, work = partial(interaction.followup.send, ephemeral=True), None
     # A card can be about many matches, and a message can have only one thread.
-    is_recap = not message.flags.components_v2
+    on_recap = is_recap(message)
     try:
         link = None if number else await find_rounds(match_id, guild)
         if link is None:
@@ -464,7 +473,7 @@ async def _answer(interaction: discord.Interaction, match_id: str, number: int =
             if not replay_video.available():
                 await say("Videos can't be made right now.")
                 return
-            if is_recap and not number and _may_open(message):
+            if on_recap and not number and _may_open(message):
                 work = asyncio.create_task(
                     follow([message], match_id, guild, client, highlights=False))
                 await asyncio.sleep(0)          # it has begun after this
@@ -473,7 +482,7 @@ async def _answer(interaction: discord.Interaction, match_id: str, number: int =
             view = discord.ui.View()
             view.add_item(rounds_button(match_id, link))
             await say("Every round of this match is in its thread.", view=view)
-            if is_recap:
+            if on_recap:
                 await _lead_there(message, match_id, link)
         elif message.flags.ephemeral:
             await open_replay(say, ReplayState(match_id, number), guild, client)

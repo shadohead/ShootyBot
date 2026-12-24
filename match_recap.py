@@ -1,4 +1,4 @@
-"""The recap of a match: its card, with a few words under it.
+"""The recap of a match: its card in pictures, with a few words under them.
 
 The words only say what the card doesn't. When the card can't be made or
 sent, the rest still goes out, with who played and what the coach says about
@@ -7,55 +7,81 @@ each of them in its place.
 
 import asyncio
 import random
-from copy import deepcopy
-from io import BytesIO
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import discord
 
 import coach_recap
 import rank_ups
+import recap_message
 from match_squad import called, puuid_of, someone_to_link, teammates
 from match_view import MatchCard, headline, match_card
-from replay_posts import recap_view
-from utils import log_error, parse_henrik_timestamp
+from recap_message import section
+from replay_posts import recap_buttons
+from utils import log_error, parse_henrik_timestamp, plain
 from valorant_client import ValorantClient, get_player_rank, rank_emoji
 
 NOTES_SECONDS = 5               # the most a recap waits for what the coach says about it
-HIGHLIGHTS = "🎆 Highlights"
+MOST_WORDS = 3_400              # in the box; Discord takes 4,000 characters in all, and ranks can follow
+HIGHLIGHTS = "🎆 Match highlights"
 _COLOR = {True: 0x3ba55d, False: 0xed4245, None: 0xff4655}
 
 
 class Recap(NamedTuple):
     """A recap, ready to be sent to any number of channels."""
-    embed: discord.Embed
     match_id: Optional[str]
     headline: str                       # goes above it, and into notifications
+    won: Optional[bool]                 # None for a draw, or when it isn't known
     squad: List[Dict[str, Any]]         # see match_squad
     rank_ups: rank_ups.Ranks
     pending: List[Dict[str, Any]]       # of the squad, whose new rank isn't known yet
     notes: coach_recap.Notes            # what the coach says about each player
+    highlights: str = ""
+    comment: str = ""
+    facts: str = ""
     card: Optional[MatchCard] = None
     invite: bool = False                # somebody with them can still link an account
 
     def message(self) -> Dict[str, Any]:
         """The arguments of one send. Views and files can't be sent twice."""
-        parts = {'content': self.headline, 'embed': self.embed,
-                 'view': recap_view(self.match_id, invite=self.invite)}
-        if self.card:
-            parts['file'] = discord.File(BytesIO(self.card.picture), filename="match.jpg",
-                                         description=self.card.description)
-        return parts
+        view = discord.ui.LayoutView(timeout=None)
+        pictures, files = recap_message.galleries(self.card.panels if self.card else (), "match")
+        # The pictures aren't in the box with the words, where they would be smaller.
+        for item in (discord.ui.TextDisplay(self.headline), *pictures):
+            view.add_item(item)
+        words = self._words()
+        if words:
+            view.add_item(discord.ui.Container(
+                *words, accent_colour=_COLOR[self.won], id=recap_message.WORDS))
+        buttons = recap_buttons(self.match_id, invite=self.invite)
+        if buttons:
+            view.add_item(discord.ui.ActionRow(*buttons, id=recap_message.BUTTONS))
+        return {'view': view, 'allowed_mentions': discord.AllowedMentions.none(),
+                **({'files': files} if files else {})}
+
+    def _words(self) -> List[discord.ui.TextDisplay]:
+        """What the card doesn't say, and without one also what it would have.
+        Discord turns a whole recap down for one character too many, so of what
+        would be too long only the first lines are there."""
+        found, room = [], MOST_WORDS - len(self.comment) - len(self.facts)
+        if self.rank_ups:
+            text = rank_ups.told(self.squad, self.rank_ups)
+            found.append(discord.ui.TextDisplay(text, id=recap_message.RANK_UPS))
+            room -= len(text)
+        for title, text in (
+                ("📈 Against their usual", "" if self.card else _said(self.squad, self.notes)),
+                ("👥 Squad", "" if self.card else _who_played(self.squad)),
+                ("🎯 Goal reached!", _cheers(self.squad, self.notes)),
+                (HIGHLIGHTS, self.highlights)):
+            text = _first_lines(text, room - len(section(title, "")))
+            if text:
+                found.append(discord.ui.TextDisplay(section(title, text)))
+                room -= len(found[-1].content)
+        return found + [discord.ui.TextDisplay(text) for text in (self.comment, self.facts) if text]
 
     def in_words(self) -> 'Recap':
         """The same recap for where its card can't go."""
-        embed = deepcopy(self.embed)        # Embed.copy() would share the fields
-        at = 1 if self.rank_ups else 0
-        for name, value in (("📈 Against their usual", _said(self.squad, self.notes)),
-                            ("👥 Squad", _who_played(self.squad))):
-            if value:
-                embed.insert_field_at(at, name=name, value=value, inline=False)
-        return self._replace(embed=embed, card=None)
+        return self._replace(card=None)
 
 
 class Score(NamedTuple):
@@ -120,7 +146,7 @@ _LONG_NIGHT = {
 }
 
 
-def comment(score: Score, game_number: int) -> Tuple[str, str]:
+def comment(score: Score, game_number: int) -> str:
     """A word on a win or a loss, by how close it was and how many games in a
     row this was: the first is a warm-up, and nobody ends the night on a loss."""
     margin = abs(score.us - score.them)
@@ -129,7 +155,14 @@ def comment(score: Score, game_number: int) -> Tuple[str, str]:
         lines.append(random.choice(_LONG_NIGHT[score.won]).format(game_number))
     elif not score.won:
         lines.append(random.choice(_WARM_UP if game_number <= 1 else _AGAIN))
-    return "🏆 GG" if score.won else "😅 Tough Loss", "\n".join(lines)
+    return section("🏆 GG" if score.won else "😅 Tough Loss", "\n".join(lines))
+
+
+def _first_lines(text: str, room: int) -> str:
+    """As many whole lines as there is room for."""
+    if len(text) <= room:
+        return text
+    return text[:text.rfind("\n", 0, room + 1)] if "\n" in text[:max(0, room + 1)] else ""
 
 
 def _duration(seconds: Any) -> str:
@@ -139,24 +172,24 @@ def _duration(seconds: Any) -> str:
 
 
 def _facts(metadata: Dict[str, Any]) -> str:
-    """What the card has no room for, in one line."""
+    """What the card has no room for, in one line of small letters."""
     started = parse_henrik_timestamp(metadata.get('game_start', ''))
-    return " • ".join(filter(None, (
+    line = " • ".join(filter(None, (
         metadata.get('mode'),
         metadata.get('game_length') and _duration(metadata['game_length']),
         started and discord.utils.format_dt(started, 'R'),
         metadata.get('matchid')
         and f"[Tracker.gg](https://tracker.gg/valorant/match/{metadata['matchid']})")))
+    return line and f"-# {line}"
 
 
 def _highlights(squad: List[Dict[str, Any]], card: MatchCard) -> str:
     """What else stood out in the match, a line each."""
     names = {puuid_of(dm): called(dm) for dm in squad}
-    lines = [f"**{names[card.puuids[i]]}** · {award.title}: "
-             f"{discord.utils.escape_markdown(award.text)}" for i, award in card.more]
-    if card.upset:
-        lines.append(f"**Heist** · {card.upset}")
-    return "\n".join(lines)
+    return "\n".join(
+        f"{mark} **{award.title}** · "
+        + (f"{names[card.puuids[i]]}: " if i is not None else "") + plain(award.text)
+        for i, mark, award in card.highlights)
 
 
 def _who_played(squad: List[Dict[str, Any]]) -> str:
@@ -173,35 +206,15 @@ def _who_played(squad: List[Dict[str, Any]]) -> str:
 
 
 def _said(squad: List[Dict[str, Any]], notes: coach_recap.Notes) -> str:
-    """The coach's lines, as many as Discord takes."""
-    text = ""
-    for dm in squad:
-        for note in notes.get(puuid_of(dm), ()):
-            line = f"**{called(dm)}** {note.words()}\n"
-            text += line if len(text) + len(line) <= 1024 else ""
-    return text.rstrip()
+    """The coach's lines."""
+    return "\n".join(f"**{called(dm)}** {note.words()}" for dm in squad
+                     for note in notes.get(puuid_of(dm), ()))
 
 
 def _cheers(squad: List[Dict[str, Any]], notes: coach_recap.Notes) -> str:
     """The goals that were reached with this match."""
     return "\n".join(f"**{called(dm)}**: {note.cheer}" for dm in squad
                      for note in notes.get(puuid_of(dm), ()) if note.cheer)
-
-
-def _embed(match: Dict[str, Any], squad: List[Dict[str, Any]], score: Optional[Score],
-           promoted: rank_ups.Ranks, notes: coach_recap.Notes, game_number: int,
-           card: Optional[MatchCard]) -> discord.Embed:
-    embed = discord.Embed(description=_facts(match.get('metadata') or {}),
-                          color=_COLOR[score.won if score else None])
-    fields = [(rank_ups.FIELD, rank_ups.field(squad, promoted)),
-              ("🎯 Goal reached!", _cheers(squad, notes)),
-              (HIGHLIGHTS, _highlights(squad, card) if card else "")]
-    if score and score.won is not None:
-        fields.append(comment(score, game_number))
-    for name, value in fields:
-        if value:
-            embed.add_field(name=name, value=value, inline=False)
-    return embed
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +251,9 @@ async def build(match: Dict[str, Any], members: List[Dict[str, Any]], client: di
     where = metadata.get('map') or "an unknown map"
     invite = len(squad) > len(members) > 0 and await asyncio.to_thread(
         someone_to_link, members[0]['member'].guild, [dm['member'].id for dm in members])
-    recap = Recap(_embed(match, squad, score, promoted, notes, game_number, card), match_id,
-                  headline(score, where) if score else f"**Match over** on {where}",
-                  squad, promoted, pending, notes, card, invite)
-    return recap if card else recap.in_words()
+    return Recap(
+        match_id, headline(score, where) if score else f"**Match over** on {plain(where)}",
+        score.won if score else None, squad, promoted, pending, notes,
+        _highlights(squad, card) if card else "",
+        comment(score, game_number) if score and score.won is not None else "",
+        _facts(metadata), card, invite)

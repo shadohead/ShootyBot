@@ -11,7 +11,9 @@ import chart_runtime
 import data_manager as dm_module
 import night_recaps
 import player_view
+import session_card
 import session_view
+from match_card import Panel
 from tests import seasons
 from tests.e2e.fake_discord import GUILD, text_of, walk
 from tests.e2e.test_player import picture, private
@@ -54,8 +56,9 @@ def playing(launch, monkeypatch):                            # noqa: F811
     monkeypatch.setattr(valorant_client, 'analyse_match', AsyncMock(return_value=True))
     monkeypatch.setattr(player_view, 'assets', FakeArt())
     monkeypatch.setattr(session_view.coach_recap.assets, 'agent_role', seasons.role_of)
-    monkeypatch.setattr(chart_runtime, 'render_cached',
-                        AsyncMock(side_effect=lambda *_: io.BytesIO(b'picture')))
+    monkeypatch.setattr(chart_runtime, 'render_cached', AsyncMock(side_effect=lambda _, draw, *spec: (
+        [Panel(b'the matches', range(1)), Panel(b'everyone', range(1, 1 + len(spec[0].members)))]
+        if draw is session_card.render_session else io.BytesIO(b'picture'))))
     return run
 
 

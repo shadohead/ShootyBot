@@ -1,8 +1,12 @@
-"""The picture on top of a match recap: the whole match at a glance.
+"""The pictures of a match recap: the whole match at a glance.
 
 The map and the result, who won every round and how, and the squad with the
-numbers people look for and an award each. It is made to be read on a phone,
-where it is about 390 pixels wide, so nothing here is smaller than ``SMALL``.
+numbers people look for and an award each. They are made to be read on a phone,
+where they are about 390 pixels wide, so nothing here is smaller than ``SMALL``.
+
+On a computer Discord shrinks a picture until it fits in ``SHOWN``. A tall card
+would come out a third of its size there, so it is cut into wide ones that go
+below each other (``panels``).
 
 The look is the round replay's (``replay_chart``): the same fonts, team
 colours and agent portraits. Everything drawn is handed in, pictures included
@@ -14,7 +18,7 @@ import math
 import unicodedata
 from functools import lru_cache
 from io import BytesIO
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from match_awards import Award
 from match_facts import Facts, Flow
@@ -25,8 +29,11 @@ PAD = 40
 INNER = WIDTH - 2 * PAD
 SMALL = 26                      # about 9.5 px on a phone
 HEAD = 336                      # the painting with the result on it
-FACE = 92
-ROW, NOTE, GAP = 116, 38, 10    # a player's row, a coach's line in it, between two rows
+FACE = 84
+ROW, NOTE, GAP = 104, 38, 8     # a player's row, a coach's line in it, between two rows
+SHOWN = 600, 350                # the most room Discord gives one picture on a computer
+TALLEST = WIDTH * SHOWN[1] // SHOWN[0]      # what still gets all of the width
+EDGE = 20                       # above and below what is on a panel
 GOLD = (250, 199, 72)           # the best in the squad
 WORK = (236, 131, 60)           # something to work on
 # The columns: name, and where it is centred
@@ -98,6 +105,58 @@ def face(art: Art, agent: str, size: int):
         backed.alpha_composite(icon.resize((big, big), Image.LANCZOS))
         image.paste(backed, (0, 0), mask)
     return image.resize((size, size), Image.LANCZOS)
+
+
+# ---------------------------------------------------------------------------
+# Panels
+# ---------------------------------------------------------------------------
+
+Block = Tuple[int, int]         # from where to where something has to stay in one piece
+
+
+class Panel(NamedTuple):
+    picture: bytes
+    blocks: range               # which ones are on it
+
+
+def _spread(blocks: Sequence[Block]) -> List[Tuple[int, int]]:
+    """Which blocks share a panel, as slices: as few panels as can be, and those
+    as even as can be. A block that is too tall by itself gets its own."""
+    def tall(first: int, end: int) -> int:
+        top = blocks[first][0]
+        return blocks[end - 1][1] - top + (2 * EDGE if top else EDGE)
+
+    # From the last block up: how many panels, the tallest of them, and the slices.
+    best: Dict[int, Tuple[int, int, tuple]] = {len(blocks): (0, 0, ())}
+    for first in reversed(range(len(blocks))):
+        best[first] = min(
+            (best[end][0] + 1, max(best[end][1], tall(first, end)), ((first, end), *best[end][2]))
+            for end in range(first + 1, len(blocks) + 1)
+            if end == first + 1 or tall(first, end) <= TALLEST)
+    return list(best[0][2])
+
+
+def panels(image, blocks: Sequence[Block]) -> List[Panel]:
+    """A tall card as pictures Discord shows as wide as it can, cut only between
+    ``blocks``. The first one starts at the very top."""
+    from PIL import Image
+    cut = []
+    for first, end in _spread(blocks):
+        top, bottom = blocks[first][0], blocks[end - 1][1]
+        above = EDGE if top else 0
+        panel = Image.new("RGB", (WIDTH, above + bottom - top + EDGE), BG)
+        panel.paste(image.crop((0, top, WIDTH, bottom)), (0, above))
+        out = BytesIO()
+        # A painting would make a PNG twice the size.
+        panel.save(out, "JPEG", quality=90, subsampling=0)
+        cut.append(Panel(out.getvalue(), range(first, end)))
+    return cut
+
+
+def described(cut: Sequence[Panel], words: Sequence[str]) -> List[Tuple[bytes, str]]:
+    """Each picture with what is on it, for who can't see it. ``words`` has a
+    text for each block."""
+    return [(panel.picture, "\n".join(words[b] for b in panel.blocks)[:1024]) for panel in cut]
 
 
 # ---------------------------------------------------------------------------
@@ -279,9 +338,9 @@ def _numbers(d, y: float, line, best, size: int = 32, ink=INK) -> None:
         slash = "/", _font(size), INK2
         pieces = [look("kills", size), slash, look("deaths", size), slash, look("assists", size)]
         return pieces, sum(d.textlength(t, font=f) for t, f, _ in pieces) + 6 * (len(pieces) - 1)
-    # A whole session can have three digits everywhere.
+    # A whole session can have three digits everywhere, and they stay clear of the ACS.
     pieces, wide = next((p, w) for p, w in map(first_column, range(size, 0, -2))
-                        if w <= 2 * (COLUMNS[0][1] - NAME_END))
+                        if w <= 2 * (COLUMNS[0][1] - NAME_END - 12))
     x = COLUMNS[0][1] - wide / 2
     for text, f, colour in pieces:
         d.text((x, y), text, font=f, fill=colour, anchor="lm")
@@ -364,7 +423,7 @@ def row(image, d, y: int, name: str, agent: str, line, best, under: Callable[[fl
     portrait = face(art, agent, FACE)
     image.paste(portrait, (PAD + 22, y + (ROW - FACE) // 2), portrait)
     left = PAD + 22 + FACE + 22
-    first, second = y + 36, y + 82
+    first, second = y + 32, y + 75
     small = _font(SMALL - 2)
     room = NAME_END - left - (d.textlength(aside, font=small) + 12 if aside else 0)
     text, font = _fit(d, name, 34, room, True, SMALL)
@@ -376,34 +435,35 @@ def row(image, d, y: int, name: str, agent: str, line, best, under: Callable[[fl
         _numbers(d, second, usual, {}, SMALL, INK2)
     under(left, second)
     for k, note in enumerate(notes):
-        _note(image, d, left, y + ROW + 8 + k * NOTE, note)
+        _note(image, d, left, y + ROW + 12 + k * NOTE, note)
     return y + tall + GAP
 
 
 def render_card(facts: Facts, played: Flow, squad: List[int], names: Dict[int, str],
-                given: Dict[int, Award], notes: Dict[int, Sequence], art: Art) -> BytesIO:
-    """``squad`` are the players to show, best first, by index in the replay.
-    ``notes`` are the coach's lines (``coach_recap.Note``), for whoever has some."""
+                given: Dict[int, Award], notes: Dict[int, Sequence], art: Art) -> List[Panel]:
+    """The panels of a match. Their first block is how it went, and then there is
+    one for each of ``squad``: the players to show, best first, by index in the
+    replay. ``notes`` are the coach's lines (``coach_recap.Note``), for whoever
+    has some."""
     from PIL import Image, ImageDraw
-    height = 5000                               # cut to what was used
-    image = Image.new("RGB", (WIDTH, height), BG)
+    image = Image.new("RGB", (WIDTH, 5000), BG)     # cut to what was used
     d = ImageDraw.Draw(image)
     head(image, d, art.splash, art.portrait, str(facts.replay["map"] or "Unknown map"),
          OUTCOME[played.won], played.us, played.them, played.story)
     rounds_strip(image, d, facts.replay, played, HEAD + 6, Columns(played))
-    y = HEAD + 6 + STRIP + 30
+    y = HEAD + 6 + STRIP
+    blocks = [(0, y)]
 
     lines = {i: facts.lines[i] for i in squad}
     best = best_of(lines.values())
-    table_head(d, y)
-    y += 24
+    top = y + EDGE
+    table_head(d, top + 14)
+    y = top + 36
     for i in squad:
         def under(left: float, at: float, award: Optional[Award] = given.get(i)) -> None:
             if award:
                 _award(d, award, left, at)
         y = row(image, d, y, names[i], facts.agent[i], lines[i], best, under, notes.get(i, ()), art)
-    out = BytesIO()
-    # The painting would make a PNG twice the size.
-    image.crop((0, 0, WIDTH, y - GAP + 28)).save(out, "JPEG", quality=90, subsampling=0)
-    out.seek(0)
-    return out
+        blocks.append((top, y - GAP))
+        top = y
+    return panels(image, blocks)

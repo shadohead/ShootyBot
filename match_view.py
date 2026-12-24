@@ -1,6 +1,6 @@
 """The match card on a recap, and the match page behind its button.
 
-The card is one picture for the whole channel. The page is private to whoever
+The card is for the whole channel. The page is private to whoever
 opened it: a picture per view and a row of buttons to switch between them. Its
 whole state is in the buttons' custom ids, so it survives restarts, and it is
 built from the saved replay, so it works on old recaps too.
@@ -18,8 +18,8 @@ import discord
 
 import chart_runtime
 from coach_recap import Note
-from match_awards import Award, awards, more, upset
-from match_card import Art, printable, render_card
+from match_awards import Award, Highlight, awards, highlights
+from match_card import Art, described, printable, render_card
 from match_facts import Facts, Flow, flow
 from match_page import VIEWS, Page, render_view
 from replay_assets import assets
@@ -50,13 +50,11 @@ async def _collect(art: Art) -> Art:
 # ---------------------------------------------------------------------------
 
 class MatchCard(NamedTuple):
-    picture: bytes
-    description: str            # the same in words, for who can't see it
+    panels: List[Tuple[bytes, str]]     # its pictures, and each in words for who can't see it
     facts: Facts
     played: Flow
     given: Dict[int, Award]     # by index in the replay
-    more: List[Tuple[int, Award]]   # what else stood out, which isn't in the picture
-    upset: Optional[str]        # the round won against far better gear, if any
+    highlights: List[Highlight]     # what else stood out, which isn't in the pictures
     puuids: List[str]           # whom each index is
 
 
@@ -91,19 +89,20 @@ async def _make_card(match: Dict[str, Any], names: Dict[str, str],
     given = awards(facts, squad, called.get)
     art = await _collect(Art(replay["map"], facts.agent[squad[0]],
                              [facts.agent[i] for i in squad]))
-    picture = await chart_runtime.render(
+    panels = await chart_runtime.render(
         render_card, facts, played, squad, called, given,
         {i: notes[puuids[i]] for i in squad if puuids[i] in notes}, art)
-    lines = [f"{result(played)} on {replay['map']}. {played.story}".strip()]
+    words = [f"{result(played)} on {replay['map']}. {played.story}".strip()]
     for i in squad:
         line = facts.lines[i]
         numbers = "/".join("-" if n is None else str(n)
                            for n in (line.kills, line.deaths, line.assists))
-        lines.append(f"{called[i]} ({facts.agent[i]}): {numbers}"
-                     + (f", {given[i].title}: {given[i].text}" if i in given else ""))
-        lines += [note.words() for note in notes.get(puuids[i], ())]
-    return MatchCard(picture.getvalue(), "\n".join(lines)[:1024], facts, played, given,
-                     more(facts, squad, called.get, given), upset(facts, team), puuids)
+        words.append("\n".join((
+            f"{called[i]} ({facts.agent[i]}): {numbers}"
+            + (f", {given[i].title}: {given[i].text}" if i in given else ""),
+            *(note.words() for note in notes.get(puuids[i], ())))))
+    return MatchCard(described(panels, words), facts, played, given,
+                     highlights(facts, team, squad, called.get, given), puuids)
 
 
 async def match_card(match: Dict[str, Any], names: Dict[str, str],

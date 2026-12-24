@@ -14,6 +14,11 @@ from functools import wraps
 SEND_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 
 
+def plain(text: str) -> str:
+    """Text holding player names, made safe to put in a message."""
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
+
+
 def once(*what: Any) -> str:
     """A ``nonce`` for a message that must not be posted twice. When only the
     answer to it was lost, Discord returns that message to the next try, for the

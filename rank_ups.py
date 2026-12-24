@@ -8,15 +8,17 @@ turns out to have promoted them.
 
 import asyncio
 import logging
+from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 
 import discord
 
+import recap_message
 from match_squad import called
 from utils import SEND_ERRORS, log_error
 from valorant_client import get_player_rank, rank_emoji, valorant_client
 
-FIELD = "⬆️ Rank up!"
+TITLE = "⬆️ Rank up!"
 RETRY_SECONDS = 60
 RETRIES = 15
 FIRST_RANKED_TIER = 3           # Iron 1; anything below is unrated or placements
@@ -81,7 +83,7 @@ async def check(squad: List[Dict[str, Any]],
     return promoted, pending
 
 
-def field(squad: List[Dict[str, Any]], promoted: Ranks) -> str:
+def told(squad: List[Dict[str, Any]], promoted: Ranks) -> str:
     """Who ranked up, and from where to where."""
     lines = []
     for dm in squad:
@@ -91,19 +93,7 @@ def field(squad: List[Dict[str, Any]], promoted: Ranks) -> str:
             ranks = " → ".join(filter(None, (
                 before, after and f"{rank_emoji(after)} **{after}**")))
             lines.append(f"**{called(dm)}**" + (f": {ranks}" if after else ""))
-    return "\n".join(lines)
-
-
-async def _show(message: discord.Message, text: str) -> None:
-    """Put the rank-ups above everything else in a posted recap."""
-    if not message.embeds:
-        return
-    embed = message.embeds[0]
-    if embed.fields and embed.fields[0].name == FIELD:
-        embed.set_field_at(0, name=FIELD, value=text, inline=False)
-    else:
-        embed.insert_field_at(0, name=FIELD, value=text, inline=False)
-    await message.edit(embed=embed)
+    return recap_message.section(TITLE, "\n".join(lines))
 
 
 async def follow_up(messages: List[discord.Message], squad: List[Dict[str, Any]], match_id: str,
@@ -120,7 +110,8 @@ async def follow_up(messages: List[discord.Message], squad: List[Dict[str, Any]]
                 logging.info(f"{len(found)} late rank-up(s) for match {match_id}")
                 for message in messages:
                     try:
-                        await _show(message, field(squad, promoted))
+                        await recap_message.change(message, partial(
+                            recap_message.put_rank_ups, text=told(squad, promoted)))
                     except SEND_ERRORS as e:
                         log_error(f"adding rank-ups to a recap of match {match_id}", e)
             if not pending:

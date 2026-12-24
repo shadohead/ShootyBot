@@ -2,6 +2,16 @@
 
 import discord
 
+from replay_posts import recap_buttons
+
+
+def old_buttons(match_id, invite=False) -> discord.ui.View:
+    """What is under a recap from when it was an embed."""
+    view = discord.ui.View(timeout=None)
+    for button in recap_buttons(match_id, invite=invite):
+        view.add_item(button)
+    return view
+
 
 def shown(layout) -> str:
     """All the text a layout displays."""

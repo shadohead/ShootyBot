@@ -8,17 +8,18 @@ out already (``sessions``). Blocking: draw through ``chart_runtime``.
 
 from datetime import datetime
 from io import BytesIO
-from typing import Dict, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from match_card import (GOLD, HEAD, INNER, PAD, SMALL, THEM, US, WIDTH, best_of, face, glyph, head,
-                        row, table_head)
+from match_card import GAP as ROW_GAP
+from match_card import (EDGE, FACE, GOLD, HEAD, INNER, PAD, ROW, SMALL, THEM, US, WIDTH, Panel,
+                        best_of, face, glyph, head, panels, row, table_head)
 from player_card import Gallery, Sheet, rank_badge
 from replay_chart import BG, CHIP, INK2, _mark, _tint
 from sessions import Climb, Game, Member, Night, story, tally
 
 TINY = SMALL - 2
 GAP = 10
-TILE = 136                      # a match, painting and all
+TILE = 128                      # a match, painting and all; two rows still fit a panel
 TILES = 20                      # the most to show
 SQUARE = 46                     # a match in the list of sessions
 LINE = 104                      # a session in it
@@ -108,22 +109,25 @@ def squads_best(members: Sequence[Member], games: int) -> Dict[str, int]:
 
 
 def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequence],
-                   start: datetime, art: Gallery) -> BytesIO:
-    """``names`` and the coach's ``notes`` are by PUUID, and ``start`` is in the
-    players' time zone."""
+                   start: datetime, art: Gallery) -> List[Panel]:
+    """The matches are the first block of the panels, and then there is one for
+    each member. ``names`` and the coach's ``notes`` are by PUUID, and ``start``
+    is in the players' time zone."""
     sheet, mvp = Sheet(1500 + 300 * len(night.members)), night.members[0]
     won, lost, _ = tally(night.games)
     head(sheet.image, sheet.d, art.splash, art.portraits.get(mvp.agent), day(start),
          outcome(night.games, start), won, lost, story(night.games))
     sheet.y = HEAD + 6
     _games(sheet, night.games, art)
-    sheet.y += 22
+    blocks = [(0, round(sheet.y) - GAP)]
+    top = blocks[0][1] + EDGE
+    sheet.y = top + 14
     squad = len(night.members) > 1
     grey = "grey is their usual" if any(m.usual for m in night.members) else ""
     table_head(sheet.d, sheet.y, squad * ("is best, " + grey if grey else "is best of the squad"))
     if not squad:
         sheet.text(PAD, sheet.y, grey.capitalize(), TINY, INK2)
-    sheet.y += 24
+    sheet.y += 22
     best = squads_best(night.members, len(night.games))
     for m in night.members:
         name = names[m.puuid]
@@ -134,14 +138,16 @@ def render_session(night: Night, names: Dict[str, str], notes: Dict[str, Sequenc
                       f"{m.games} game{'s' * (m.games != 1)}" if m.games < len(night.games) else "")
         if m is mvp and squad:
             _crown(sheet, y)
-    sheet.y -= GAP
-    return sheet.finish()
+        blocks.append((top, sheet.y - ROW_GAP))
+        top = sheet.y
+    return panels(sheet.image, blocks)
 
 
 def _crown(sheet: Sheet, y: int) -> None:
     """On the portrait of the best player."""
-    sheet.box(PAD + 34, y + 84, PAD + 102, y + 112, GOLD, 8)
-    sheet.text(PAD + 68, y + 98, "MVP", TINY, BG, True, "mm")
+    middle = PAD + 22 + FACE / 2
+    sheet.box(middle - 34, y + ROW - 32, middle + 34, y + ROW - 4, GOLD, 8)
+    sheet.text(middle, y + ROW - 18, "MVP", TINY, BG, True, "mm")
 
 
 # ---------------------------------------------------------------------------

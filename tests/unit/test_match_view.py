@@ -4,7 +4,6 @@ import asyncio
 import re
 import threading
 import time
-from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -16,7 +15,8 @@ import match_recap
 import match_view
 import rank_ups
 from coach_recap import Note
-from match_awards import Award
+from match_awards import Award, Highlight
+from match_card import Panel
 from match_view import AdvancedStatsButton, MatchViewButton, build_page, headline
 from match_facts import flow
 from round_replay import build
@@ -49,8 +49,23 @@ def squad(match, *linked):
              'player_data': everyone[puuid]} for k, (puuid, name) in enumerate(linked)]
 
 
-def fields(embed):
-    return {f.name: f.value for f in embed.fields}
+SOMEONE = 123456789012345678        # as long as Discord's ids are
+
+
+def said(recap):
+    """What is in the box under the picture, by title."""
+    box = next(c for c in recap.message()['view'].children if isinstance(c, discord.ui.Container))
+    texts = [text.content for text in box.children]
+    return {title.strip('*'): text for title, _, text in (t.partition('\n') for t in texts)}
+
+
+def headlined(recap):
+    return recap.message()['view'].children[0].content
+
+
+def recap_pictures(parts):
+    return [item for part in parts['view'].children if isinstance(part, discord.ui.MediaGallery)
+            for item in part.items]
 
 
 # ---------------------------------------------------------------------------
@@ -61,16 +76,63 @@ async def test_the_recap_is_a_headline_a_picture_and_what_it_does_not_say(ranks)
     match = game('rrbrrbrrrrbrrrrr')
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming'), ('red1', 'Alex_')), 'the bot')
     parts = recap.message()
-    assert parts['content'] == "🏆 **Victory 13-3** on Testmap"
-    assert Image.open(parts['file'].fp).format == 'JPEG'
-    assert 'Ming (Jett)' in parts['file'].description and 'riot-red4' in parts['file'].description
-    embed = parts['embed']
-    text = embed.description + str(fields(embed))
+    assert set(parts) == {'view', 'files', 'allowed_mentions'}
+    headline_, *pictures, box, row = parts['view'].children
+    assert headline_.content == "🏆 **Victory 13-3** on Testmap"
+    # Below each other and outside of the box, or they would be shown smaller.
+    assert [type(p) for p in pictures] == [discord.ui.MediaGallery] * 2
+    assert [len(p.items) for p in pictures] == [1, 1]
+    files = parts['files']
+    assert [item.media.url for item in recap_pictures(parts)] == [
+        f'attachment://{f.filename}' for f in files] == [f'attachment://match-{n}.jpg' for n in (1, 2)]
+    for file in files:
+        image = Image.open(file.fp)
+        assert image.format == 'JPEG' and image.width == 1080 and image.height <= 630
+    result, players = [item.description for item in recap_pictures(parts)]
+    assert result.startswith('Victory 13-3 on Testmap') and 'Ming' not in result
+    assert 'Ming (Jett)' in players and 'riot-red4' in players
+    text = shown(parts['view']).split('\n', 1)[1]
     assert 'tracker.gg/valorant/match/m1' in text and '26m 40s' in text
     # The card has these
     assert not re.search(r'13.3|VICTORY|Testmap|Squad|Top Fragger|KDA|CLEAN SWEEP', text)
-    assert [b.label for b in map(lambda i: getattr(i, 'item', i), parts['view'].children)] == [
+    assert [c['label'] for c in controls(parts['view']).values()] == [
         'Match stats', 'My review', 'All rounds']
+
+
+async def test_nobody_is_pinged_by_a_recap(ranks):
+    """Its words can, unlike those of an embed."""
+    match = game('rrb')
+    match['players']['all_players'][1]['name'] = f'<@{SOMEONE}> @everyone'
+    recap = await match_recap.build(match, squad(match, ('red0', f'<@&{SOMEONE}>')), 'the bot')
+    for parts in (recap.message(), recap.in_words().message()):
+        assert not any(parts['allowed_mentions'].to_dict().get('parse', []))
+        text = shown(parts['view'])
+        assert not re.search(rf'@[!&]?{SOMEONE}|@everyone', text) and str(SOMEONE) in shown(
+            recap.in_words().message()['view'])
+
+
+async def test_the_longest_recap_fits_a_message(ranks, monkeypatch):
+    """4,000 characters and 40 parts are the most a layout can have."""
+    match, name = game('rrbbr' * 5), '*_~`' * 8
+    for player in match['players']['all_players']:
+        player['name'] = '_' * 16
+    long = 'x' * 90
+    notes = {f'red{i}': (Note('up', long), Note('down', long),
+                         Note('goal', long, "Goal reached", 'good', 1.0, long)) for i in range(5)}
+    monkeypatch.setattr('match_recap.coach_recap.notes', AsyncMock(return_value=notes))
+    monkeypatch.setattr(match_view, 'highlights', lambda facts, team, squad, who, given: [
+        Highlight(i, '🧊', Award('clutch', 'Generous donation', f'gave {name} {long}'))
+        for i in (0, 1, 2, 3, 4, None)])
+    monkeypatch.setattr(match_recap, 'someone_to_link', lambda *_: True)
+    ranks.return_value = ({k: 'Ascendant 3' for k in range(1, 5)}, [])
+    linked = squad(match, *((f'red{i}', name) for i in range(4)))
+    recap = await match_recap.build(match, linked, 'the bot', game_number=12)
+    for told in (recap, recap.in_words()):
+        view = told.message()['view']
+        # Whoever ranks up later still fits, and so do the last lines.
+        assert len(shown(view)) <= 4000 - 5 * 100 and view.total_children_count <= 40
+        assert "🏆 GG" in shown(view) and "Tracker.gg" in shown(view)
+    assert len(said(recap)[match_recap.HIGHLIGHTS].splitlines()) == 6
 
 
 async def test_an_award_names_the_enemy_it_is_about(ranks, monkeypatch):
@@ -85,8 +147,9 @@ async def test_every_send_gets_its_own_view_and_file(ranks):
     match = game('rrb')
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
     one, two = recap.message(), recap.message()
-    assert one['view'] is not two['view'] and one['file'].fp is not two['file'].fp
-    assert one['file'].fp.read() == two['file'].fp.read() != b''
+    assert one['view'] is not two['view']
+    for first, second in zip(one['files'], two['files']):
+        assert first.fp is not second.fp and first.fp.read() == second.fp.read() != b''
 
 
 async def test_a_loss_is_told_from_the_other_side(ranks):
@@ -98,7 +161,7 @@ async def test_a_loss_is_told_from_the_other_side(ranks):
     draw = game('rb' * 12)
     recap = await match_recap.build(draw, squad(draw, ('blue0', 'Ming')), 'the bot')
     assert recap.headline == "🤝 **Draw 12-12** on Testmap"
-    assert not {'🏆 GG', '😅 Tough Loss'} & set(fields(recap.embed))
+    assert not {'🏆 GG', '😅 Tough Loss'} & set(said(recap))
 
 
 async def test_a_surrendered_match_is_told_as_it_was_played(ranks):
@@ -111,19 +174,18 @@ async def test_a_surrendered_match_is_told_as_it_was_played(ranks):
 async def test_highlights_are_what_stood_out_beyond_the_card(ranks, monkeypatch):
     match = game('bbbbb' + 'r' * 13)
     match['players']['all_players'][3]['name'] = '_x_'
-    monkeypatch.setattr(match_view, 'more', lambda facts, squad, who, given: [
-        (0, Award('clutch', 'Clutch gene', 'won a 1v3 in round 7')),
-        (3, Award('victim', 'Rent free', '7 kills on *you*'))])
-    monkeypatch.setattr(match_view, 'upset', lambda facts, team: f'{team} won round 9')
+    monkeypatch.setattr(match_view, 'highlights', lambda facts, team, squad, who, given: [
+        Highlight(0, '🧊', Award('clutch', 'Clutch gene', 'won a 1v3 in round 7')),
+        Highlight(3, '🏠', Award('victim', 'Rent free', '7 kills on *you*')),
+        Highlight(None, '💰', Award('heist', 'Heist', f'{team} won round 9'))])
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
-    assert fields(recap.embed)[match_recap.HIGHLIGHTS].splitlines() == [
-        '**Ming** · Clutch gene: won a 1v3 in round 7',
-        '**\\_x\\_** · Rent free: 7 kills on \\*you\\*',
-        '**Heist** · red won round 9']
-    monkeypatch.setattr(match_view, 'more', lambda *_: [])
-    monkeypatch.setattr(match_view, 'upset', lambda *_: None)
+    assert said(recap)[match_recap.HIGHLIGHTS].splitlines() == [
+        '🧊 **Clutch gene** · Ming: won a 1v3 in round 7',
+        '🏠 **Rent free** · \\_x\\_: 7 kills on \\*you\\*',
+        '💰 **Heist** · red won round 9']
+    monkeypatch.setattr(match_view, 'highlights', lambda *_: [])
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
-    assert match_recap.HIGHLIGHTS not in fields(recap.embed)
+    assert match_recap.HIGHLIGHTS not in said(recap)
 
 
 async def test_with_players_on_both_teams_the_recap_is_about_one(ranks):
@@ -141,7 +203,7 @@ async def test_names_cannot_break_the_words(ranks):
     match['players']['all_players'][1]['name'] = '**_oops_**'
     ranks.return_value = ({1: 'Gold 2', 'red1': 'Gold 3'}, [])
     recap = await match_recap.build(match, squad(match, ('red0', '~~Ming~~')), 'the bot')
-    ranks = fields(recap.embed)[rank_ups.FIELD]
+    ranks = said(recap)[rank_ups.TITLE]
     assert '**\\~\\~Ming\\~\\~**: ' in ranks
     assert '**\\*\\*\\_oops\\_\\*\\***: ' in ranks        # without the tag, like the card
 
@@ -151,7 +213,7 @@ async def test_a_coachs_line_reaches_the_right_player(ranks, monkeypatch):
 
     def draw(facts, played, squad, names, given, notes, art):
         drawn.update(notes)
-        return BytesIO(b'picture')
+        return [Panel(b'picture', range(6))]
     lines = (Note('up', "38% headshots, usually 24%"), Note('goal', "ADR: 120 so far", "3 of 20"))
     notes = AsyncMock(return_value={'red2': lines, 'blue1': lines, 'someone else': lines})
     monkeypatch.setattr(match_view, 'render_card', draw)
@@ -160,9 +222,9 @@ async def test_a_coachs_line_reaches_the_right_player(ranks, monkeypatch):
     assert drawn == {2: lines}
     notes.assert_awaited_once_with('m1', ['red0'], 'the bot')
     # In words too, for who can't see the picture.
-    said = recap.card.description.splitlines()
-    at = next(k for k, line in enumerate(said) if line.startswith('riot-red2 '))
-    assert said[at + 1:at + 3] == ["▲ 38% headshots, usually 24%", "🎯 ADR: 120 so far (3 of 20)"]
+    words = recap.card.panels[0][1].splitlines()
+    at = next(k for k, line in enumerate(words) if line.startswith('riot-red2 '))
+    assert words[at + 1:at + 3] == ["▲ 38% headshots, usually 24%", "🎯 ADR: 120 so far (3 of 20)"]
 
 
 @pytest.mark.parametrize('card', [True, False])
@@ -175,12 +237,12 @@ async def test_a_goal_that_was_reached_is_celebrated(ranks, monkeypatch, card):
         monkeypatch.setattr(match_view, 'render_card', MagicMock(side_effect=ValueError('pen')))
     recap = await match_recap.build(match, squad(match, ('red0', 'Al_x')), 'the bot')
     assert bool(recap.card) is card
-    said = fields(recap.embed)
-    assert said['🎯 Goal reached!'] == "**Al\\_x**: about 400 more damage a game"
+    words = said(recap)
+    assert words['🎯 Goal reached!'] == "**Al\\_x**: about 400 more damage a game"
     # The rest is on the card, or in words when there is none.
-    assert ('📈 Against their usual' in said) is not card
+    assert ('📈 Against their usual' in words) is not card
     if not card:
-        assert "**Al\\_x** ▼ To work on: 9% headshots" in said['📈 Against their usual']
+        assert "**Al\\_x** ▼ To work on: 9% headshots" in words['📈 Against their usual']
 
 
 @pytest.mark.parametrize('problem', ['slow', 'broken'])
@@ -193,7 +255,7 @@ async def test_a_recap_goes_out_without_the_coach(ranks, monkeypatch, problem):
     monkeypatch.setattr(match_recap, 'NOTES_SECONDS', 0.05)
     match = game('rrb')
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
-    assert recap.card and recap.message()['content'] == "🏆 **Victory 2-1** on Testmap"
+    assert recap.card and headlined(recap) == "🏆 **Victory 2-1** on Testmap"
 
 
 @pytest.mark.parametrize('what', ['drawing', 'replay', 'no rounds', 'slow'])
@@ -211,13 +273,13 @@ async def test_without_a_card_the_squad_is_listed_in_its_place(ranks, monkeypatc
     ranks.return_value = ({1: 'Gold 2'}, [])
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming'), ('red1', 'Alex')), 'the bot')
     parts = recap.message()
-    assert set(parts) == {'content', 'embed', 'view'}
-    assert parts['content'] == "🏆 **Victory 13-0** on Testmap"
-    assert list(fields(parts['embed'])) == [rank_ups.FIELD, '👥 Squad', '🏆 GG']
-    lines = fields(parts['embed'])['👥 Squad'].splitlines()
+    assert set(parts) == {'view', 'allowed_mentions'} and not recap_pictures(parts)
+    assert headlined(recap) == "🏆 **Victory 13-0** on Testmap"
+    assert list(said(recap))[:3] == [rank_ups.TITLE, '👥 Squad', '🏆 GG']
+    lines = said(recap)['👥 Squad'].splitlines()
     assert re.fullmatch(r'\*\*Ming\*\* \(Jett\): \d+/\d+/\d+ • 🥇 Gold 1', lines[0])
     assert len(lines) == 5 and lines[2].startswith('**riot-red2**')
-    assert 'tracker.gg/valorant/match/m1' in parts['embed'].description
+    assert 'tracker.gg/valorant/match/m1' in shown(parts['view'])
 
 
 async def test_a_match_without_a_result_is_still_posted(ranks):
@@ -225,7 +287,7 @@ async def test_a_match_without_a_result_is_still_posted(ranks):
     match['rounds'], match['teams'] = [], {}
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
     assert recap.headline == "**Match over** on Testmap"
-    assert list(fields(recap.embed)) == ['👥 Squad']
+    assert list(said(recap))[0] == '👥 Squad' and 'GG' not in str(said(recap))
 
 
 async def test_art_that_takes_too_long_is_done_without(ranks, monkeypatch):
@@ -265,27 +327,8 @@ async def test_rank_ups_known_in_time_are_in_the_recap(ranks):
     match = game('r' * 13)
     ranks.return_value = ({1: 'Gold 2'}, [])
     recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
-    assert recap.embed.fields[0].name == rank_ups.FIELD
-    assert '**Ming**: Gold 1 → ' in recap.embed.fields[0].value
-    assert '**Gold 2**' in recap.embed.fields[0].value
-
-
-async def test_a_late_rank_up_is_added_and_a_later_one_joins_it(ranks, monkeypatch):
-    monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
-    match = game('r' * 13)
-    members = squad(match, ('red0', 'Ming'), ('red1', 'Alex'))
-    recap = await match_recap.build(match, members, 'the bot')
-    before = [(f.name, f.value) for f in recap.embed.fields]
-    message = MagicMock(embeds=[recap.embed], edit=AsyncMock())
-    ranks.side_effect = [
-        ({1: 'Gold 2'}, members[1:]), ({}, members[1:]), ({2: 'Gold 3'}, [])]
-    await rank_ups.follow_up([message], recap.squad, 'm1', {}, members)
-    assert message.edit.await_count == 2
-    edited = message.edit.await_args.kwargs['embed']
-    assert set(message.edit.await_args.kwargs) == {'embed'}     # so the picture stays
-    first, *rest = [(f.name, f.value) for f in edited.fields]
-    assert first[0] == rank_ups.FIELD and rest == before
-    assert [line.split(':')[0] for line in first[1].splitlines()] == ['**Ming**', '**Alex**']
+    title, text = next(iter(said(recap).items()))
+    assert title == rank_ups.TITLE and '**Ming**: Gold 1 → ' in text and '**Gold 2**' in text
 
 
 # ---------------------------------------------------------------------------

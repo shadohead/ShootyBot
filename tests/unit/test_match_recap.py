@@ -11,8 +11,8 @@ def every(score, game_number, monkeypatch):
     said = set()
     for pick in range(4):
         monkeypatch.setattr(match_recap.random, 'choice', lambda lines: lines[pick % len(lines)])
-        name, text = comment(score, game_number)
-        assert name == ("🏆 GG" if score.won else "😅 Tough Loss")
+        name, text = comment(score, game_number).split('\n', 1)
+        assert name == ("**🏆 GG**" if score.won else "**😅 Tough Loss**")
         assert '{' not in text and f'{score.us}-{score.them}' not in text   # the headline has it
         said.add(text)
     return said
@@ -39,5 +39,5 @@ def test_a_long_night_ends_on_a_win_and_never_on_a_loss(monkeypatch):
 @pytest.mark.parametrize('seconds, text', [(90, '1m 30s'), (7320, '2h 2m')])
 def test_facts_are_what_is_known(seconds, text):
     assert match_recap._facts({'mode': 'Competitive', 'game_length': seconds}) == (
-        f'Competitive • {text}')
+        f'-# Competitive • {text}')
     assert match_recap._facts({}) == ''

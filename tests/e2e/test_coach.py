@@ -10,11 +10,11 @@ import pytest
 import coach_store
 import coach_view
 import data_manager as dm_module
-from replay_posts import recap_view
 from round_replay import build
 from tests import seasons
 from tests.e2e.fake_discord import CHANNEL, text_of
 from tests.e2e.test_queue import ALEX, MING, launch, server  # noqa: F401
+from tests.layouts import old_buttons
 from tests.replays import raw_match
 from valorant_client import valorant_client
 
@@ -48,7 +48,7 @@ def private(message):
 
 async def test_from_a_recap_to_a_goal_that_is_reached(server, coached):         # noqa: F811
     async with coached() as client:
-        sent = await client.get_channel(CHANNEL).send('recap', view=recap_view('m119'))
+        sent = await client.get_channel(CHANNEL).send('recap', view=old_buttons('m119'))
         recap = server.messages[sent.id]
         before = json.dumps(recap)
 

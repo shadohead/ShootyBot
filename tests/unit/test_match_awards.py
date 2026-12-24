@@ -1,10 +1,11 @@
 """Awards: one each, always true, and never a put-down."""
 
 import re
+from collections import Counter
 
 import pytest
 
-from match_awards import GUNS, RULES, awards, more, upset
+from match_awards import EACH, GUNS, HIGHLIGHTS, RULES, _of_the_team, awards, highlights
 from match_facts import Facts
 from round_replay import build
 from tests.matches import game, scored, wipe
@@ -100,8 +101,11 @@ def test_names_come_last_so_a_number_never_follows_one():
 
 def test_nothing_in_the_rules_makes_fun_of_a_bad_game():
     """The deaths, the misses and the lost rounds stay out of it."""
-    words = ' '.join(rule.title for rule in RULES).lower()
+    words = ' '.join(rule.title for rule in RULES if not rule.tease).lower()
     assert not re.search(r'worst|fewest|feeder|least|bottom|died|lost', words)
+    teasing = {rule.key for rule in RULES if rule.tease}
+    for results in ('b' * 13, 'rb' * 13, 'bbrbrrbrbrbrrrrrbbr'):
+        assert not teasing & {award.key for award in give(game(results))[1].values()}
 
 
 def test_without_every_kill_only_the_scoreboard_counts():
@@ -117,40 +121,82 @@ def test_without_every_kill_only_the_scoreboard_counts():
 # What else stood out
 # ---------------------------------------------------------------------------
 
+def told(raw, squad=RED, team='red'):
+    facts, given = give(raw, squad)
+    return given, highlights(facts, team, squad, named, given)
+
+
 @pytest.mark.parametrize('results', ['r', 'b' * 13, 'rb' * 15 + 'rr', 'bbrbrrbrbrbrrrrrbbr'])
-def test_more_never_repeats_the_awards_or_itself(results):
-    for squad in (RED, list(range(5, 10)), [3]):
-        facts, given = give(game(results), squad)
-        lines = more(facts, squad, named, given)
-        assert len(lines) <= 3
-        assert len({i for i, _ in lines}) == len({a.key for _, a in lines}) == len(lines)
-        assert not {(i, a.text) for i, a in lines} & {(i, a.text) for i, a in given.items()}
+def test_highlights_never_repeat_the_awards_or_themselves(results):
+    for squad, team in ((RED, 'red'), (list(range(5, 10)), 'blue'), ([3], 'red')):
+        given, found = told(game(results), squad, team)
+        assert len(found) <= HIGHLIGHTS and all(h.mark and h.award.title for h in found)
+        assert len({h.award.key for h in found}) == len(found)
+        assert max(Counter(h.player for h in found).values(), default=0) <= EACH
+        assert {h.player for h in found} <= {None, *squad}
+        assert not {(h.player, h.award.text) for h in found} & {(i, a.text) for i, a in given.items()}
+
+
+def clutch(who, *others):
+    return ('red', *((5 + k, 'blue0', p) for k, p in enumerate(others)),
+            *((20 + 10 * k, who, f'blue{k}') for k in range(5)))
+
+
+def test_an_eventful_match_has_a_lot_to_tell():
+    """There used to be one or two lines under most recaps."""
+    _, found = told(scored(raw_match(
+        clutch('red4', 'red0', 'red1', 'red2', 'red3'), clutch('red3', 'red0', 'red1', 'red2', 'red4'),
+        *[('red', *((5 + k, 'red2', f'blue{k}') for k in range(5)))] * 3,
+        *[('red', *wipe('blue'))] * 8)))
+    assert len(found) == HIGHLIGHTS
+    assert {'Untouchable', 'Ace', 'Clutch gene'} <= {h.award.title for h in found}
 
 
 def test_a_second_clutch_is_told_too():
     """Only one of the two can have the award, and both won one."""
-    def clutch(who, *others):
-        return ('red', *((5 + k, 'blue0', p) for k, p in enumerate(others)),
-                *((20 + 10 * k, who, f'blue{k}') for k in range(5)))
-    raw = scored(raw_match(clutch('red4', 'red0', 'red1', 'red2', 'red3'),
-                           clutch('red3', 'red0', 'red1', 'red2', 'red4')))
-    facts, given = give(raw)
-    told = {(i, a.text) for i, a in [*given.items(), *more(facts, RED, named, given)]}
+    given, found = told(scored(raw_match(clutch('red4', 'red0', 'red1', 'red2', 'red3'),
+                                         clutch('red3', 'red0', 'red1', 'red2', 'red4'))))
+    said = {(i, a.text) for i, a in given.items()} | {(h.player, h.award.text) for h in found}
     for i, number in ((4, 1), (3, 2)):
-        assert {(i, f'won a 1v5 in round {number}'), (i, f'5 kills in round {number}')} & told
+        assert {(i, f'won a 1v5 in round {number}'), (i, f'5 kills in round {number}')} & said
 
 
-def test_an_ordinary_match_has_nothing_more_to_tell():
-    facts, given = give(game('r'))
-    assert more(facts, RED, named, given) == []
-    assert more(Facts({**build(game('r')), 'rounds': []}), RED, named, {}) == []
+def test_a_player_is_not_told_the_same_thing_twice():
+    """An ace is also the most kills in a round, and one of the multikills."""
+    given, found = told(scored(raw_match(*[
+        ('red', *((5 + k, 'red2', f'blue{k}') for k in range(5)))] * 4)))
+    alike = {'ace', 'army', 'multikills', 'doubles'}
+    assert len(alike & ({given[2].key} | {h.award.key for h in found if h.player == 2})) == 1
 
 
-def test_an_upset_is_the_round_won_against_the_most_gear():
+def test_nothing_played_is_nothing_to_tell():
+    facts = Facts({**build(game('r')), 'rounds': []})
+    assert highlights(facts, 'red', RED, named, {}) == []
+
+
+def team_lines(replay, team):
+    """What is unusual enough about a whole team to be told."""
+    return {h.award.key: h.award.text for strength, h in _of_the_team(Facts(replay), team)
+            if strength >= 0}
+
+
+def test_a_heist_for_one_team_is_a_robbery_for_the_other():
     replay = build(game('rrb'))
-    for rnd, (ours, theirs) in zip(replay['rounds'], ((1000, 3000), (800, 4000), (500, 5000))):
+    for rnd, (ours, theirs) in zip(replay['rounds'], ((1000, 2000), (800, 4000), (500, 5000))):
         rnd['buy'] = [(ours, 0)] * 5 + [(theirs, 0)] * 5
-    assert upset(Facts(replay), 'red') == "won round 2 with 16,000 credits less gear"
-    assert upset(Facts(replay), 'blue') is None     # they had more in the round they won
+    assert team_lines(replay, 'red')['heist'] == "won round 2 with 16,000 credits less gear"
+    blue = team_lines(replay, 'blue')
+    assert blue['robbed'] == "lost round 2 with 16,000 credits more gear"
+    assert 'heist' not in blue                      # they had more in the round they won
     replay['rounds'][1]['buy'] = None               # and round 1 wasn't unusual
-    assert upset(Facts(replay), 'red') is None
+    assert not {'heist', 'robbed'} & {*team_lines(replay, 'red'), *team_lines(replay, 'blue')}
+
+
+def test_what_the_whole_team_did():
+    raw = raw_match(*[('red', (5, 'red0', 'blue0'))] * 3, *[('blue', *wipe('red'))] * 9,
+                    ('red', *wipe('blue')), *[('blue', *wipe('red'))] * 3)
+    ours, theirs = (team_lines(build(scored(raw)), team) for team in ('red', 'blue'))
+    assert ours == {'sweep': "won both pistol rounds",
+                    'untouched': "won 4 rounds without losing anyone"}
+    assert theirs['no_pistols'] == "lost both pistol rounds"
+    assert not {'sweep', 'no_pistols'} & {*team_lines(build(game('r' * 12)), 'red')}

@@ -67,8 +67,9 @@ def check_message(payload, was_v2=False):
     components = payload.get('components') or []
     everything = list(walk(components))
     try:
-        ids = [c['custom_id'] for c in everything if c.get('custom_id')]
-        assert len(ids) == len(set(ids)), "duplicate custom_id"
+        for key in ('custom_id', 'id'):
+            ids = [c[key] for c in everything if c.get(key)]
+            assert len(ids) == len(set(ids)), f"duplicate {key}"
         for c in everything:
             if c['type'] == 1:
                 kids = c['components']
@@ -110,6 +111,24 @@ def check_uploads(payload, files, kept=()):
                 assert kind != 'attachment' or name in files or name in kept, f"no file {name}"
     except AssertionError as e:
         raise Rejected(f"AssertionError: {e}")
+
+
+def as_stored(components, channel, uploads):
+    """Components the way Discord hands them out: each with an id, and pictures
+    that were uploaded as links that stop working after a day."""
+    components = json.loads(json.dumps(components))
+    everything = list(walk(components))
+    taken = {c['id'] for c in everything if c.get('id')}
+    free = (n for n in itertools.count(1) if n not in taken)
+    for c in everything:
+        c['id'] = c.get('id') or next(free)
+        for item in c.get('items', []):
+            kind, _, name = item['media']['url'].partition('://')
+            if kind == 'attachment':
+                item['media'] = {'url': f"https://cdn.discordapp.com/attachments/{channel}/"
+                                        f"{7000 + list(uploads).index(name)}/{name}?ex=1&is=2&hm=3",
+                                 'attachment_id': str(7000 + list(uploads).index(name))}
+    return components
 
 
 def check_modal(data):
@@ -356,7 +375,8 @@ class FakeDiscord:
         message = {
             'id': str(mid), 'channel_id': str(channel), 'author': self.people[BOT],
             'content': body.get('content') or '', 'embeds': body.get('embeds') or [],
-            'components': body.get('components') or [], 'attachments': [], 'type': 0, 'pinned': False,
+            'components': as_stored(body.get('components') or [], channel, files or {}),
+            'attachments': [], 'type': 0, 'pinned': False,
             'flags': body.get('flags', 0) | (EPHEMERAL if ephemeral else 0), 'mentions': [],
             'mention_roles': [], 'mention_everyone': False, 'tts': False, 'edited_timestamp': None,
             'timestamp': '2026-12-21T00:00:00+00:00', 'reactions': []}
@@ -388,6 +408,8 @@ class FakeDiscord:
         for field in ('content', 'embeds', 'components'):
             if field in body:
                 message[field] = body[field] or ('' if field == 'content' else [])
+        message['components'] = as_stored(message['components'], message['channel_id'],
+                                          self.uploads[int(message['id'])])
         message['flags'] |= body.get('flags', 0)
         return message
 

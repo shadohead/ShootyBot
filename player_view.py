@@ -138,9 +138,8 @@ def _accounts(player: Player, ranks: Dict[str, Rank]) -> str:
 # Pictures
 # ---------------------------------------------------------------------------
 
-async def _picture(items: list, words: str, key: Optional[tuple], art: Gallery,
-                   draw: Callable, *spec: Any) -> List[discord.File]:
-    """Put a picture on the card, or what it says when it can't be drawn. The
+async def _drawn(key: Optional[tuple], art: Gallery, draw: Callable, *spec: Any) -> Any:
+    """What ``draw`` makes of ``spec``, or None when it can't be drawn. The
     ``key`` is what it depends on, or None for one that must not be kept."""
     try:
         await asyncio.wait_for(asyncio.to_thread(art.fetch, assets), ART_SECONDS)
@@ -148,9 +147,17 @@ async def _picture(items: list, words: str, key: Optional[tuple], art: Gallery,
         logging.info("Drawing a player without all of the art")
         key = None              # it is all there next time
     try:
-        picture = await chart_runtime.render_cached(key, draw, *spec, art)
+        return await chart_runtime.render_cached(key, draw, *spec, art)
     except Exception as e:
         log_error("drawing a player", e)
+        return None
+
+
+async def _picture(items: list, words: str, key: Optional[tuple], art: Gallery,
+                   draw: Callable, *spec: Any) -> List[discord.File]:
+    """Put a picture on the card, or what it says when it can't be drawn."""
+    picture = await _drawn(key, art, draw, *spec)
+    if picture is None:
         items.append(discord.ui.TextDisplay(words))
         return []
     items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(

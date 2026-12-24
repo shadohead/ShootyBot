@@ -202,28 +202,31 @@ async def test_check_without_an_answer_is_pending(histories, answer):
     assert await rank_ups.check(ours, 'm-3') == ({}, ours)
 
 
-def test_field_says_from_where_to_where():
-    assert rank_ups.field(squad('one', 'two', 'three'), {1: 'Diamond 1', 3: None}) == (
-        "**Player1**: Platinum 3 → 💎 **Diamond 1**\n**Player3**")
+def test_a_rank_up_says_from_where_to_where():
+    assert rank_ups.told(squad('one', 'two', 'three'), {1: 'Diamond 1', 3: None}) == (
+        "**⬆️ Rank up!**\n**Player1**: Platinum 3 → 💎 **Diamond 1**\n**Player3**")
 
 
-def posted(*fields):
-    embed = discord.Embed()
-    for name in fields:
-        embed.add_field(name=name, value='untouched', inline=False)
-    return MagicMock(embeds=[embed], edit=AsyncMock())
+def posted(monkeypatch, error=None):
+    """Collects who is said to have ranked up, by recap."""
+    shown = {}
+
+    async def change(message, edit):
+        if message == error:
+            raise discord.NotFound(MagicMock(status=404), 'Unknown Message')
+        shown.setdefault(message, []).append(edit.keywords['text'])
+    monkeypatch.setattr(rank_ups.recap_message, 'change', change)
+    return shown
 
 
 @pytest.mark.asyncio
-async def test_follow_up_adds_a_late_rank_up_above_the_rest(histories, monkeypatch):
+async def test_follow_up_adds_a_late_rank_up(histories, monkeypatch):
     monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
     histories['one'] = [ONE_HISTORY[1:], ONE_HISTORY]       # not there yet, then there
-    message, ours = posted('Highlights'), squad('one')
-    await rank_ups.follow_up([message], ours, 'm-3', {}, ours)
-    message.edit.assert_awaited_once()
-    late, rest = message.edit.await_args.kwargs['embed'].fields
-    assert late.name == rank_ups.FIELD and '**Diamond 1**' in late.value
-    assert rest.value == 'untouched'
+    shown, ours = posted(monkeypatch), squad('one')
+    await rank_ups.follow_up(['recap'], ours, 'm-3', {}, ours)
+    text, = shown['recap']
+    assert text.startswith(f'**{rank_ups.TITLE}**') and '**Diamond 1**' in text
 
 
 @pytest.mark.asyncio
@@ -231,17 +234,16 @@ async def test_follow_up_gives_up_without_editing(histories, monkeypatch):
     monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
     monkeypatch.setattr(rank_ups, 'RETRIES', 3)
     histories['one'] = ONE_HISTORY[1:]
-    message, ours = posted(), squad('one')
-    await rank_ups.follow_up([message], ours, 'm-3', {}, ours)
+    shown, ours = posted(monkeypatch), squad('one')
+    await rank_ups.follow_up(['recap'], ours, 'm-3', {}, ours)
     assert histories['client'].get_recent_competitive_updates.await_count == 3
-    message.edit.assert_not_awaited()
+    assert not shown
 
 
 @pytest.mark.asyncio
 async def test_a_deleted_recap_does_not_cost_the_other_one_its_rank_ups(histories, monkeypatch):
     monkeypatch.setattr(rank_ups, 'RETRY_SECONDS', 0)
     histories['one'] = [ONE_HISTORY]
-    gone, kept, ours = posted(), posted(), squad('one')
-    gone.edit.side_effect = discord.NotFound(MagicMock(status=404), 'Unknown Message')
-    await rank_ups.follow_up([gone, kept], ours, 'm-3', {}, ours)
-    kept.edit.assert_awaited_once()
+    shown, ours = posted(monkeypatch, error='gone'), squad('one')
+    await rank_ups.follow_up(['gone', 'kept'], ours, 'm-3', {}, ours)
+    assert list(shown) == ['kept']

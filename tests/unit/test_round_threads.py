@@ -48,8 +48,8 @@ def test_the_button_is_a_link_once_there_is_somewhere_to_go():
 
 
 def test_a_recap_has_its_buttons_unless_the_match_is_unknown():
-    assert replay_posts.recap_view(None) is replay_posts.recap_view('') is None
-    plain, linked = (replay_posts.recap_view('m1', link) for link in (None, 'https://discord.test'))
-    assert [b.custom_id for b in plain.children] == [
+    assert replay_posts.recap_buttons(None) == replay_posts.recap_buttons('') == []
+    plain, linked = (replay_posts.recap_buttons('m1', link) for link in (None, 'https://discord.test'))
+    assert [b.custom_id for b in plain] == [
         'shooty:advstats:m1', 'shooty:review:m1', 'shooty:replay:m1']
-    assert linked.children[2].url == 'https://discord.test'
+    assert linked[2].url == 'https://discord.test'

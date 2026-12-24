@@ -8,7 +8,8 @@ import discord
 import pytest
 
 import replay_posts
-from replay_posts import PAGE_BYTES, PAGE_ROUNDS, Shown, _heading, _page_card, _pages
+from replay_posts import (PAGE_BYTES, PAGE_ROUNDS, Shown, _heading, _page_card, _pages, _watch_card,
+                          recap_rounds)
 from round_replay import Cast, build, stories
 from tests.layouts import shown
 from tests.replays import raw_match
@@ -33,6 +34,28 @@ async def pages(replay, told, sizes):
 
 def numbers(found):
     return [[s.story.number for s in page] for page in found]
+
+
+def test_the_rounds_to_watch_are_next_to_each_other():
+    """Discord does that with videos in one gallery. In one each they took a
+    whole screen, one below the other."""
+    replay = build(raw_match(
+        ('red', *((5 + k, 'red0', f'blue{k}') for k in range(5))),
+        ('blue', (1, 'red0', 'blue0'), (2, 'red0', 'blue1'),
+         *((i + 10, f'blue{2 + i % 3}', f'red{i}') for i in range(5)))))
+    cast = Cast(replay, {'red0': '*Ming*'})
+    best = [Shown(s, b'v') for s in recap_rounds(stories(replay, cast))]
+    for rounds in (best, best[:1]):
+        card = _watch_card('m1', replay, cast, rounds, None)
+        text, gallery, row = card.to_components()[0]['components']
+        assert [text['type'], gallery['type'], row['type']] == [10, 12, 1]
+        assert [i['media']['url'] for i in gallery['items']] == [
+            f'attachment://round-{s.story.number}.mp4' for s in rounds]
+        heading, *lines = text['content'].split('\n')
+        assert heading.startswith('### Rounds to watch: Testmap, ')
+        assert [line.split(':')[0] for line in lines] == ['🏅 **Round 1', '🔍 **Round 2'][:len(rounds)]
+    long = [s._replace(story=s.story._replace(headlines=('*' * 3000,))) for s in best]
+    assert len(shown(_watch_card('m1', replay, cast, long, None))) <= 1000
 
 
 async def test_messages_hold_what_discord_takes():

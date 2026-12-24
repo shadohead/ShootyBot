@@ -21,8 +21,9 @@ from replay_library import title
 from replay_studio import Worker, studio
 from replay_view import cast_for
 from tests.e2e.fake_discord import BOT, CHANNEL, EPHEMERAL, FITNESS, GUILD, text_of, walk
-from tests.e2e.test_queue import (ALEX, MING, SAM, finish, launch, media,  # noqa: F401
+from tests.e2e.test_queue import (ALEX, MING, SAM, finish, is_recap, launch, media,  # noqa: F401
                                   played, server, videos)
+from tests.layouts import old_buttons
 from tests.replays import raw_match, save_art, tiny_video
 from valorant_client import valorant_client
 
@@ -60,7 +61,8 @@ def link_to(message):
 
 
 async def old_recap(client, match_id='match-2', channel=CHANNEL):
-    return await client.get_channel(channel).send('recap', view=replay_posts.recap_view(match_id))
+    """One from when a recap was an embed. Their buttons stay in use for good."""
+    return await client.get_channel(channel).send('recap', view=old_buttons(match_id))
 
 
 async def idle(match_id='match-2'):
@@ -100,10 +102,30 @@ async def test_all_rounds_are_posted_in_the_recaps_thread(server, long_match, vi
         # From the card as from the recap it is one tap to all of them.
         for message in (card, recap):
             assert rounds_button(message)['url'].endswith(link_to(recap))
-        assert recap['embeds'][0]['title'] == 'Victory' and len(list(walk(recap['components']))) == 4
+        # The recap is as it was but for that button, with the pictures it was posted with.
+        assert [c['type'] for c in recap['components']] == [10, 12, 12, 17, 1]
+        assert is_recap(recap) and list(server.uploads[int(recap['id'])]) == ['match-1.jpg', 'match-2.jpg']
+        for picture in ('match-1.jpg', 'match-2.jpg'):
+            assert f'cdn.discordapp.com/attachments/{CHANNEL}/' in media(recap) and picture in media(recap)
         watched = [int(name[6:-4]) for name in server.uploads[int(card['id'])]]
         assert watched and videos.made[:len(watched)] == watched
         assert sorted(videos.made) == [n for n in range(1, 27) if n != 5]   # each once
+
+
+async def test_the_best_round_won_and_the_worst_one_lost_share_a_row(server, played, videos, finish):  # noqa: F811
+    async with played() as client:
+        valorant_client.record_match_stats_for_players(raw_match(
+            ('red', (5, 'red0', 'blue0')),
+            ('red', *((5 + k, 'red0', f'blue{k}') for k in range(5))),
+            ('blue', (1, 'red0', 'blue0'), (2, 'red0', 'blue1'),
+             *((10 + k, f'blue{2 + k % 3}', f'red{k}') for k in range(5))),
+            match_id='match-3'), ['red0', 'red1'])
+        await settle(await finish(client, 'match-3'))
+        card = server.visible()[-1]
+        gallery, = [c for c in walk(card['components']) if c['type'] == 12]
+        assert ['round-2.mp4' in str(gallery['items'][0]), 'round-3.mp4' in str(gallery['items'][1])] == [True] * 2
+        assert list(server.uploads[int(card['id'])]) == ['round-2.mp4', 'round-3.mp4']
+        assert '🏅 **Round 2' in text_of(card) and '🔍 **Round 3' in text_of(card)
 
 
 async def test_two_channels_share_one_thread(server, long_match, videos):
@@ -258,7 +280,7 @@ async def test_a_round_that_fails_is_left_out(server, long_match, videos, finish
         lambda replay, story, cast: None if story.number in (1, 8) else tiny_video())
     async with long_match() as client:
         await settle(await finish(client, 'match-2'))
-        recap = next(m for m in server.visible() if m['embeds'])
+        recap = next(filter(is_recap, server.visible()))
         assert sum(thread_rounds(server, recap), []) == [
             n for n in range(1, 27) if n not in (1, 5, 8)]
 
@@ -288,7 +310,7 @@ async def test_a_lost_message_is_made_up_for(server, long_match, videos, finish,
     monkeypatch.setattr(discord.Thread, 'send', flaky)
     async with long_match() as client:
         await settle(await finish(client, 'match-2'))
-        recap = next(m for m in server.visible() if m['embeds'])
+        recap = next(filter(is_recap, server.visible()))
         assert len(server.in_thread(recap)) == 1 and len(videos.made) == 25
         await replay_posts.finish(client)
         assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
@@ -383,7 +405,7 @@ async def test_nothing_is_posted_when_nothing_can_be_made(server, long_match, vi
     videos.render = staticmethod(lambda *_: None)
     async with long_match() as client:
         await settle(await finish(client, 'match-2'))
-        assert not server.threads and server.visible()[-1]['embeds']
+        assert not server.threads and is_recap(server.visible()[-1])
 
 
 async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, videos, finish):
@@ -428,7 +450,7 @@ async def test_real_videos_from_real_workers(server, played, videos, finish, tmp
     save_art(tmp_path / 'replay_assets')
     async with played() as client:
         await settle(await finish(client))
-        recap = next(m for m in server.visible() if m['embeds'])
+        recap = next(filter(is_recap, server.visible()))
         assert thread_rounds(server, recap) == [[1, 2]]
         for name, data in server.uploads[int(server.in_thread(recap)[0]['id'])].items():
             (tmp_path / name).write_bytes(data)

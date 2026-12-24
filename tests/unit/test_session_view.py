@@ -23,6 +23,7 @@ import sessions
 import trend_view
 from coach_recap import Note
 from database import DatabaseManager
+from match_card import Panel
 from match_facts import Line
 from menu import Place
 from player_card import Gallery
@@ -67,6 +68,9 @@ def db(tmp_path, monkeypatch):
     async def render(key, draw, *spec):
         hash(key)
         database.drawn.append((draw, spec))
+        if draw is session_card.render_session:     # the matches, and then everyone
+            count = len(spec[0].members)
+            return [Panel(b'one', range(1)), Panel(b'two', range(1, count + 1))]
         return io.BytesIO(b'png')
     monkeypatch.setattr('player_view.chart_runtime', SimpleNamespace(render_cached=render))
     return database
@@ -82,8 +86,8 @@ def play(db, people, results, start=START, name='evening', seed=1, **options):
 
 
 def alt(view):
-    return ' '.join(item['description'] for c in view.to_components()[0]['components']
-                    for item in c.get('items', []))
+    return '\n'.join(item['description'] for c in view.to_components()[0]['components']
+                     for item in c.get('items', []))
 
 
 def labels(view):
@@ -109,7 +113,7 @@ async def test_a_session_and_everyone_in_it(db):
     # Their rounds are a press away, and a match with a thread leads there.
     assert labels(view) == ["1. Ascent", "2. Haven", "3. Lotus", "My stats", "Link my Riot account"]
     assert list(controls(view))[:3] == [f'shooty:replay:evening-{k}' for k in range(3)]
-    assert len(files) == 1
+    assert [f.filename for f in files] == ['session-1.jpg', 'session-2.jpg']
     assert not re.search(r"red\d|blue\d", str(view.to_components()))        # nobody's PUUID
 
 
