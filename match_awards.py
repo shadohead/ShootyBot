@@ -21,7 +21,7 @@ from typing import (Any, Callable, Dict, Iterable, Iterator, List, Mapping, Name
                     Tuple)
 
 from award_player import Found, Player, Words
-from award_rules import ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES, SQUAD_RULES, Rule
+from award_rules import ANY_SQUAD, ANYBODY, PERSONAL, RULES, SQUAD_RULES, Rule, alike
 from award_squad import Squad
 from match_facts import Facts
 from records import Broken
@@ -58,8 +58,7 @@ def _of_record(broken: Broken) -> Award:
 
 def _different(one: Award, other: Award) -> bool:
     """Whether two for the same player are about different things."""
-    return (one.text != other.text
-            and KIND.get(one.key, one.key) != KIND.get(other.key, other.key))
+    return one.text != other.text and not alike(one.key, other.key)
 
 
 def _counted(facts: Facts, rules: Iterable[Rule], who: Dict[Any, Any]

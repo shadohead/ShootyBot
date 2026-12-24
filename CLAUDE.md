@@ -27,6 +27,7 @@ The bot follows a clean, modular architecture:
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / round_strip.py / highlights.py / card_art.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **win_chance.py**: How likely a team is to win a round at every moment, and the play of the match (see "Match Recap and Match Page" and docs/win-chance.md)
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
@@ -862,6 +863,8 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`card_art.py`** - the game's pictures for one drawing (`Art`), and where in a portrait the head is (`HEADS`).
 - **`canvas.py`** - what every card is drawn on, used like Pillow's own `Image` and `ImageDraw`.
 - **`match_page.py`** - draws the page's views.
+- **`win_chance.py`** - pure: the chance to win a round after every kill, plant and defuse (`courses`), what that did to the match, and the plays that moved it most (`plays`).
+  `play_of_the_match` is our team's best, for the page and for an accolade, or none when nobody of ours turned much.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
 - **`match_squad.py`** - who of the match is linked in this server, and who else was on their team.
 - **`match_recap.py`** - the headline, and the recap in words only.
@@ -874,12 +877,14 @@ Rules that are easy to break:
 
 - **Every number comes from `match_facts.Facts`**, so the card, the page and the words can't disagree.
   Kills, deaths, assists, score and damage are the scoreboard's own (`totals` in the replay); the rest is counted from the rounds.
+- **The chance to win is an average of what teams made of such a moment**, so never word it as what somebody should have done, and never add it up into a rating of a player.
+  Its numbers were fitted to real matches and belong together, so don't nudge one: `docs/win-chance.md` has how they were made, how well they hold and where they are weak.
 - **A number that can't be known is None and drawn as `-`.**
   With any untimed kill or missing round, trades, openings, KAST and the accolades that count rounds are left out for the whole match.
   A column of the scoreboard in which nobody has a number is left out.
 - **An accolade is always true, and a player's first one is never a put-down.**
   The second one may tease (`Rule.tease`), but only about something unusual.
-  Each goes to whoever stands out most in it, and a player's two are about different things (`ALIKE`).
+  Each goes to whoever stands out most in it, and a player's two are about different things (`alike`).
   Two players only share one when there is nothing else left to say of them (`ANYBODY`).
 - **To add an accolade, add a `Rule` to `award_rules` rather than branching.**
   Measure its `usual` and `great` over real matches, so that it doesn't turn up every time, and draw its icon in `award_icons` under the same key (`ALL_AWARD_KEYS` has every one there is).
@@ -1257,6 +1262,7 @@ The measurements behind the rules are in `docs/coaching-design.md`.
   Its picture stays the same upload, which Discord only does when the edit lists it by id *and* file name and the gallery names it as `attachment://`; a new upload would make it load again.
   A posted review belongs to everyone, so a press there brings a private copy with the round in it.
 - `coach_moments` reads the saved replay (`round_replay`), says what happened and asks one question.
+  Of two rounds of the same kind it takes the one that moved the chance to win more (`win_chance`).
   It can't see aim or utility, so it never judges them.
 - The practice cues are `coach_view.CUES`, one line per goal stat.
 - Pictures are 300 points wide, about a card on a phone, with no text under 12.
