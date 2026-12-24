@@ -147,12 +147,12 @@ def _accolade(canvas: Canvas, art: Art, x: int, y: int, award: Award, colour) ->
         canvas.d.text((x + WORDS, y + down), words, font=font, fill=fill, anchor="lm")
 
 
-def _heading(canvas: Canvas) -> None:
-    """The word behind a slash, and a thin line that ends in a bend."""
+def heading(canvas: Canvas, words: str) -> None:
+    """A few words behind a slash, and a thin line that ends in a bend."""
     d, look, y = canvas.d, canvas.look, HEADING
     left, right = look.margin, canvas.wide - look.margin
     d.polygon([(left + 8, y - 14), (left + 18, y - 14), (left + 10, y + 14), (left, y + 14)], SLASH)
-    x = left + 30 + look.heading(d, (left + 30, y), "Highlights", 32) + 20
+    x = left + 30 + look.heading(d, (left + 30, y), words, 32) + 20
     bend = right - 14
     d.polygon([(x, y - 1), (bend + .4, y - 1), (right, y + 11), (right, y + 13.6), (bend - .4, y + 1),
                (x, y + 1)], look.rule)
@@ -161,7 +161,7 @@ def _heading(canvas: Canvas) -> None:
 def draw(canvas: Canvas, tiles: Sequence[Tile], art: Art) -> int:
     """The tiles in their order, the squad's last. Returns where they end."""
     d, look, y = canvas.d, canvas.look, TOP
-    _heading(canvas)
+    heading(canvas, "Highlights")
     whole = canvas.wide - 2 * look.margin
     half = (whole - GAP) // 2
     for k, tile in enumerate(tiles):

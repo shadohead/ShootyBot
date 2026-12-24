@@ -29,6 +29,7 @@ from stack_view import _STATE_RE as STACK_RE, StackState, build_stack_message
 from trend_view import (_STATE_RE as TREND_RE, Builder, TrendState, build_trend_message, post,
                         privately, show)
 from utils import log_error
+from year_view import Choice, build_mine, build_squad
 
 STACK = 5                       # players the stack card compares
 
@@ -119,6 +120,11 @@ class MenuCommands(BaseCommandCog):
                 build = partial(build_night, state, guild, client, page=None if posted else 0)
                 return build, partial(build, live=False)
             return lambda: build_list(int(state or 0), guild, client), None
+        if place.page == 'year' and guild:
+            choice = Choice.read(state)
+            if choice.whose == 'squad':
+                return lambda: build_squad(choice.number, guild), None
+            return lambda: build_mine(who, choice.number, guild), None
         if place.page == 'accounts':
             return lambda: build_accounts(me), None
         if place.page == 'help':

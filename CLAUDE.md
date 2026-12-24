@@ -18,7 +18,7 @@ The bot follows a clean, modular architecture:
 - **commands/**: Command cogs: the queue (`session_commands.py`, `party_commands.py`), `/shootysetup` (`admin_commands.py`) and the menu (`menu_commands.py`, see "Commands and the Menu")
 - **menu.py / games_view.py / accounts_view.py / help_view.py**: The menu under every private card, and the pages for a player's games, their linked accounts and how it all works
 - **queue_view.py**: The private settings panel that `/stsettings` opens (see "The Queue")
-- **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`); also the background sync of the match history (`history_sync.py`) and of videos and threads (`replay_jobs.py`)
+- **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`); also the background sync of the match history (`history_sync.py`) and of videos and threads (`replay_jobs.py`), and posting the year (`year_recaps.py`)
 - **setup_view.py / valorant_view.py**: The `/shootysetup` panel and the account link form
 - **valorant_client.py**: Henrik API integration, account linking, and the stat line of each player in a match
 - **match_tracker.py**: Asks about the queues' players and finds their finished matches
@@ -29,6 +29,7 @@ The bot follows a clean, modular architecture:
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
+- **year.py / year_card.py / year_view.py / handlers/year_recaps.py**: The year of a server and of each player, and posting it on New Year's Day (see "The Year")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
@@ -252,7 +253,7 @@ in-progress session. Two cooperating mechanisms:
 There were about forty commands, and the people using the bot found that far too many.
 Now the slash menu has `/st`, `/stsettings`, `/shooty` and `/shootysetup`, and right-clicking a member has **Shooty stats**.
 
-- **What is worth seeing is posted by itself**: match recaps with their rounds, and the recap of a night.
+- **What is worth seeing is posted by itself**: match recaps with their rounds, the recap of a night, and the year.
   Everything else is a page only its reader sees, so it can't clutter a channel.
   Before adding a command, add it to a recap or make it a page (`menu.OWN`, `menu.THEIRS` and `MenuCommands.page`).
 - **A card is a page when its view has a `place`** (`menu.Place`).
@@ -959,6 +960,39 @@ Rules that are easy to break:
 - **A channel that refuses the picture gets the recap in words**, so keep `_in_words` complete.
 - **Ids**: `shooty:session:open:<page>` and `shooty:session:list:<page>`, and a night is named by any of its matches.
   Up to version 3.3 a channel stood before the page and the values were ids of `/st` sessions, which `session_view.find` still understands.
+
+### The Year
+
+On January 1 at noon, in the bot's time zone (`TRENDS_TIMEZONE`), the year that just ended is posted by itself: a cover, the maps, the duos, the records, and a tile with two titles for everyone.
+Its one button, **My year**, answers whoever presses it in private, and both are the `year` page of the menu.
+There it is the running year, but in January the one before (`year_view.current`).
+
+- **`year.py`** - pure: `look_back` makes a `Year` from the saved rows of the linked players and the replays of their matches.
+- **`year_card.py`** - draws it with the recap's look, and has the same in words.
+- **`year_view.py`** - the messages and the `YearButton`, and keeps the last year of each server until somebody plays again, because making one takes a few seconds.
+- **`handlers/year_recaps.py`** - when and where it is posted.
+
+Rules that are easy to break:
+
+- **Everything comes from ranked matches, never from the queue.**
+  Queues are also opened for other games and for the gym and stay open for days, so sessions, hours and who was in a queue are not in it.
+- **Not every match has a replay, and the bot may have missed some.**
+  So players are compared by how often something happens in a round, never by how often it happened.
+  Counts and records are of the matches the bot saw, which is what the line above the pictures says.
+- **A title is no luck**: the player is at least `SURE` standard errors from the others of the server together, or from their own first half of the year, over at least `MIN_GAMES` matches (`MIN_HALF` in each half).
+  Whoever has too few of those gets one that goes for anybody (`ANYBODYS`) and compares nothing.
+  The first title is never a tease, and no two players share an earned one.
+- **What is no number of the year is left out**: hours are a guess, and saved ranks don't go back far enough for a peak.
+- **It comes once.**
+  `year_recaps` in the database has the servers that got a year, and is never cleaned up.
+  Before posting, the channel is searched for the button of that year, in case only the note of it was lost, and `utils.once` covers an answer that got lost on the way.
+  What fails is tried again every half hour for a week (`LATE`), and after that it is old news.
+- **It goes to the server's Valorant channel**, or where the last recap of a night went.
+  A queue that is open at noon can be for anything, so it is never asked.
+- **A server with fewer than `MIN_TOGETHER` matches together gets nothing**, and a player needs `MIN_PART` for a year of their own.
+- **A channel that refuses the pictures gets the year in words**, so keep `squad_in_words` complete.
+- **To add a title**, give an accolade of `award_rules` a `Kind` in `year.KINDS`; its icon and its name come with it.
+- **Ids**: `shooty:year:mine-<year>` and `shooty:year:squad-<year>`.
 
 ### Round Replays
 

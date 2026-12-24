@@ -277,7 +277,7 @@ class FakeDiscord:
             form = await request.post()
             return json.loads(form['payload_json']), {
                 f.filename: f.file.read() for name, f in form.items() if name.startswith('files[')}
-        return await request.json() if request.can_read_body else None, {}
+        return await request.json() if request.can_read_body else dict(request.query), {}
 
     async def _route(self, method, parts, body, files):
         key = (method, parts[0])
@@ -316,6 +316,11 @@ class FakeDiscord:
             return 201, self.open_thread(int(parts[1]), int(parts[3]), body)
         if method == 'POST':
             return 200, self._create(body, files=files, channel=int(parts[1]))
+        if len(parts) == 3:          # the ones after a message, the newest first
+            there = [m for mid, m in sorted(self.messages.items(), reverse=True)
+                     if mid > int(body['after']) and int(m['channel_id']) == int(parts[1])
+                     and not m['flags'] & EPHEMERAL]
+            return 200, there[-int(body['limit']):]
         message = self.messages.get(int(parts[3]))
         if message is None:
             return 404, {'code': 10008, 'message': 'Unknown Message'}

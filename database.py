@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 from heapq import merge
 from operator import itemgetter
 from types import MappingProxyType
-from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Any, Set, Tuple
 from threading import RLock
 import coach_store
 import match_failures
@@ -208,6 +208,16 @@ class DatabaseManager:
                         last_match_id TEXT NOT NULL,
                         posted_at TEXT NOT NULL,
                         PRIMARY KEY (channel_id, last_match_id)
+                    ) WITHOUT ROWID
+                """)
+
+                # Which years were looked back on, so that none is posted twice
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS year_recaps (
+                        server_id INTEGER NOT NULL,
+                        year INTEGER NOT NULL,
+                        posted_at TEXT NOT NULL,
+                        PRIMARY KEY (server_id, year)
                     ) WITHOUT ROWID
                 """)
 
@@ -1649,6 +1659,27 @@ class DatabaseManager:
                 return [dict(row) for row in conn.execute(
                     "SELECT * FROM night_recaps WHERE server_id = ? ORDER BY posted_at DESC",
                     (server_id,))]
+            finally:
+                conn.close()
+
+    def save_year_recap(self, server_id: int, year: int) -> None:
+        """Remember that a server got its year."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                with conn:
+                    conn.execute("INSERT OR IGNORE INTO year_recaps VALUES (?, ?, ?)",
+                                 (server_id, year, datetime.now(timezone.utc).isoformat()))
+            finally:
+                conn.close()
+
+    def get_year_recaps(self, year: int) -> Set[int]:
+        """The servers that got this year already."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                return {row["server_id"] for row in conn.execute(
+                    "SELECT server_id FROM year_recaps WHERE year = ?", (year,))}
             finally:
                 conn.close()
 
