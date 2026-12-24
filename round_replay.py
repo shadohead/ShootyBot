@@ -1,10 +1,10 @@
 """Pure round replays: what happened, where, and which moments mattered.
 
-``build`` reduces a full Henrik match to a small document that outlives the
-raw payload: who died when and to what, everyone's position at each kill,
-plant and defuse, what each player bought, and nothing about players' names. ``tell`` reads one round of it from
-one team's side and marks the moments worth looking at: trades, deaths nobody
-traded, 1v1s and clutches, multi-kills, and leads that got away.
+``build`` reduces a full Henrik match to a small document that outlives the raw
+payload: who died when and to what, everyone's position at each kill, plant and
+defuse, what each player bought and whom they hurt. ``tell`` reads one round of
+it from one team's side and marks the moments worth looking at: trades, deaths
+nobody traded, 1v1s and clutches, multi-kills, and leads that got away.
 
 Positions exist only at those events. Nothing here says how anyone moved
 between them, and distances are straight lines that ignore walls and height,
@@ -14,6 +14,7 @@ No Discord, network, database or drawing here.
 """
 
 import math
+from collections import Counter
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from positions import _time, apply_side_resolver, normalize
@@ -25,6 +26,7 @@ SPIKE_MS = 45_000               # plant to detonation
 SPIKE = "Spike"                 # the "weapon" of a death in the explosion
 ROUND_MS = 100_000              # barriers down to time up; 0 is barriers down
 UNITS_PER_METRE = 100
+OFF_MAP = 30_000                # farther out than any map goes, where Iso's arena is
 SWING_LEAD = 2                  # players up before losing counts as a lead lost
 KEY_WEIGHT = 50                 # tags at or above this are key moments
 RECAP_WEIGHT = 60               # rounds at or above this stand out in a recap
@@ -52,9 +54,26 @@ def _buy(stats: Dict[str, Any]) -> Optional[List[Any]]:
             (economy.get("armor") or {}).get("name")]
 
 
-def _details(raw_round: Dict[str, Any], index: Dict[str, int]):
+def _damage(stats: List[Dict[str, Any]], index: Dict[str, int], team: Dict[str, str]
+            ) -> Optional[List[List[int]]]:
+    """[who, which enemy, how much] over a round, or None unless all of it is known."""
+    result = []
+    for p in stats:
+        dealt, me = p.get("damage_events"), p["player_puuid"]
+        if dealt is None or not all(_time(d.get("damage")) for d in dealt):
+            return None
+        hurt = Counter()
+        for d in dealt:
+            foe = d.get("receiver_puuid")
+            if foe in index and team[foe] != team[me]:
+                hurt[index[foe]] += round(d["damage"])
+        result += [[index[me], foe, much] for foe, much in hurt.items() if much]
+    return result if len(stats) == len(index) else None
+
+
+def _details(raw_round: Dict[str, Any], index: Dict[str, int], team: Dict[str, str]):
     """What a v2/v3 round says beyond its events: every player's buy, the hits
-    behind each kill, and who assisted it.
+    behind each kill, who assisted it, and the damage everyone did to each enemy.
 
     Hits are a pair's total for the round, so when one player killed the same
     victim twice (a revive) they can't be split and are left out.
@@ -79,7 +98,7 @@ def _details(raw_round: Dict[str, Any], index: Dict[str, int]):
                      for part in ("headshots", "bodyshots", "legshots")]
             if any(total):
                 hits[me, victim] = total
-    return (buys if any(buys) else None), hits, assists
+    return (buys if any(buys) else None), hits, assists, _damage(stats, index, team)
 
 
 def _count(value) -> Optional[int]:
@@ -138,6 +157,7 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
     apply_side_resolver(n, data, side_resolver)
 
     index = {puuid: i for i, puuid in enumerate(n["roster"])}
+    team = {puuid: p["team"] for puuid, p in n["roster"].items()}
     players = []
     for puuid, p in n["roster"].items():
         agent = p["agent"]
@@ -152,7 +172,7 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
 
     rounds, score = [], {"red": 0, "blue": 0}
     for r, raw_round in zip(n["rounds"], data["rounds"]):
-        buys, hits, assists = _details(raw_round, index)
+        buys, hits, assists, damage = _details(raw_round, index, team)
         if r["winner"] in score:
             score[r["winner"]] += 1
         events, seen, planted = [], set(), None
@@ -187,7 +207,7 @@ def build(raw: Dict[str, Any], side_resolver=None) -> Optional[Dict[str, Any]]:
             events.append(event)
         rounds.append({"win": r["winner"], "atk": r["attacker"], "e": events,
                        "end": str(raw_round.get("end_type") or "").lower(), "buy": buys,
-                       "timed": timed})
+                       "timed": timed, "dmg": damage})
 
     metadata = n["metadata"]
     map_ref = metadata.get("map")
