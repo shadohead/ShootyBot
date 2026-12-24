@@ -1,4 +1,4 @@
-"""The pictures of a player, two players and the leaderboard, from made-up games."""
+"""The pictures of a player and the leaderboard, from made-up games."""
 
 import inspect
 import re
@@ -11,7 +11,7 @@ import match_card
 from canvas import real
 import player_card
 import player_facts as facts
-from player_card import Entry, Fighter, Gallery, Overview, Rank
+from player_card import Entry, Gallery, Overview, Rank
 from replay_chart import TONES
 from tests.drawings import check_words, words_of
 from tests.matches import FakeArt
@@ -58,13 +58,6 @@ def arsenal(games, name="Robin", awards=(), down=False, **over):
                                       1234, awards, art(down=down))
 
 
-def versus(games, ranks=(None, None), names=("Robin", "Sami"), down=False):
-    joined = [facts.detailed(own, map(detail, own)) for own in games]
-    duels = [facts.versus(key, joined) for key in facts.VERSUS]
-    fighters = [Fighter(name, "Jett", rank) for name, rank in zip(names, ranks)]
-    return player_card.render_versus(fighters, duels, facts.together(*games), art(down=down))
-
-
 def board(measure, players, names=(), down=False):
     places = facts.ranking(measure, players)
     entries = [Entry(place, name, "Jett") for place, name in
@@ -90,10 +83,6 @@ PICTURES = {
     "guns": lambda **k: arsenal(GAMES, LONG, AWARDS, **k),
     "no guns at all": lambda **k: arsenal(GAMES[:1], weapon_kills={}, clutches_attempted={},
                                           clutches_won={}, extra={}, **k),
-    "two players": lambda **k: versus((GAMES, season(110, seed=8, more_damage=40)),
-                                      (RANKS["longest"], RANKS["top"]), (LONG, LONG[::-1]), **k),
-    "nothing in common": lambda **k: versus((GAMES[:3], season(3, seed=1, puuid="you", first=300)),
-                                            **k),
     "ten players": lambda **k: board(facts.MEASURES["kda"], PEOPLE, (LONG,), **k),
     "one player": lambda **k: board(facts.MEASURES["acs"], {"Robin": GAMES}, **k),
     "a gun": lambda **k: board(facts.gun_measure("Vandal"), {
@@ -153,25 +142,6 @@ def test_too_few_games_are_no_comparison(monkeypatch):
     # Scoreboards go further back than the round analysis does.
     older = [dict(g, has_rich=0) for g in GAMES[:100]] + GAMES[100:]
     assert said(monkeypatch, lambda: overview(older)).count("no usual yet") == 4
-
-
-def test_every_stat_comes_with_what_it_means(monkeypatch):
-    words = said(monkeypatch, PICTURES["two players"])
-    for key in facts.VERSUS:
-        measure = facts.MEASURES[key]
-        assert measure.label in words and measure.meaning in words
-    assert "damage" in " ".join(said(monkeypatch, PICTURES["a hundred games"])).lower()
-
-
-def test_who_leads():
-    def duels(*winners):
-        lead = {0: 9, 1: -9, None: .1, "?": None}
-        return [facts.Duel(facts.MEASURES["kd"], (1, 1), lead[w]) for w in winners]
-    names = ("Robin", "Sami")
-    assert player_card.verdict(names, duels(0, 0, 1, None)) == "Robin leads 2 to 1, 1 too close to call"
-    assert player_card.verdict(names, duels(1, "?")) == "Sami leads 1 to 0"
-    assert player_card.verdict(names, duels(0, 1)) == "Even: 1 each"
-    assert player_card.verdict(names, duels(None, None)) == "Too close to call"
 
 
 def test_ranks_look_different():

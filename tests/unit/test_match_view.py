@@ -14,6 +14,7 @@ import match_awards
 import match_recap
 import match_view
 import rank_ups
+import replay_view
 from coach_recap import Note
 from match_awards import Award
 from match_card import Panel
@@ -437,6 +438,14 @@ async def test_the_scores_can_be_read_without_seeing_the_picture(saved):
     gallery = next(i for i in page.walk_children() if isinstance(i, discord.ui.MediaGallery))
     text = gallery.items[0].description
     assert text.startswith('Ming: ') and len(text.splitlines()) == 10 and 'ACS' in text
+
+
+async def test_two_of_us_can_face_off(saved):
+    for linked, offered in ((('red0', 'red1', 'blue0'), True), (('red0', 'blue0'), False)):
+        replay_view.database_manager.get_linked_accounts.return_value = [
+            {'puuid': puuid, 'discord_id': k, 'username': 'x'} for k, puuid in enumerate(linked, 1)]
+        page, _ = await build_page('m1', 'scores', None, client())
+        assert ('shooty:faceoff:open:m:m1' in controls(page)) == offered
 
 
 async def test_a_match_without_a_replay_says_so(saved):

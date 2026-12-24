@@ -6,8 +6,9 @@ import re
 import pytest
 
 import coach
+import faceoff
 import player_facts as facts
-from player_facts import MEASURES, NOTABLE, RECENT, Record, Streaks
+from player_facts import MEASURES, RECENT, Record, Streaks
 from tests.seasons import season
 
 
@@ -81,7 +82,6 @@ def test_a_game_without_a_death_counts_like_any_other():
         assert found.value == pytest.approx(expected) and found.games == 6
         place, = facts.ranking(facts.MEASURES[key], {"me": games})
         assert place.value == pytest.approx(expected) and place.games == 6
-        assert facts.versus(key, [games, games]).values == pytest.approx((expected, expected))
         # Five of them have no ratio either, which is no place on the board.
         assert facts.ranking(facts.MEASURES[key], {"me": games[-1:] * 5}) == []
         assert value(key, games[-1:] * 5) is None
@@ -179,37 +179,6 @@ def test_records_nobody_measured_are_not_known():
 
 
 # ---------------------------------------------------------------------------
-# Two players
-# ---------------------------------------------------------------------------
-
-def test_a_lead_has_to_be_more_than_luck():
-    mine, theirs = season(100, seed=1), season(100, seed=2, puuid="you", more_damage=45)
-    duel = facts.versus("adr", (mine, theirs))
-    assert duel.winner == 1 and duel.lead < -NOTABLE
-    assert facts.versus("adr", (theirs, mine)).winner == 0
-    assert facts.versus("adr", (mine, mine)).winner is None
-    few = facts.versus("adr", (mine, theirs[:facts.MIN_RECENT - 1]))
-    assert few.values[1] is not None and few.lead is few.winner is None
-    nobody = facts.versus("adr", (mine, []))
-    assert nobody.values[1] is None and nobody.winner is None
-
-
-def test_two_even_players_seldom_have_a_leader():
-    called = sum(facts.versus(key, (season(100, seed=s), season(100, seed=s + 500))).winner
-                 is not None for s in range(50) for key in ("acs", "kd", "hs"))
-    assert called / 150 < .12
-
-
-def test_games_on_the_same_team():
-    mine = [row(0), row(1, won=0), row(2), row(3, won=None), row(4)]
-    theirs = [row(0, puuid="you", score=100), row(1, puuid="you", won=0, score=9000),
-              row(2, puuid="you", team="blue"), row(3, puuid="you", won=None),
-              row(9, puuid="you")]
-    shared = facts.together(mine, theirs)
-    assert shared.record == Record(1, 1, 1) and shared.ahead == (1, 1)
-
-
-# ---------------------------------------------------------------------------
 # Everybody
 # ---------------------------------------------------------------------------
 
@@ -242,8 +211,8 @@ def test_every_stat_can_be_shown_everywhere():
     for key, measure in MEASURES.items():
         assert key == measure.key and measure.label and len(measure.meaning) <= 40
         assert re.fullmatch(r"\d+(\.\d+)?%?", measure.text(value(key, games)))
-        assert facts.versus(key, (games, games)).values[0] is not None
-    assert set(facts.OVERVIEW + facts.VERSUS + facts.BOARD) == set(MEASURES)
+    compared = {stat.rate.key for stat in faceoff.STATS.values()}
+    assert {*facts.OVERVIEW, *facts.BOARD} | compared >= set(MEASURES)
 
 
 def test_the_maths_knows_nothing_of_discord_or_the_network():

@@ -38,7 +38,7 @@ OWN: Dict[str, Page] = {
 # What there is to see about somebody else.
 THEIRS: Dict[str, Page] = {
     'stats': Page("Their stats", "📊", "Rank, last games, agents, maps and guns"),
-    'versus': Page("Compare with me", "⚔️", "The two of you next to each other"),
+    'versus': Page("Face-off with me", "⚔️", "The two of you, and who wins which stat"),
     'trends': Page("Their trends", "📈", "How any stat is moving, in any mode"),
     'insights': Page("What wins them games", "🏆", "What goes with their wins and losses"),
     'mine': Page("Back to my stats", "↩️", "And everything else"),
@@ -132,7 +132,27 @@ class MenuButton(discord.ui.DynamicItem[discord.ui.Button], template=r'shooty:me
             interaction, Place('stats', interaction.user.id))
 
 
-DYNAMIC_ITEMS = (MenuSelect, PersonSelect, PostButton, MenuButton)
+class FaceoffButton(discord.ui.DynamicItem[discord.ui.Button],
+                    template=r'shooty:faceoff:open:(?P<games>\w+):(?P<match>[\w-]{1,48})'):
+    """Where the players of a match or a night are known: asks whoever presses it which of
+    them to compare (``faceoff_view``). ``games`` is ``faceoff.NIGHT`` or ``MATCH``."""
+
+    def __init__(self, games: str, match_id: str) -> None:
+        self.games, self.match_id = games, match_id
+        super().__init__(discord.ui.Button(
+            label="Face-off", emoji="⚔️", style=discord.ButtonStyle.secondary,
+            custom_id=f"shooty:faceoff:open:{games}:{match_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match) -> 'FaceoffButton':
+        return cls(match['games'], match['match'])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.get_cog('FaceoffCommands').ask(
+            interaction, self.games, self.match_id)
+
+
+DYNAMIC_ITEMS = (MenuSelect, PersonSelect, PostButton, MenuButton, FaceoffButton)
 
 
 def menu_opener(words: str) -> discord.ui.LayoutView:

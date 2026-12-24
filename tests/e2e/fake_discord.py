@@ -513,22 +513,28 @@ class FakeDiscord:
         await asyncio.wait_for(self.interactions[token]['done'].wait(), timeout)
         return self.interactions[token]
 
+    def _resolved(self, *uids):
+        """The people picked in a command, as Discord sends them along."""
+        return {'users': {str(uid): self.people[uid] for uid in uids},
+                'members': {str(uid): {**{k: v for k, v in self.member(uid).items() if k != 'user'},
+                                       'permissions': '0'} for uid in uids}}
+
     async def slash(self, uid, name, timeout=2.5, **options):
+        """Send a command. An option for a person takes their id."""
         token, payload = self._new_interaction(uid)
         command = next(c for c in self.commands['global'] if c['name'] == name)
         types = {o['name']: o['type'] for o in command.get('options', [])}
         payload.update(type=2, data={
             'id': '1', 'name': name, 'type': 1,
-            'options': [{'name': k, 'type': types[k], 'value': v} for k, v in options.items()]})
+            'resolved': self._resolved(*(v for k, v in options.items() if types[k] == 6)),
+            'options': [{'name': k, 'type': types[k], 'value': str(v) if types[k] == 6 else v}
+                        for k, v in options.items()]})
         return await self._send(token, payload, timeout)
 
     async def user_menu(self, uid, name, target, timeout=2.5):
         token, payload = self._new_interaction(uid)
-        member = {k: v for k, v in self.member(target).items() if k != 'user'}
-        payload.update(type=2, data={
-            'id': '1', 'name': name, 'type': 2, 'target_id': str(target),
-            'resolved': {'users': {str(target): self.people[target]},
-                         'members': {str(target): {**member, 'permissions': '0'}}}})
+        payload.update(type=2, data={'id': '1', 'name': name, 'type': 2, 'target_id': str(target),
+                                     'resolved': self._resolved(target)})
         return await self._send(token, payload, timeout)
 
     async def autocomplete(self, uid, name, option, text):

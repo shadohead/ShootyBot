@@ -6,13 +6,15 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+import faceoff_view
 import insight_view
 import menu
 import stack_view
 import trend_view
 import trends
 from commands.menu_commands import MenuCommands
-from menu import OWN, THEIRS, MenuButton, MenuSelect, PersonSelect, Place, PostButton
+from menu import (OWN, THEIRS, FaceoffButton, MenuButton, MenuSelect, PersonSelect, Place,
+                  PostButton)
 from tests.layouts import controls
 
 ME, FRIEND = 2 ** 63 - 1, 700000000000000022        # as long as an id gets
@@ -66,6 +68,8 @@ async def restored(item):
                                               'month', '90d').encode()),
     Place('stack', 0, stack_view.StackState(99999).encode()),
     Place('sessions', 0, '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f'), Place('goal', 0, ''),
+    Place('versus', FRIEND, faceoff_view.State(
+        99999, 'all', '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f', 'assists').encode()),
     *(Place('insights', ME, insight_view.InsightState(ME, view).normalized().encode())
       for view in insight_view.VIEWS)], ids=lambda p: f'{p.page} {p.state}')
 async def test_a_page_is_posted_the_way_it_looks(place):
@@ -73,7 +77,8 @@ async def test_a_page_is_posted_the_way_it_looks(place):
 
 
 async def test_the_rest_comes_back_after_a_restart_too():
-    for item in (MenuSelect('stats', ME, ME), PersonSelect(), MenuButton()):
+    for item in (MenuSelect('stats', ME, ME), PersonSelect(), MenuButton(),
+                 FaceoffButton('n', '0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f')):
         assert (await restored(item)).custom_id == item.custom_id
 
 

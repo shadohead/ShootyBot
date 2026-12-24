@@ -15,7 +15,7 @@ The bot follows a clean, modular architecture:
 - **database.py**: SQLite database layer optimized for Raspberry Pi with ACID compliance
 - **context_manager.py**: State management with database persistence
 - **data_manager.py**: Players with their linked accounts, and queue sessions, as the rest of the bot sees them
-- **commands/**: Command cogs: the queue (`session_commands.py`, `party_commands.py`), `/shootysetup` (`admin_commands.py`) and the menu (`menu_commands.py`, see "Commands and the Menu")
+- **commands/**: Command cogs: the queue (`session_commands.py`, `party_commands.py`), `/shootysetup` (`admin_commands.py`), `/faceoff` (`faceoff_commands.py`) and the menu (`menu_commands.py`, see "Commands and the Menu")
 - **menu.py / games_view.py / accounts_view.py / help_view.py**: The menu under every private card, and the pages for a player's games, their linked accounts and how it all works
 - **queue_view.py**: The private settings panel that `/stsettings` opens (see "The Queue")
 - **handlers/**: The queue's post and its reactions (`reaction_handler.py`), its text (`message_formatter.py`), its settings panel (`queue_controls.py`) and start times (`schedule.py`); also the background sync of the match history (`history_sync.py`) and of videos and threads (`replay_jobs.py`)
@@ -27,7 +27,8 @@ The bot follows a clean, modular architecture:
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
 - **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / round_strip.py / highlights.py / card_art.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
-- **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
+- **player_facts.py / player_card.py / player_view.py**: The stats page and the leaderboard (see "Player Card and Leaderboard")
+- **faceoff.py / faceoff_lines.py / faceoff_card.py / faceoff_view.py**: Two to five players against each other, by every stat or by one (see "Face-Off")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
@@ -251,11 +252,12 @@ in-progress session. Two cooperating mechanisms:
 ### Commands and the Menu
 
 There were about forty commands, and the people using the bot found that far too many.
-Now the slash menu has `/st`, `/stsettings`, `/shooty` and `/shootysetup`, and right-clicking a member has **Shooty stats**.
+Now the slash menu has `/st`, `/stsettings`, `/shooty`, `/faceoff` and `/shootysetup`, and right-clicking a member has **Shooty stats**.
 
 - **What is worth seeing is posted by itself**: match recaps with their rounds, and the recap of a night.
   Everything else is a page only its reader sees, so it can't clutter a channel.
   Before adding a command, add it to a recap or make it a page (`menu.OWN`, `menu.THEIRS` and `MenuCommands.page`).
+  `/faceoff` is one because the owner asked for it: it takes names, and its answer is for the channel.
 - **A card is a page when its view has a `place`** (`menu.Place`).
   `trend_view.show` and `privately` put the menu under it whenever only one person sees it, and never under a card in a channel.
 - **`Place.state` is what is chosen on the card**, so that 📣 **Post** posts it the way it looks.
@@ -822,6 +824,8 @@ The first has the result and every round.
 The second has the team against the other one, the squad with their numbers, openings and trades included, rank-ups and the coach's lines.
 The third has a tile for everyone, with their agent's portrait, their name on it and two accolades, and a gold one for the whole squad.
 Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
+With two or more linked players in the match there is also a **Face-off** button (see "Face-Off").
+It is there because the row under a recap can be full, and because the page opens under every old recap too.
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
 
 - **`match_facts.py`** - pure: everyone's line, who killed whom, trades, clutches, how the lead moved and the match in a few words.
@@ -908,12 +912,12 @@ Rules that are easy to break:
 - **`shooty:advstats:<match>` is under every recap ever posted**, so that id must keep working; the page's own buttons are `shooty:match:<view>:<match>`.
 - **The coach's lines in a player's row** (far above usual, far below, how the goal stands) come from `coach_recap.notes` (see "Coaching"); the card goes out without them when that is slow or fails.
 
-### Player Card, Comparison and Leaderboard
+### Player Card and Leaderboard
 
 The stats page is one picture with three views on buttons: Overview, Agents and maps, and Guns.
-The comparison puts two players next to each other, and the leaderboard ranks the server, with a select for the stat and one for the gun.
+The leaderboard ranks the server, with a select for the stat and one for the gun.
 
-- **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, two players, and the ranking.
+- **`player_facts.py`** - pure: every stat (`MEASURES`), a player against their own usual, streaks, agents, maps, guns, and the ranking.
 - **`player_card.py`** - draws all of it with Pillow, in the match card's look and with its pieces.
 - **`player_view.py`** - loads the rows, fetches the art, and has the messages, their buttons and selects.
 
@@ -921,7 +925,7 @@ Rules that are easy to break:
 
 - **All linked accounts count as one player**, and only full-length competitive games count (`coach.ranked_games`).
 - **A stat is summed over games**, never an average of averages, and one that can't be known is None and drawn as `-`.
-- **Up, "to work on" and a lead in a comparison need two standard errors** (`NOTABLE`), with the coach's own measure of luck.
+- **Up and "to work on" need two standard errors** (`NOTABLE`), with the coach's own measure of luck.
   By luck alone that marks about one stat in twenty.
   Anything less is shown without a verdict, so don't call it a trend.
 - **A stat that is clearly down is shown as openly as one that is up**, in plain words and never as a joke.
@@ -930,7 +934,40 @@ Rules that are easy to break:
 - **Ids**: `shooty:player:<view>:<user>`, `shooty:leaderboard` and `shooty:leaderboard:gun`.
   `shooty:leaderboard` is also under the embeds from before the picture.
   Those can't turn into one, so they answer privately, and `_RENAMED` knows the values they send.
-- **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW`, `VERSUS` or `BOARD`.
+- **To add a stat**, add a `Measure` where more is better, and name it in `OVERVIEW` or `BOARD`, or give it a `Stat` in `faceoff.STATS`.
+
+### Face-Off
+
+Who was better, two to five of them, by every stat or by one: `/faceoff`, a **Face-off** button on the match page and under a session's recap, and a page of the menu about somebody else.
+It isn't the "Head to head" of the match page, which is us against the opponents.
+Two players look at each other with the stats between them, or with one stat as large as it gets, and more stand on a podium.
+
+- **`faceoff.py`** - pure: the stats (`STATS`), what each player has in one (`bout`), who won it and who won the most.
+- **`faceoff_lines.py`** - pure: the cheeky line at the bottom.
+- **`faceoff_card.py`** - draws it, in the look of the recap (`match_card.RECAP`).
+- **`faceoff_view.py`** - finds the games, and has the message, its selects, and the question behind the button.
+
+Rules that are easy to break:
+
+- **A night or a match only counts the matches all of them were in**, on the same team.
+  Everybody had the same rounds there, so multikills, clutches and assists are counted.
+  Over games of their own they are rates, and it says how many games each one has.
+- **Without such a match it is about each one's last 20 games, and says so.**
+  Saved matches don't go back forever, so it says there is none on record, never that they didn't play together.
+- **Whoever has the better number as it is shown wins the stat**, and equal ones are a tie.
+  There is no measure of luck, because it is a joke about one night, so no word of it may say who is the better player.
+- **A stat somebody has too little of (`Stat.enough`) has a `-`**, and is left out when fewer than two have it.
+  A match that isn't analysed counts for nobody in the stats that need it.
+- **A line is true of the numbers it stands under**, by its condition (`Line.when`).
+  One about the loser is only used when a single player came last, and it has to fit in `FITS` characters.
+- **The result belongs to the channel, and choosing doesn't.**
+  Anybody can switch the stat or the games under it, in that same message.
+  The button asks in private who is in it, and whoever was there themselves always is.
+- **Ids**: `shooty:faceoff:open:<n or m>:<match>` is the button, and the selects are `shooty:faceoff:<stat, games, about or who>:<games>:<match>:<stat>:<group>`.
+  The group is an id of `insight_stacks`, and a night is named by one of its matches, so an old face-off stays about its night.
+  A posted one has no menu, and the page's state in `shooty:post:versus:...` is the same as in the selects.
+- **To add a stat**, add a `Stat` where more is better, and lines for it in `LINES`.
+- **An agent looks to the side `LOOKS_RIGHT` says**, so check the portrait of a new one.
 
 ### Session Recap
 

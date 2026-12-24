@@ -1,6 +1,6 @@
 """The pictures of a player: their last games and stats against their own
-usual, their agents and maps, their guns and records, two players next to each
-other, and the server's leaderboard.
+usual, their agents and maps, their guns and records, and the server's
+leaderboard.
 
 They have the match card's look and are read on phones as well, where a card is
 about 390 pixels wide. Everything drawn is handed in and worked out already
@@ -11,14 +11,11 @@ from functools import lru_cache
 from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-import coach
 from canvas import Canvas, small
 from card_art import Art, face
 from match_card import GOLD, INNER, PAD, SMALL, WIDTH, hero, scenery
-from player_facts import (NOTABLE, RECENT, Arsenal, Duel, Group, Measure, Place, Standing, Streaks,
-                          Together)
-from replay_chart import (BG, CHIP, DOWN, INK, INK2, SPIKE_INK, THEM, TONES, US, _fit, _font,
-                          _mark, _tint)
+from player_facts import NOTABLE, RECENT, Arsenal, Group, Measure, Place, Standing, Streaks
+from replay_chart import BG, CHIP, DOWN, INK, INK2, THEM, TONES, US, _fit, _font, _mark, _tint
 
 HEAD = 336
 TINY = SMALL - 2
@@ -403,101 +400,6 @@ def render_arsenal(name: str, main: str, arsenal: Arsenal, runs: Streaks, played
             wide += 20 + sheet.text(PAD + 36 + wide, middle, title, 30, bold=True, width=420)
             sheet.text(PAD + 40 + wide, middle, text, SMALL, INK2, width=INNER - wide - 60)
             sheet.y += 72
-    return sheet.finish()
-
-
-# ---------------------------------------------------------------------------
-# Two players
-# ---------------------------------------------------------------------------
-
-SIDES = (US, SPIKE_INK)                 # a colour for each of them
-FACE_OFF = 400
-
-
-class Fighter(NamedTuple):
-    name: str
-    main: str
-    rank: Optional[Rank]
-
-
-def verdict(names: Sequence[str], duels: Sequence[Duel]) -> str:
-    won = [sum(duel.winner == side for duel in duels) for side in (0, 1)]
-    close = sum(duel.winner is None and duel.lead is not None for duel in duels)
-    if not any(won):
-        return "Too close to call"
-    if won[0] == won[1]:
-        words = f"Even: {won[0]} each"
-    else:
-        best = int(won[1] > won[0])
-        words = f"{names[best]} leads {won[best]} to {won[1 - best]}"
-    return words + (f", {close} too close to call" if close else "")
-
-
-def _corner(sheet: Sheet, side: int, fighter: Fighter, art: Gallery) -> None:
-    edge = WIDTH - PAD if side else PAD
-    anchor, away = ("rm", -1) if side else ("lm", 1)
-    hero(sheet.image, art.portraits.get(fighter.main), edge + away * 170, FACE_OFF - 80,
-         mirrored=not side)
-    sheet.text(edge, FACE_OFF - 98, fighter.name, 44, bold=True, anchor=anchor, width=440)
-    if fighter.rank:
-        badge = rank_badge(fighter.rank.tier, 52)
-        sheet.paste(badge, edge - 52 if side else edge, FACE_OFF - 66)
-        sheet.text(edge + away * 66, FACE_OFF - 40, fighter.rank.tier, 32, anchor=anchor)
-    sheet.box(PAD if not side else WIDTH / 2 + 6, FACE_OFF - 4,
-              WIDTH / 2 - 6 if not side else WIDTH - PAD, FACE_OFF + 4, SIDES[side], 4)
-
-
-def _duel(sheet: Sheet, duel: Duel) -> None:
-    y, middle = sheet.y, WIDTH / 2
-    sheet.box(PAD, y, WIDTH - PAD, y + ROW)
-    sheet.text(middle, y + 26, duel.measure.label, 32, bold=True, anchor="mm")
-    sheet.text(middle, y + 58, duel.measure.meaning, TINY, INK2, anchor="mm", width=560)
-    for side, value in enumerate(duel.values):
-        best = duel.winner == side
-        sheet.text(WIDTH - PAD - 24 if side else PAD + 24, y + 44, duel.measure.text(value), 44,
-                   SIDES[side] if best else INK, best, "rm" if side else "lm")
-    reach = INNER / 2 - 24
-    sheet.box(middle - reach, y + ROW - 14, middle + reach, y + ROW - 6, DOWN, 4)
-    if duel.lead is not None:
-        # The clearer the lead, the longer the bar.
-        far = middle + max(-1, min(1, -duel.lead / (5 * NOTABLE))) * reach
-        colour = INK2 if duel.winner is None else SIDES[duel.winner]
-        sheet.box(min(middle, far), y + ROW - 14, max(middle, far), y + ROW - 6, colour, 4)
-    sheet.d.line((middle, y + ROW - 18, middle, y + ROW - 2), fill=INK2, width=3)
-    sheet.y += ROW + 8
-
-
-def render_versus(fighters: Sequence[Fighter], duels: Sequence[Duel],
-                  shared: Together, art: Gallery) -> BytesIO:
-    sheet = Sheet()
-    scenery(sheet.image, art.splash, FACE_OFF)
-    for side, fighter in enumerate(fighters):
-        _corner(sheet, side, fighter, art)
-    sheet.text(WIDTH / 2, 170, "VS", 64, bold=True, anchor="mm")
-    names = [fighter.name for fighter in fighters]
-    sheet.y = FACE_OFF + 12
-    sheet.heading(verdict(names, duels))
-    for duel in duels:
-        _duel(sheet, duel)
-    together = sum(shared.record)
-    if together:
-        sheet.heading("On the same team",
-                      f"{together:,} game{'s' * (together > 1)}, won {shared.record.won:,}")
-        y, most = sheet.y, sum(shared.ahead)
-        if most:
-            split = PAD + INNER * shared.ahead[0] / most
-            sheet.box(PAD, y, WIDTH - PAD, y + 26, SIDES[1], 8)
-            if shared.ahead[0]:
-                sheet.box(PAD, y, split, y + 26, SIDES[0], 8)
-            for side, times in enumerate(shared.ahead):
-                sheet.text(WIDTH - PAD if side else PAD, y + 54,
-                           f"{names[side]} scored more in {times:,}", SMALL,
-                           anchor="rm" if side else "lm", width=INNER / 2 - 20)
-            sheet.y += 72
-    sheet.y += 14
-    sheet.text(PAD, sheet.y, f"From up to {coach.BASELINE_GAMES} games each. A lead only counts when it "
-               "is more than luck.", TINY, INK2)
-    sheet.y += 10
     return sheet.finish()
 
 
