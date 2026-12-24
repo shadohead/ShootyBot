@@ -196,7 +196,14 @@ matplotlib imports are guarded (`chart_runtime.warm_up`), so a broken matplotlib
 ## Auto-Update & Crash-Safe Sessions
 
 ShootyBot self-updates from GitHub and survives restarts without losing an
-in-progress session. Two cooperating mechanisms:
+in-progress session.
+
+- **The bot may restart at any moment, also in the middle of a session or a match, and that must lose nothing.**
+  This is a requirement for every feature: whatever it needs later goes into the database before anybody sees a result, and what was cut short is taken up again after the start.
+  Give a new feature an end-to-end test that leaves `launch()` halfway and enters it again, like `test_a_restart_in_the_middle_of_a_session_loses_nothing`.
+  A background task that somebody is waiting for needs a row in the database that says so, as `recap_work` does for what follows a recap.
+- **An update therefore never waits for a session to end.**
+  The bot is away for about ten seconds, and a match that ends meanwhile is found by the first check afterwards.
 
 ### Update cadence (launchd on the Mac)
 - `com.shootybot.update` runs `deploy/update_mac.sh` every minute, and it does nothing unless launchd runs the bot from the script's own folder.
@@ -206,7 +213,6 @@ in-progress session. Two cooperating mechanisms:
   A version that fails both times is left alone for an hour, or until there is a newer one.
 - **A time limit in a test only ends a hang.** Make it far longer than the work takes on a quiet machine.
   `test.log` has the details, and `rm .update_rejected` retries at once.
-- **It then waits for a session in progress to end**, with the same `.active_session` marker as on Linux.
 - **A version the bot doesn't come up on is taken back**: the bot has 2 minutes to write `.active_session`, which it does once connected.
   If the previous version doesn't come up either, Discord is to blame and the new one is tried again after an hour.
 - **Each version of `requirements.txt` has its own packages** in `venvs/`, and `venv` points at the ones in use.
@@ -229,12 +235,9 @@ in-progress session. Two cooperating mechanisms:
   legacy non-systemd path in `setup_auto_update.sh` installs equivalent
   `*/15` cron jobs.)
 - **`apply_updates()`** in `run_python_script.sh`:
-  1. **Session guard** — reads the `.active_session` marker the bot writes; if a
-     session is in progress it **defers** (does NOT pull), retrying next cycle so
-     players are never interrupted.
-  2. `git pull`, then **self-deploy**: if the pull changed `deploy/` or
+  1. `git pull`, then **self-deploy**: if the pull changed `deploy/` or
      `setup_systemd.sh`, reinstall the units (`sudo -n ./setup_systemd.sh <owner>`).
-  3. Restart systemd-aware: `sudo -n systemctl restart shootybot.service`, falling
+  2. Restart systemd-aware: `sudo -n systemctl restart shootybot.service`, falling
      back to signaling the process (systemd `Restart=` relaunches it), then to the
      legacy screen path.
 - **Drift self-heal** — `ensure_systemd_units_current()` runs on every
@@ -245,9 +248,9 @@ in-progress session. Two cooperating mechanisms:
   Reinstalling units does NOT restart the bot, so it's safe mid-session.
 - **What counts as "in progress"** (`MatchTracker.is_stack_in_progress`): a stack
   queued for Valorant where someone has it open, or a game was detected within
-  `RESTART_ACTIVITY_WINDOW_HOURS`. A queue for the gym never holds up an update. A queue that is only gathering, or was abandoned
-  without playing, does NOT defer updates (a restart rebuilds it from reactions).
-  This activity window only controls update timing; it never ends a session.
+  `ACTIVITY_WINDOW_HOURS`. Only background work asks (the analysis of past matches,
+  and round videos on a small machine), to stay out of the way.
+  It never delays an update and never ends a session.
   Open queues remain saved until a session or party command changes them, or they are done playing.
 - **Tracker state is per session**: `MatchTracker.reset_stack_tracking()` wipes a
   channel's `has_played`/`last_activity` (memory + `stack_state` row) on every new
@@ -338,7 +341,8 @@ It works the same everywhere, and what is about Valorant belongs only to channel
 - **`/st` and explicit reposts own the active message ID.** Never infer ownership
   in `on_message`: that redirects changes away from the real queue.
 - **Queue snapshots:** `party_state` stores player IDs, guests, last activity,
-  session/message IDs, the scheduled time, and the last processed reaction membership. Context
+  session/message IDs, the scheduled time, the last processed reaction membership, and
+  the backup that **Undo clear** brings back. Context
   settings and the snapshot commit in one SQLite transaction before message edits.
   This includes the auto-added session starter, who need not react to join.
 - **Recovery:** restore matching snapshots for open sessions of any age and reconcile
@@ -527,7 +531,7 @@ ShootyBot uses a lightweight SQLite database optimized for Raspberry Pi 4 deploy
 1. Run the full test suite: `pytest -q --no-cov -n 8`, and `ruff check .`
 2. Update version/changelog if applicable
 3. Open a pull request and wait for its checks
-4. Merge it: the bot runs it about a minute later, or once the session in progress ends
+4. Merge it: the bot tests it and runs it about two minutes later
 5. Look at `update.log` on the host, which says "Running" with the version
 
 ## Henrik API Usage Architecture
@@ -572,7 +576,8 @@ ShootyBot uses a tiered approach to keep Henrik API usage cheap and fast:
 - **A queue that is done playing is emptied** (`MatchTracker._empty_finished_queues`),
   `EMPTY_AFTER_HOURS` after its last match started and after the last tap, unless somebody still has the game open or a time is set.
   In the first year and a half of saved queues nobody ever played from one again after that, and people were counted in them for a day.
-  Its session goes on, and **Undo clear** brings everyone back. A queue that hasn't played is never touched.
+  Its session goes on, and **Undo clear** brings everyone back.
+  A queue that hasn't played is never touched.
 - **Sessions persist until explicitly ended**: idle time, offline presence and
   queue age never end a session, or clear the players of a queue that hasn't played. Startup recovery accepts open
   sessions of any age, including their saved guests. Only **End** in `/stsettings`,
@@ -924,6 +929,9 @@ Rules that are easy to break:
 - **A recap comes once and isn't lost.**
   One that no channel took is tried again with every check while the match is new, unless the bot isn't allowed to post there.
   `posted_recaps` keeps what each server has had across restarts, and `utils.once` stops Discord from posting it twice when only the answer to it was lost.
+- **What still follows a recap survives a restart** (`recap_work.py`).
+  Late ranks and the rounds to watch each have their mark in the recap's row, which goes away once both are there or after `LATE`.
+  `RecapPosts.resume`, called when the tracker starts, builds the recap again from the saved match and goes on.
 - **Say a thing once.**
   With a picture the only text is the headline, which is also what a notification shows.
 - **What is new in a picture goes in its words too.**
@@ -1350,6 +1358,7 @@ The other shapes `live_game.read` understands, such as agent select, are guesses
 - **What a queue is for is asked in one place** (`_queues`), and where to post is up to `recap_posts.channels_for`.
 - **There is one message per match**, silent, and its row in `live_matches` is written before it is sent, so a restart or a flickering presence never leads to a second one.
   The same map isn't briefed twice in an evening.
+- **A match that starts while the bot is away** is looked for once it is back (`on_ready`), as Discord only reports what changes.
 - **Late is worse than never**: after the first round nothing is posted any more.
 - **When a match shows but not its map**, the message asks "Which map?" after `ASK_SECONDS`, with a button per map that came up in the last ranked matches.
   One tap by anybody, or the map showing after all, turns it into the brief.

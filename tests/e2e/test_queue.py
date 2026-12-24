@@ -287,9 +287,25 @@ async def test_undoing_keeps_whoever_joined_since(server, launch):
         await settled(client)
 
 
+async def test_a_clear_can_be_undone_after_a_restart(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '5️⃣', '*alex\\_*, ming')
+        await server.typed(ALEX, '$stplus 1')
+        await server.until(lambda: '*alex\\_+1*, ming' in lines(queue), "a guest")
+        await settled(client)
+        panel = await open_panel(server)
+        await server.click(MING, panel, 'b:clear')
+        await server.until(lambda: 'sadge' in text_of(queue), "empty")
+        await settled(client)
+    async with launch() as client:
+        await server.click(MING, panel, 'b:restore')
+        await server.until(lambda: '*alex\\_+1*, ming' in lines(queue), "everyone")
+        await settled(client)
+
+
 async def test_a_running_game_is_seen_after_joining_with_a_tap(server, launch):
-    """An update used to restart the bot in the middle of a match, because whoever
-    a reaction comes with never hears of a game again."""
+    """Whoever a reaction comes with never hears of a game again."""
     async with launch() as client:
         queue = await open_queue(server)
         await react(server, ALEX, queue, '👍', '**2/5**')
@@ -896,6 +912,31 @@ async def test_a_queue_that_is_done_playing_is_emptied(server, launch, monkeypat
             await server.until(lambda: '**2/5**' in lines(queue), "both are back")
             await settled(client)
         client.match_tracker = None
+
+
+async def test_a_queue_that_is_done_playing_is_emptied_after_a_restart(server, launch, monkeypatch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        await settled(client)
+        tracker = MatchTracker(client)
+        tracker.stack_has_played[CHANNEL] = True
+        tracker.stack_last_activity[CHANNEL] = datetime.now(timezone.utc)
+        tracker._save_state_to_database(force=True)
+    later = time.time() + 5 * 3600
+    monkeypatch.setattr('match_tracker.time', SimpleNamespace(time=lambda: later))
+    async with launch() as client:
+        tracker = MatchTracker(client)
+        tracker._load_state_from_database()
+        assert '**2/5**' in lines(queue)
+        await tracker._empty_finished_queues()
+        await server.until(lambda: 'sadge' in text_of(queue), "empty")
+        await settled(client)
+    async with launch() as client:
+        assert 'sadge' in text_of(queue)
+        await server.click(MING, await open_panel(server), 'b:restore')
+        await server.until(lambda: '**2/5**' in lines(queue), "both are back")
+        await settled(client)
 
 
 @pytest.mark.parametrize('may_answer', [True, False])

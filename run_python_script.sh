@@ -11,12 +11,6 @@ MONITOR_LOG_FILE="monitor.log"
 UPDATE_CHECK_HOUR=5  # 5 AM (only used by the legacy daily fallback path)
 LAST_CHECK_FILE=".last_update_check"
 HEALTH_CHECK_FILE=".bot_health"
-# Marker written by the bot (bot.py) holding "<active_session_count> <epoch>".
-# Used to defer an update-restart while a session is in progress.
-ACTIVE_SESSION_FILE=".active_session"
-# Treat the marker as authoritative only if updated within this many seconds;
-# a stale marker means the bot is down, so there is no session to protect.
-ACTIVE_SESSION_FRESH_SECS=600
 # systemd unit installed by setup_systemd.sh. When present we restart through
 # systemd instead of the legacy screen session.
 SYSTEMD_SERVICE="shootybot.service"
@@ -59,31 +53,6 @@ check_for_updates() {
         log "✅ No updates available"
         return 1  # No updates
     fi
-}
-
-# Returns 0 if a session is currently in progress (so we should NOT restart),
-# 1 otherwise. Reads the marker the bot writes; a missing or stale marker means
-# the bot isn't reporting an active session, so updating is safe.
-bot_has_active_session() {
-    [ -f "${ACTIVE_SESSION_FILE}" ] || return 1
-
-    local content count ts now age
-    content=$(cat "${ACTIVE_SESSION_FILE}" 2>/dev/null)
-    count=$(echo "${content}" | awk '{print $1}')
-    ts=$(echo "${content}" | awk '{print $2}')
-
-    # Bail out (treat as no session) on malformed content
-    [[ "${count}" =~ ^[0-9]+$ ]] || return 1
-    [[ "${ts}" =~ ^[0-9]+$ ]] || return 1
-
-    now=$(date +%s)
-    age=$((now - ts))
-    # Stale marker -> bot is likely down -> nothing to protect
-    if [ "${age}" -gt "${ACTIVE_SESSION_FRESH_SECS}" ]; then
-        return 1
-    fi
-
-    [ "${count}" -gt 0 ]
 }
 
 # True when the bot is managed by the systemd service (production path):
@@ -160,14 +129,6 @@ NO_RESTART_PATHS='^(site/|\.github/|docs/|tests/|site_export\.py$|site_roster\.p
 
 # Function to apply updates and restart bot
 apply_updates() {
-    # Don't interrupt players: if a session is in progress, defer this update.
-    # We intentionally do NOT pull, so the next cycle re-detects the update and
-    # tries again once the session has ended.
-    if bot_has_active_session; then
-        log "⏸️ Session in progress — deferring update (will retry next cycle)"
-        return 0
-    fi
-
     log "🔄 Applying updates..."
 
     # Remember where we were so we can tell what the pull changed.

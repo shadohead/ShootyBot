@@ -35,7 +35,7 @@ def live(launch, monkeypatch):                                          # noqa: 
                                alt=f'All about {map_name}', in_words=lambda: f'In words: {map_name}')
 
     @contextlib.asynccontextmanager
-    async def run(on=True, channel=CHANNEL):
+    async def run(on=True, channel=CHANNEL, queued=True):
         monkeypatch.setattr('config.MAP_BRIEFS', on)
         async with launch() as client:
             cog = sys.modules['handlers.live_matches']
@@ -47,8 +47,9 @@ def live(launch, monkeypatch):                                          # noqa: 
                 dm_module.data_manager.get_user(person.id).link_valorant_account(
                     person.name, 'NA1', person.puuid)
             guild = client.get_guild(GUILD)
-            client.contexts.get_context(channel).bot_soloq_user_set = {
-                guild.get_member(MING), guild.get_member(ALEX)}
+            if queued:
+                client.contexts.get_context(channel).bot_soloq_user_set = {
+                    guild.get_member(MING), guild.get_member(ALEX)}
             yield client
     monkeypatch.setattr(map_brief, 'build', build)
     return SimpleNamespace(run=run, briefs=briefs)
@@ -104,6 +105,20 @@ async def test_the_brief_is_there_while_the_map_loads_and_leaves_with_the_recap(
         assert server.visible() == [post]
         recap(client, [ALEX], time.time() - 30)
         await server.until(lambda: not server.visible(), "the brief leaves")
+
+
+@pytest.mark.parametrize('score, told', [('0 - 0', True), ('1 - 0', False)])
+async def test_a_match_that_starts_during_a_restart(server, live, score, told):      # noqa: F811
+    async with live.run() as client:
+        await ready(server, client)
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+    await server.shows(MING, DETECTED, in_match('Sunset', score))
+    async with live.run(queued=False) as client:
+        if told:
+            await server.until(lambda: len(server.visible()) == 2, "the brief")
+        await quiet(client)
+        assert len(live.briefs) == told and len(server.visible()) == 1 + told
 
 
 async def test_the_next_match_takes_its_place_and_a_map_comes_once_a_night(server, live):  # noqa: F811

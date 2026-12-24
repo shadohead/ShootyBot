@@ -38,7 +38,7 @@ case "$1" in
     kickstart)
         echo "restart on $(cat "$LIVE/bot.py")" >> "$CALLS"
         if [ ! -e "$LIVE/../discord is down" ] && ! grep -q "won't start" "$LIVE/bot.py"; then
-            (sleep .2; echo "0 $(date +%s)" > "$LIVE/.active_session") >/dev/null 2>&1 &
+            (sleep .2; date +%s > "$LIVE/.active_session") >/dev/null 2>&1 &
         fi ;;
 esac'''
 
@@ -94,9 +94,6 @@ class Host:
 
     def health(self, seconds_ago):
         self.age('.bot_health', seconds_ago)
-
-    def session(self, count):
-        (self.bot / '.active_session').write_text(f'{count} {int(time.time())}')
 
     def run(self, *options, script=SCRIPT):
         """Run a script and return what it asked of the stand-ins."""
@@ -170,36 +167,24 @@ def test_a_version_is_not_blamed_while_discord_is_down(host):
     assert host.restarts() == ['two'] and host.version == 'two'
 
 
-def test_a_session_in_progress_holds_a_tested_version_back(host):
+def test_a_session_in_progress_holds_nothing_back(host):
+    """Every feature keeps what it needs across a restart. The file says "1" when
+    it is from a version of the bot that still counted the sessions."""
     host.push('bot.py', 'two')
-    host.session(1)
-    assert len(host.run()) == 1 and host.version == 'one'
-    assert host.run() == []                                 # tested once, however long it takes
-    host.session(0)
-    assert host.run() == ['restart on two']
-
-
-def test_a_session_reported_long_ago_holds_nothing_back(host):
-    host.push('bot.py', 'two')
-    (host.bot / '.active_session').write_text(f'1 {int(time.time()) - 900}')
+    (host.bot / '.active_session').write_text(f'1 {int(time.time())}')
     assert host.restarts() == ['two']
 
 
 def test_docs_and_site_changes_need_no_tests_and_no_restart(host):
     host.push('README.md', 'words')
     host.push('site/page.html', 'words')
-    host.session(1)
     assert host.run() == [] and (host.bot / 'README.md').exists()
 
 
 def test_new_packages_are_installed_beside_the_ones_in_use(host):
     before = os.path.realpath(host.bot / 'venv')
     host.push('requirements.txt', 'something else')
-    host.session(1)
-    assert [call.split()[1] for call in host.run()] == ['venv', 'pip', 'pytest']
-    assert os.path.realpath(host.bot / 'venv') == before
-    host.session(0)
-    assert host.restarts() == ['one']
+    assert [call.split()[1] for call in host.run()] == ['venv', 'pip', 'pytest', 'on']
     after = os.path.realpath(host.bot / 'venv')
     assert after != before and os.listdir(host.bot / 'venvs') == [os.path.basename(after)]
 

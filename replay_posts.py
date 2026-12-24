@@ -23,6 +23,7 @@ import discord
 from discord.utils import snowflake_time, utcnow
 
 import recap_message
+import recap_work
 import replay_store
 import replay_video
 from coach_view import ReviewButton
@@ -240,8 +241,9 @@ async def _fill(thread: Optional[discord.Thread], replay: dict, told: List[Story
     """Put the rounds in the thread, and wait for all videos also without one.
     Returns how far it got when the rest has to be tried again (``finish``)."""
     owed = None
-    last = _part(replay, saved.posted) if saved and saved.posted else None
-    async for page in _pages(replay, told, videos):
+    before = saved.posted if saved else 0
+    last = _part(replay, before) if before else None
+    async for page in _pages(replay, [s for s in told if s.number > before], videos):
         part = _part(replay, page[0].story.number)
         opens, last = part != last, part
         if thread:
@@ -325,7 +327,8 @@ async def _show_best(recap: discord.Message, match_id: str, replay: dict, cast: 
 async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Guild,
                  client: discord.Client, highlights: bool = True) -> None:
     """Post a match's rounds: all of them in a thread on the first recap that can
-    have one, and with ``highlights`` the ones to watch under every recap."""
+    have one, and with ``highlights`` the ones to watch under every recap. After a
+    restart it goes on with what is missing (``recap_work``)."""
     key = (match_id, guild.id)
     if key in _posting:
         return
@@ -346,11 +349,13 @@ async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Gu
             for recap in recaps:
                 thread = thread or await _open_thread(recap, name)
         if thread:
-            # One of ours that isn't saved is from before they were, and is full.
-            # Anybody else's is for talking about the match, so the rounds fit in.
-            full = thread.owner_id == client.user.id and thread.message_count > 0
-            saved = replay_store.Thread(match_id, guild.id, thread.id, 0, full)
-            await asyncio.to_thread(replay_store.save_thread, database_manager, saved)
+            saved = await asyncio.to_thread(replay_store.thread_of, database_manager, match_id, guild.id)
+            if not saved or saved.thread_id != thread.id:
+                # One of ours that isn't saved is from before they were, and is full.
+                # Anybody else's is for talking about the match, so the rounds fit in.
+                full = thread.owner_id == client.user.id and thread.message_count > 0
+                saved = replay_store.Thread(match_id, guild.id, thread.id, 0, full)
+                await asyncio.to_thread(replay_store.save_thread, database_manager, saved)
         opened.set_result(thread)
 
         link = _url(guild.id, thread.id) if thread else None
@@ -361,6 +366,8 @@ async def follow(recaps: List[discord.Message], match_id: str, guild: discord.Gu
             if rounds:
                 await _show_best(recap, match_id, replay, cast, rounds, link)
         del rounds
+        if highlights:
+            await asyncio.to_thread(recap_work.rounds_done, database_manager, match_id, guild.id)
         if not (saved and saved.done):
             await _fill(thread, replay, told, videos, saved)
     except Exception as e:

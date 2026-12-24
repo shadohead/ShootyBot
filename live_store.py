@@ -30,21 +30,9 @@ def init_schema(conn):
         began REAL NOT NULL, message_id INTEGER)""")
 
 
-def _run(db, sql, args=()):
-    """The rows of a query, or the id of a new row."""
-    with db._lock:
-        conn = db._get_connection()
-        try:
-            with conn:
-                cursor = conn.execute(sql, args)
-                return cursor.fetchall() if cursor.description else cursor.lastrowid
-        finally:
-            conn.close()
-
-
 def _matches(db, guild_id: int, where: str, *args) -> List[Live]:
-    rows = _run(db, f"SELECT * FROM live_matches WHERE guild_id = ? AND {where} ORDER BY id DESC",
-                (guild_id, *args))
+    rows = db.run(f"SELECT * FROM live_matches WHERE guild_id = ? AND {where} ORDER BY id DESC",
+                  (guild_id, *args))
     return [Live(**{**dict(row), 'players': frozenset(json.loads(row['players']))}) for row in rows]
 
 
@@ -61,24 +49,24 @@ def posted(db, guild_id: int) -> List[Live]:
 def add(db, guild_id: int, channel_id: int, map_name: Optional[str],
         players: Iterable[int]) -> Live:
     now, players = time.time(), frozenset(players)
-    _run(db, "DELETE FROM live_matches WHERE began <= ? AND message_id IS NULL", (now - EVENING,))
-    row = _run(db, "INSERT INTO live_matches (guild_id, channel_id, map_name, players, began) "
-                   "VALUES (?, ?, ?, ?, ?)",
-               (guild_id, channel_id, map_name, json.dumps(sorted(players)), now))
+    db.run("DELETE FROM live_matches WHERE began <= ? AND message_id IS NULL", (now - EVENING,))
+    row = db.run("INSERT INTO live_matches (guild_id, channel_id, map_name, players, began) "
+                 "VALUES (?, ?, ?, ?, ?)",
+                 (guild_id, channel_id, map_name, json.dumps(sorted(players)), now))
     return Live(row, guild_id, channel_id, map_name, players, now, None)
 
 
 def save(db, live: Live) -> None:
     """Keep what is known by now about a match, and where its message is."""
-    _run(db, "UPDATE live_matches SET map_name = ?, message_id = ? WHERE id = ?",
-         (live.map_name, live.message_id, live.id))
+    db.run("UPDATE live_matches SET map_name = ?, message_id = ? WHERE id = ?",
+           (live.map_name, live.message_id, live.id))
 
 
 def maps(db) -> Tuple[List[str], List[str]]:
     """Every map anybody played, and those that are in the pool now."""
-    known = _run(db, "SELECT DISTINCT map FROM player_match_light WHERE map <> '' AND mode IN "
-                     "('competitive', 'premier', 'unrated', 'swiftplay') ORDER BY map")
-    pool = _run(db, "SELECT DISTINCT map FROM (SELECT DISTINCT match_id, map, started_at "
-                    "FROM player_match_light WHERE mode = 'competitive' AND map <> '' "
-                    "ORDER BY started_at DESC LIMIT ?) ORDER BY map", (POOL_MATCHES,))
+    known = db.run("SELECT DISTINCT map FROM player_match_light WHERE map <> '' AND mode IN "
+                   "('competitive', 'premier', 'unrated', 'swiftplay') ORDER BY map")
+    pool = db.run("SELECT DISTINCT map FROM (SELECT DISTINCT match_id, map, started_at "
+                  "FROM player_match_light WHERE mode = 'competitive' AND map <> '' "
+                  "ORDER BY started_at DESC LIMIT ?) ORDER BY map", (POOL_MATCHES,))
     return [row['map'] for row in known], [row['map'] for row in pool]

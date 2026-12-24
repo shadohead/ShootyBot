@@ -23,8 +23,14 @@ def make_channel(channel_id, name):
     channel = MagicMock()
     channel.id = channel_id
     channel.name = name
-    channel.send = AsyncMock(return_value=MagicMock())
+    channel.send = AsyncMock(return_value=make_message(channel_id))
     return channel
+
+
+def make_message(channel_id, **sent):
+    message = MagicMock(id=channel_id * 100, **sent)
+    message.channel.id = channel_id
+    return message
 
 
 def make_context(members, hours_ago=0):
@@ -147,7 +153,7 @@ def post(monkeypatch):
         match = game('r' * 13)
         monkeypatch.setattr(recap_posts, 'channels_for', lambda guild, members: list(channels))
         posts = recap_posts.RecapPosts('the bot')
-        done = await posts.post(MagicMock(spec=discord.Guild), match, [
+        done = await posts.post(MagicMock(spec=discord.Guild, id=9), match, [
             {'member': MagicMock(id=1, display_name='Ming'), 'account': {'puuid': 'red0'},
              'player_data': match['players']['all_players'][0]}])
         await asyncio.gather(*posts._background_tasks)
@@ -165,8 +171,8 @@ async def test_what_follows_a_recap_knows_every_message_of_it(post):
     one, two = make_channel(1, 'one'), make_channel(2, 'two')
     await post(one, two)
     messages = [one.send.return_value, two.send.return_value]
-    told, recap = rank_ups.follow_up.await_args.args
-    assert (told, recap.match_id, recap.rank_ups) == (messages, 'm1', {})
+    told, recap, untold = rank_ups.follow_up.await_args.args
+    assert (told, recap.match_id, recap.rank_ups, untold) == (messages, 'm1', {}, False)
     assert recap.pending == recap.squad[:1] and len(recap.squad) == 5
     args = recap_posts.replay_posts.follow.await_args.args
     assert args[:2] == (messages, 'm1') and args[3] == 'the bot'
@@ -193,7 +199,7 @@ async def test_a_recap_survives_a_channel_that_does_not_take_its_picture(post, e
     async def no_files(**message):
         if 'files' in message:
             raise error
-        return MagicMock(spec=discord.Message, **message)
+        return make_message(1, **message)
     shut, words, whole = (make_channel(i, f'valorant-{i}') for i in range(3))
     shut.send = AsyncMock(side_effect=error)
     words.send = AsyncMock(side_effect=no_files)

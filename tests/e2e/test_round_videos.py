@@ -14,6 +14,7 @@ import aiohttp
 import discord
 import pytest
 
+import recap_posts
 import replay_posts
 import replay_store
 from replay_filler import Filler
@@ -413,7 +414,8 @@ async def test_nothing_is_posted_when_nothing_can_be_made(server, long_match, vi
         assert not server.threads and is_recap(server.visible()[-1])
 
 
-async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, videos, finish):
+@pytest.mark.parametrize('by', ['finish', 'follow'])
+async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, videos, finish, by):
     gate = asyncio.Event()
 
     async def render(replay, story, cast):
@@ -432,7 +434,11 @@ async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, 
     gate.set()
     videos.made.clear()
     async with long_match() as client:
-        await replay_posts.finish(client)
+        if by == 'finish':
+            await replay_posts.finish(client)
+        else:
+            message = await client.get_channel(CHANNEL).fetch_message(int(recap['id']))
+            await replay_posts.follow([message], 'match-2', message.guild, client, highlights=False)
         assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
         headings = [t for t in map(text_of, server.in_thread(recap)) if t.startswith('### ')]
         assert [t.split('\n')[0] for t in headings] == ['### First half', '### Second half',
@@ -444,6 +450,47 @@ async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, 
         assert all(videos.library.has('match-2', title(n, cast)) for n in range(1, 27) if n != 5)
         # Only what was missing, and the two rounds of the other match.
         assert sorted(videos.made) == [1, 2, *range(15, ROUNDS - 1)]
+
+
+@pytest.mark.parametrize('cut', ['before the thread', 'before the rounds to watch'])
+async def test_a_restart_costs_a_recap_none_of_its_rounds(server, long_match, videos, finish,
+                                                          monkeypatch, cut):
+    back, lead_there = asyncio.Event(), replay_posts._lead_there
+
+    async def render(*_):
+        await back.wait()
+        return tiny_video(MB)
+
+    async def lead(*args):
+        await back.wait()
+        await lead_there(*args)
+    if cut == 'before the thread':
+        videos.render = staticmethod(render)
+    else:
+        monkeypatch.setattr(replay_posts, '_lead_there', lead)
+    async with long_match() as client:
+        posts = await finish(client, 'match-2')
+        recap, before = server.visible()[-1], len(server.visible())
+        if cut != 'before the thread':
+            await server.until(lambda: server.threads, "the thread")
+        await asyncio.sleep(.1)
+    for task in posts._background_tasks:
+        task.cancel()
+    await asyncio.gather(*posts._background_tasks, return_exceptions=True)
+    assert len(server.visible()) == before and not server.in_thread(recap)
+    back.set()
+    for _ in range(2):
+        async with long_match() as client:
+            posts = recap_posts.RecapPosts(client)
+            await posts.resume()
+            while posts._background_tasks:
+                await settle(posts)
+            await replay_posts.finish(client)
+        assert len(server.visible()) == before + 1
+        assert 'Rounds to watch' in text_of(server.visible()[-1])
+        assert sum(thread_rounds(server, recap), []) == [n for n in range(1, 27) if n != 5]
+        assert rounds_button(recap)['url'].endswith(link_to(recap))
+        server.once.clear()
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'),

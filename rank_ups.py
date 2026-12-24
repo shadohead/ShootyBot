@@ -100,11 +100,12 @@ def told(squad: List[Dict[str, Any]], promoted: Ranks) -> str:
     return "\n".join(lines)
 
 
-async def follow_up(messages: List[discord.Message], recap) -> None:
+async def follow_up(messages: List[discord.Message], recap, untold: bool = False) -> None:
     """Ask again about whoever's history didn't have the match when the ``recap``
-    (``match_recap.Recap``) was posted, and show the rank-ups that turn up on it."""
+    (``match_recap.Recap``) was made, and show the rank-ups that turn up on it.
+    ``untold`` when it knows of some already that the messages don't show."""
     promoted, pending = dict(recap.rank_ups), recap.pending
-    match_id, untold = recap.match_id, False
+    match_id = recap.match_id
     try:
         for _ in range(RETRIES):
             await asyncio.sleep(RETRY_SECONDS)
