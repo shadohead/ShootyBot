@@ -1,6 +1,6 @@
-"""Posts what is worth knowing about a map while its match is loading.
+"""Posts what is worth knowing about a map when a match on it starts.
 
-Off unless ``MAP_BRIEFS`` is on. A match is noticed by what the players' own
+``MAP_BRIEFS=0`` turns it off. A match is noticed by what the players' own
 Discord shows (``live_game``). There is one message about it, which never pings:
 the map's brief, or the question which map it is when Discord doesn't say. It is
 taken away when the match's recap comes, or the next match. Whatever would come

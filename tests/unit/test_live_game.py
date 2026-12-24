@@ -27,6 +27,7 @@ def member(*activities):
 @pytest.mark.parametrize('activity, expected', [
     (riots('Competitive (Sunset) 10 - 9', 2), Shown('Sunset', 19, 2)),
     (riots('Competitive (Sunset) 0 - 0', 1), Shown('Sunset', 0, 1)),
+    (riots('Deathmatch (Sunset) 0 - 0', 1), None),
     (riots('Premier (Nowhere Else) 0 - 0'), Shown('Nowhere Else', 0, 0)),       # a new map
     (riots('Unrated', state='Bind'), Shown('Bind', None, 0)),
     (riots('Competitive (Agent Select)'), Shown(None, None, 0)),

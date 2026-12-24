@@ -3,8 +3,8 @@
 Riot's own presence says "Competitive (Sunset) 10 - 9" next to the size of the
 party, and nothing but the party in the menu. It is only there for players who
 linked their Riot account to Discord (see ``presence_notes``), so one player of a
-squad may have to speak for all of them. Its timer is the party's age, which says
-nothing about the match, so whether one just started is seen by its score.
+squad may have to speak for all of them. Whether a match just started is seen by its
+score.
 
 Nothing here looks at who else is in the match.
 """

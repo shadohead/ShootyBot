@@ -13,8 +13,9 @@ import pytest
 import data_manager as dm_module
 import live_store
 import map_brief
-from tests import evenings
+from tests import evenings, maps
 from tests.e2e.fake_discord import CHANNEL, FITNESS, GUILD, text_of
+from tests.e2e.test_maps import mapped  # noqa: F401
 from tests.e2e.test_presence import DETECTED, in_match
 from tests.e2e.test_queue import (        # noqa: F401
     ALEX, MING, SAM, launch, media, open_queue, react, server)
@@ -198,3 +199,22 @@ async def test_a_voice_channel_is_enough(server, live):                     # no
         await server.shows(MING, DETECTED, in_match('Bind'))
         await server.until(server.visible, "the brief")
         assert int(server.visible()[0]['channel_id']) == CHANNEL
+
+
+async def test_the_brief_is_what_is_known_about_the_map(server, mapped, monkeypatch):    # noqa: F811
+    """With the real one, from their games to the message."""
+    async with mapped() as client:
+        monkeypatch.setattr(sys.modules['handlers.live_matches'], 'SETTLE_SECONDS', 0.05)
+        guild = client.get_guild(GUILD)
+        for person, puuid in ((MING, 'me'), (ALEX, 'you')):
+            dm_module.data_manager.get_user(person).link_valorant_account(puuid, 'NA1', puuid)
+        client.contexts.get_context(CHANNEL).bot_soloq_user_set = {
+            guild.get_member(MING), guild.get_member(ALEX)}
+        await ready(server, client)
+        await server.shows(MING, DETECTED, in_match(maps.NAME))
+        await server.until(server.visible, "the brief")
+        post, = server.visible()
+        assert 'map.jpg' in media(post)
+        for words in ('Testmap: 6 of 6 won together', 'Attack: Plant A here. 80% won, rest of A 70%.',
+                      'Defense: Hold A Site.'):
+            assert words in str(post), words
