@@ -31,6 +31,7 @@ The bot follows a clean, modular architecture:
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
+- **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
 - **site_export.py / site/**: The stats site on GitHub Pages and the exporter that feeds it (see "Stats Site")
 
@@ -1117,6 +1118,20 @@ In quiet times the videos of past matches are made too, but not posted.
   It uses saved replays and full matches still in the raw cache (`replay_store.newest` and `saved`), and only for servers with two linked players from the match.
   A match that can't be made is left alone for a day.
 - On a machine with one worker it waits while a session is running.
+
+### What Discord Shows of a Game
+
+Riot documents little of what its presence contains, so `handlers/presence_recorder.py` writes down every kind of it that the bot gets to see, once: in the log ("New kind of Valorant presence") and in the `presence_notes` table.
+Read it with `SELECT first_seen, people, example FROM presence_notes ORDER BY first_seen`.
+
+- **The same game can be two activities at once** (`presence_notes.LINKED` and `DETECTED`).
+  Riot's own has the details and only exists for players who linked their Riot account to Discord (Discord settings, Connections).
+  The other is Discord noticing the program, and has nothing but the name.
+- **A kind is everything but the numbers**, so a match is one line and not one per round.
+  `people` is how many different people showed it between two restarts, the most so far.
+- **Nobody is named**: a party is only "2 of 5", a member's own names are cut out, and of what other programs write only words of the game are kept.
+- It stops for good at `MAX_NOTES` kinds.
+- **`after` in `on_presence_update` is the live member**, so two changes at the same moment are seen as one.
 
 ### Coaching
 
