@@ -1,7 +1,7 @@
 # The chance to win a round
 
 `win_chance.py` says how likely a team is to win a round at every moment of it.
-Every kill, plant and defuse moves that chance, and the play that moved it most is the play of the match.
+Every kill, plant and defuse moves that chance, and the play of our team that moved it most is the play of the match.
 This page is about where its numbers come from, how far they can be trusted and what they must not be used for.
 
 ## The data
@@ -118,8 +118,11 @@ Its worth is the change in the chance to win the round, times one plus the stake
 A plant hardly moves the chance by itself, so it never makes a play of its own.
 A defuse with enemies alive does, and one on an empty site doesn't.
 
-In the 405 matches the play of the match was somebody alone against two in 31% and against three in 26%.
-Every match had one worth at least 0.5, so with less than that a match has none.
+The play of the match is always one of our own team, and is left out when none of them had one worth at least 0.5.
+They had one in 384 of the 405 matches: in 106 somebody won alone against two, in 61 against three and in 8 against four.
+What an opponent did shows up with the rounds that mattered.
+
+As an accolade it is given when it stands out from the best plays of other matches, which came to 83 of the 405.
 
 ## Not a stat of a player
 

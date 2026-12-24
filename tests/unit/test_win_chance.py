@@ -11,8 +11,8 @@ from match_facts import Facts
 from round_replay import ROUND_MS, SPIKE_MS, build
 from tests.matches import game, scored, wipe
 from tests.replays import PLAYERS, raw_match
-from win_chance import (attack_chance, courses, match_chance, percent, play_of_the_match, plays,
-                        turns)
+from win_chance import (Play, attack_chance, courses, match_chance, percent, play_of_the_match,
+                        plays, turns)
 
 AT = {puuid: i for i, puuid in enumerate(PLAYERS)}
 MOMENTS = [(t, planted) for planted in (None, 30_000)
@@ -238,25 +238,49 @@ def test_only_rounds_that_were_won_have_plays():
     assert {play.round for play in plays(f, 'blue')} == {2}
 
 
-def test_the_play_of_the_match_is_the_best_of_both_teams():
-    f = facts(('red', *wipe('blue')), ('blue', *[(5 + i, f'red{i}', f'blue{i + 1}') for i in range(4)],
-                                       *((60 + i, 'blue0', f'red{i}') for i in range(5))),
-              ('red', *wipe('blue')))
-    play = play_of_the_match(f)
+def test_a_defuse_with_nobody_left_only_beats_the_clock():
+    died = [(64 + i, f'blue{i % 3}', f'red{i}') for i in range(5)]
+    late = best(('blue', (30, 'plant', 'red0'), *died, (74.9, 'defuse', 'blue3')), team='blue')
+    assert (late.player, late.deed, late.short) == (
+        AT['blue3'], 'defused just in time', 'a last-second defuse')
+
+
+def test_the_play_of_the_match_is_the_best_of_one_team():
+    clutch = ('blue', *[(5 + i, f'red{i}', f'blue{i + 1}') for i in range(4)],
+              *((60 + i, 'blue0', f'red{i}') for i in range(5)))
+    f = facts(('red', *wipe('blue')), clutch, ('red', *wipe('blue')))
+    play = play_of_the_match(f, 'blue')
     assert (play.player, play.round, play.deed) == (AT['blue0'], 2, 'won a 1v5')
+    assert play_of_the_match(f, 'red') is None          # whatever the others did
 
 
 def test_a_match_that_nobody_turned_has_no_play():
-    assert play_of_the_match(facts(('red',))) is None
-    assert play_of_the_match(Facts(build(game('r' * 13)))) is None
+    assert play_of_the_match(facts(('red',)), 'red') is None
+    assert play_of_the_match(Facts(build(game('r' * 13))), 'red') is None
 
 
 def test_the_same_play_means_more_in_a_close_match():
     clutch = ('red', *ALONE, *((60 + i, 'red0', f'blue{i}') for i in range(5)))
     others = [('red', *wipe('blue')), ('blue', *wipe('red'))]
     close, clear = facts(*others * 11, clutch), facts(*others[:1] * 11, clutch)
-    worth = [play_of_the_match(f).worth for f in (close, clear)]
+    worth = [play_of_the_match(f, 'red').worth for f in (close, clear)]
     assert worth[0] > worth[1] + .2
+
+
+@pytest.mark.parametrize('kills, alone, early, defused, left, deed, short', [
+    (3, 0, False, False, 2, 'got 3 kills', '3 kills'),
+    (1, 0, False, False, 0, 'got a kill', 'a kill'),
+    (5, 0, False, False, 0, 'got an ace', 'an ace'),
+    (2, 3, False, True, 1, 'won a 1v3', 'a 1v3'),
+    (4, 2, True, False, 0, 'got 4 kills and won a 1v2', '4 kills and a 1v2'),
+    (2, 0, False, True, 1, 'got 2 kills and defused', '2 kills and a defuse'),
+    (0, 0, False, True, 1, 'defused with an enemy alive', 'a sneaky defuse'),
+    (0, 0, False, True, 4, 'defused with 4 enemies alive', 'a sneaky defuse')])
+def test_a_play_in_words(kills, alone, early, defused, left, deed, short):
+    play = Play(7, 0, 0, kills, alone, early, defused, left, .12, 1, 1)
+    assert (play.deed, play.short) == (deed, short)
+    assert play.words == f'{deed} in round 7, from 12% to a win'
+    assert play._replace(after=.8).words == f'{deed} in round 7, from 12% to 80%'
 
 
 def test_the_numbers_are_the_ones_the_document_has():

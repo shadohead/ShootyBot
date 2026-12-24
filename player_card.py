@@ -13,7 +13,8 @@ from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import coach
 from canvas import Canvas, small
-from match_card import (GOLD, INNER, PAD, SMALL, WIDTH, Art, face, hero, scenery)
+from card_art import Art, face
+from match_card import GOLD, INNER, PAD, SMALL, WIDTH, hero, scenery
 from player_facts import (NOTABLE, RECENT, Arsenal, Duel, Group, Measure, Place, Standing, Streaks,
                           Together)
 from replay_chart import (BG, CHIP, DOWN, INK, INK2, SPIKE_INK, THEM, TONES, US, _fit, _font,
@@ -36,27 +37,18 @@ class Rank(NamedTuple):
 
 
 class Gallery(Art):
-    """An ``Art`` with more than one portrait, and with guns and maps."""
+    """An ``Art`` with guns, and with more than one map."""
 
     def __init__(self, map_name: Optional[str] = None, heroes: Sequence[Optional[str]] = (),
                  agents: Sequence[str] = (), guns: Sequence[str] = (),
                  maps: Sequence[str] = ()) -> None:
-        super().__init__(map_name, None, agents)
-        self._heroes, self._guns, self._maps = heroes, guns, maps
-        self.portraits: Dict[str, object] = {}
+        super().__init__(map_name, heroes, agents)
+        self._guns, self._maps = tuple(dict.fromkeys(guns)), tuple(dict.fromkeys(maps))
         self.guns: Dict[str, object] = {}
-        self.maps: Dict[str, object] = {}
 
-    def fetch(self, assets) -> "Gallery":
-        super().fetch(assets)
-        for agent in self._heroes:
-            if agent:
-                self.portraits[agent] = assets.agent_portrait(agent)
-        for gun in self._guns:
-            self.guns[gun] = assets.weapon_icon(gun)
-        for name in self._maps:
-            self.maps[name] = assets.map_splash(name)
-        return self
+    def wanted(self, assets):
+        return [*super().wanted(assets), (self.guns, assets.weapon_icon, self._guns),
+                (self.maps, assets.map_splash, [m for m in self._maps if m != self._map])]
 
 
 # ---------------------------------------------------------------------------

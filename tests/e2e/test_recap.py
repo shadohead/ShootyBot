@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,10 +12,12 @@ import match_tracker
 import match_view
 import rank_ups
 import recap_posts
+from database import database_manager
 from tests.e2e.fake_discord import CHANNEL, GUILD, text_of, walk
 from tests.e2e.test_queue import (  # noqa: F401
     ALEX, MING, SAM, launch, lines, media, open_queue, played, server, settled, videos)
 from tests.layouts import old_buttons
+from tests import seasons
 from tests.matches import FakeArt, game, scored, wipe
 from tests.replays import raw_match
 from valorant_client import valorant_client
@@ -44,6 +47,18 @@ def recap(played, monkeypatch):  # noqa: F811
 def views(message):
     return {c['label']: bool(c.get('disabled')) for c in walk(message['components'])
             if c['type'] == 2}
+
+
+async def test_a_recap_knows_that_it_was_the_best_game_ever(server, played, recap):  # noqa: F811
+    async with played() as client:
+        match = game('r' * 13, match_id='match-9')
+        kills = match['players']['all_players'][0]['stats']['kills']
+        rows = seasons.season(120, start=datetime(2025, 1, 1, tzinfo=timezone.utc), puuid='red0')
+        rows = [dict(row, kills=kills - 3, match_id=f'old-{n}') for n, row in enumerate(rows)]
+        database_manager.store_player_match_light_bulk([('red0', r['match_id'], r) for r in rows])
+        await recap(client, match)
+        told = str(server.visible()[-1])
+        assert told.count(f'Personal best, {kills} kills, was {kills - 3}') == 1
 
 
 async def test_a_match_ends_and_everyone_can_look_into_it(server, played, recap):  # noqa: F811

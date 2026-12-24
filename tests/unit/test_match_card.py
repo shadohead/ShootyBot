@@ -3,21 +3,27 @@
 import inspect
 import re
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+import canvas
+import card_art
+import highlights
 import match_card
 import match_page
+import round_strip
 import win_chance
-from canvas import Canvas, Look, real
+from canvas import Canvas, Look, Navy, real
+from card_art import Art
 from coach_recap import Note
 from match_awards import accolades
-from match_card import (PAD, SHOWN, SMALL, TALLEST, WIDTH, Art, Columns, Scene, Table, in_words,
-                        names_from, panels, printable, render_card)
+from match_card import (PAD, SHOWN, SMALL, TALLEST, WIDTH, Scene, Table, in_words, names_from, panels,
+                        printable, render_card)
 from match_facts import Facts, flow, support, together
 from match_page import VIEWS, Page, render_view
-from replay_chart import BG
+from replay_chart import TONES
 from round_replay import Cast, build, stories
 from tests.drawings import check_words, words_of, written
 from tests.matches import FakeArt, game, scored, wipe
@@ -32,7 +38,7 @@ def telling(raw, art=True):
     facts = Facts(replay)
     names = {i: printable(p[3]) or facts.agent[i] for i, p in enumerate(replay["players"])}
     cast = Cast(replay, {"red0": names[0]}, None, dict(zip(PLAYERS, names.values())))
-    pictures = Art("Testmap", facts.agent[0], facts.agent)
+    pictures = Art("Testmap", facts.agent, facts.agent)
     if art:
         pictures.fetch(FakeArt())
     return Page(facts, flow(replay, "red"), facts.ranked("red"), facts.ranked("red", ours=False),
@@ -217,15 +223,6 @@ def test_names_are_kept_as_far_as_they_can_be_drawn(name, drawn):
     assert printable(name) == drawn
 
 
-def test_rounds_keep_inside_the_picture_whatever_their_number():
-    for n in (1, 7, 13, 24, 30, 42):
-        columns = Columns(flow(build(game(("rb" * 21)[:n])), "red"))
-        assert len(columns.starts) == n
-        assert columns.starts[0] == match_card.PAD
-        assert columns.starts[-1] + columns.tile <= WIDTH - PAD
-        assert columns.starts == sorted(columns.starts) and columns.tile > 8
-
-
 @pytest.mark.parametrize("name", MATCHES)
 def test_no_words_overlap_or_leave_the_picture(monkeypatch, name):
     page = telling(MATCHES[name]())
@@ -243,17 +240,22 @@ def test_no_words_overlap_or_leave_the_picture(monkeypatch, name):
         check_words(monkeypatch, draw)
 
 
-@pytest.mark.parametrize("squad", range(1, 6))
-def test_a_squad_of_any_size_has_a_wall(monkeypatch, squad):
+@pytest.mark.parametrize("squad, stack", enumerate(("Team", "Duo", "Trio", "4 stack", "5 stack"), 1))
+def test_a_squad_of_any_size_has_its_highlights(monkeypatch, squad, stack):
     page = telling(game("rrbrrbrrrrbrrrrr"))
     small = page._replace(ours=page.ours[:squad])
-    check_words(monkeypatch, lambda: card(small))
-    drawn = [words for words, _ in words_of(monkeypatch, lambda: card(small))]
-    given = scene(small).accolades
-    assert sorted(i for i in given if i is not None) == sorted(small.ours)
-    for theirs in given.values():
-        assert len(theirs) == 2 and all(award.title in drawn for award in theirs)
-    assert drawn.count("The whole squad") == 1
+    for party in (False, True):
+        told = scene(small)._replace(party=party)
+        check_words(monkeypatch, lambda: render_card(told))
+        texts = written(monkeypatch, lambda: render_card(told))
+        drawn = [text.words for text in texts if text.picture is texts[-1].picture]
+        assert sorted(i for i in told.accolades if i is not None) == sorted(small.ours)
+        for theirs in told.accolades.values():
+            assert len(theirs) == 2
+            assert all(award.title in drawn and award.text in drawn for award in theirs)
+        # Only those who queued together are a stack.
+        assert all(word in drawn for word in (stack if party else "Team").split())
+        assert ("Team" in drawn) == (not party or squad == 1)
 
 
 def test_a_card_does_without_accolades():
@@ -263,20 +265,10 @@ def test_a_card_does_without_accolades():
     assert [list(panel.blocks) for panel in cut] == [[0], [1]] and len(in_words(bare)) == 2
 
 
-def test_a_long_text_is_shortened_by_whole_words(monkeypatch):
-    """Only a very long word is cut itself, and that is somebody's name."""
-    page = telling(game("rrb"))
-    who = page.ours[0]
-
-    def shown(text):
-        award = scene(page).accolades[who][0]._replace(text=text)
-        with_it = scene(page)._replace(accolades={who: (award,), page.ours[1]: (award,)})
-        words = [w for w, _ in words_of(monkeypatch, lambda: render_card(with_it))]
-        return next(w for w in words if w.startswith(text[:8]))
-    assert shown("9 kills with abilities") == "9 kills with abilities"
-    assert re.fullmatch(r"died with 7,300( credits( of( gear( in)?)?)?)?…",
-                        shown("died with 7,300 credits of gear in round 23"))
-    assert re.fullmatch(r"set up 6 kills for W+…", shown("set up 6 kills for " + "W" * 32))
+def test_no_card_explains_its_colours(monkeypatch):
+    page = telling(game("rrbrrbrrrrbrrrrr"))
+    said = " ".join(words for words, _ in words_of(monkeypatch, lambda: card(page)))
+    assert not re.search("gold|best of|usual ", said, re.I)
 
 
 @pytest.mark.parametrize("name", MATCHES)
@@ -332,7 +324,7 @@ def test_the_scoreboard_has_the_teams_numbers_as_well(monkeypatch):
     assert lines[0].startswith(f"Openings {us.openings} - {them.openings} Traded ")
     assert lines[0].endswith(f"Assists {us.assists} - {them.assists} "
                              f"After our first kill {won}-{of - won}")
-    assert re.fullmatch("Gold is best of the squad K / D / A ACS HS KAST Open(ing)?s Trades", lines[1])
+    assert re.fullmatch("K / D / A ACS HS KAST Open(ing)?s Trades", lines[1])
     for i in page.ours:
         helped, line = told.support[i], page.facts.lines[i]
         row = next(text for text in lines if page.names[i] in text)
@@ -345,25 +337,24 @@ def test_the_teams_numbers_are_left_out_when_no_kills_are_known(monkeypatch):
     page = telling(no_times(game("rrbbbr"), rounds=6))
     assert not page.facts.kills_known
     lines = shown(monkeypatch, page)
-    assert lines[0] == "Gold is best of the squad K / D / A ACS HS KAST"
+    assert lines[0] == "K / D / A ACS HS"
     assert not re.search("Open|Trade|After", " ".join(lines))
 
 
-def table(names, numbers, support=True, room=0):
-    from types import SimpleNamespace as Row
-    line = Row(**dict(zip(("kills", "deaths", "assists", "acs", "hs", "kast"), numbers)))
-    helped = Row(openings_won=5, openings_lost=11, trades=6) if support else None
+def table(names, numbers, support=True, moved={}):
+    line = SimpleNamespace(**dict(zip(("kills", "deaths", "assists", "acs", "hs", "kast"), numbers)))
+    helped = SimpleNamespace(openings_won=5, openings_lost=11, trades=6) if support else None
     d = Canvas(WIDTH, 100).d
-    return d, Table(d, names_from(50), [match_card.cells(line, {}, helped)] * len(names),
-                    [(name, "") for name in names], room)
+    return d, Table(d, names_from(d.look, 50), [match_card.cells(line, {}, helped, moved)] * len(names),
+                    names)
 
 
 @pytest.mark.parametrize("names", [("Al", "Bo"), ("Al", "WanderingMammoth")])
 @pytest.mark.parametrize("numbers", [(7, 8, 6, 98, 2, 55), (34, 18, 14, 426, 31, 100)])
-@pytest.mark.parametrize("support", [True, False])
-def test_columns_keep_the_same_distance_and_names_their_room(names, numbers, support):
-    d, made = table(names, numbers, support)
-    ends = [names_from(50) + made.room, *(end for _, end in made.boxes)]
+@pytest.mark.parametrize("support, moved", [(True, {}), (False, {}), (False, {"acs": 1, "kast": -1})])
+def test_columns_keep_the_same_distance_and_names_their_room(names, numbers, support, moved):
+    d, made = table(names, numbers, support, moved)
+    ends = [names_from(d.look, 50) + made.room, *(end for _, end in made.boxes)]
     gaps = [start - end for end, (start, _) in zip(ends, made.boxes)]
     assert max(gaps) - min(gaps) < .01 and min(gaps) > match_card.LEAST - .01
     assert made.boxes[-1][1] == WIDTH - PAD
@@ -381,6 +372,26 @@ def test_a_name_that_is_too_long_is_thin_before_it_is_cut(monkeypatch):
     thin = "mmmmmmmmmmmmmM"
     assert d.textlength(thin, font=match_card._font(SMALL, True)) > made.room
     assert drawn(thin) and not drawn("W" * 32)
+
+
+def test_an_arrow_hangs_behind_its_number(monkeypatch):
+    """A number is in the middle of its column with or without one, and nothing
+    is in the way of the arrow."""
+    names, numbers = ("Al", "WanderingMammoth"), (134, 118, 114, 426, 31, 100)
+    for moved, up in (({"acs": 1, "hs": 1, "kast": 1}, True), ({"acs": -1, "hs": -1, "kast": -1}, False)):
+        d, made = table(names, numbers, False, moved)
+        drawn = []
+        monkeypatch.setattr(type(d), "polygon", lambda self, places, fill: drawn.append((places, fill)))
+        row = match_card.cells(SimpleNamespace(**dict(zip(
+            ("kills", "deaths", "assists", "acs", "hs", "kast"), numbers))), {}, None, moved)
+        made.numbers(50, row)
+        assert len(drawn) == 3
+        for (places, colour), cell, (start, end) in zip(drawn, row[1:], made.boxes[1:]):
+            (x, tip), *foot = places
+            assert (tip < foot[0][1]) == up and colour == (TONES["good"] if up else match_card.WORK)
+            number = (start + end + made._wide(cell)) / 2
+            assert number + 4 < min(x for x, _ in places)
+            assert max(x for x, _ in places) <= end + match_card.LEAST / 2
 
 
 def test_openings_is_only_shortened_when_the_names_need_the_room():
@@ -410,29 +421,45 @@ def test_nothing_on_the_result_and_the_scoreboard_is_too_small_to_read(monkeypat
 def test_the_look_of_a_recap_is_in_one_place(monkeypatch):
     """The ground, the corners and the headings of a recap can all be changed there."""
     class Other(Look):
-        ground = (15, 25, 35)
-        boxes, headings = [], []
+        ground, margin = (15, 25, 60), 30
+        boxes, headings, faces = [], [], []
 
-        def box(self, d, place, colour, radius=10):
-            self.boxes.append(place)
+        def box(self, d, place, colour, kind="row", more=0, upper=False):
+            self.boxes.append(kind)
+            assert place[0] >= self.margin - 2 and place[2] <= WIDTH - self.margin + 2
+
+        def behind(self, art, agent):
+            self.faces.append(agent)
+            return self.rule
 
         def heading(self, d, at, words, *args, **kwargs):
             self.headings.append(words)
             return super().heading(d, at, words, *args, **kwargs)
     page = telling(game("rrbrrb"))
+    assert isinstance(match_card.RECAP, Navy)
     monkeypatch.setattr(match_card, "RECAP", Other())
-    result, squad, _ = (picture.convert("RGB") for picture in pictures(page))
-    for picture in (result, squad):
+    for picture in (picture.convert("RGB") for picture in pictures(page)):
         near = picture.getpixel((5, picture.height - 5))
         assert max(abs(a - b) for a, b in zip(near, Other.ground)) < 6
-    assert len(Other.boxes) == 2 * 6 + 2 * 5            # the rounds, and the rows
-    assert {"TESTMAP", "VICTORY", "KAST", "Openings", "Gold"} <= set(Other.headings)
+    # The rounds, the rows with a bar each, and the tiles with a line around the squad's.
+    assert {kind: Other.boxes.count(kind) for kind in Other.boxes} == {
+        "round": 6, "row": 5, "bar": 5, "tile": 5 + 2}
+    assert Other.faces == [page.facts.agent[i] for i in page.ours]
+    assert {"TESTMAP", "VICTORY", "KAST", "Openings", "Highlights"} <= set(Other.headings)
+
+
+def test_only_a_column_without_any_number_is_left_out():
+    d = Canvas(WIDTH, 100).d
+    known, unknown = ([match_card.cells(SimpleNamespace(
+        kills=9, deaths=8, assists=7, acs=200, hs=hs, kast=None), {})] for hs in (25, None))
+    made = Table(d, names_from(d.look, 50), known + unknown, ["Al", "Bo"])
+    assert made.headings == ["K / D / A", "ACS", "HS"] and len(made.boxes) == 3
 
 
 def test_what_is_not_known_is_a_dash(monkeypatch):
     page = telling(no_numbers(no_times(game("rrbbbr"))))
     on_card = [words for words, _ in words_of(monkeypatch, lambda: card(page))]
-    assert on_card.count("-") >= 5 * 6
+    assert on_card.count("-") >= 5 * 3 and not {"ACS", "HS", "KAST"} & set(on_card)
     scores = [words for words, _ in words_of(monkeypatch, lambda: render_view("scores", page))]
     assert "0" not in scores and not any("None" in words for words in on_card + scores)
     rounds = [words for words, _ in words_of(monkeypatch, lambda: render_view("rounds", page))]
@@ -461,10 +488,18 @@ def test_the_rounds_say_what_turned_them(monkeypatch):
     names = page.names
     red0, blue0 = page.ours[0], next(i for i in page.theirs if names[i].endswith("blue0"))
     at = words.index("Play of the match")
-    assert words[at + 1:at + 5] == ["round 6", names[red0], "won a 1v5", "from 1%"]
+    assert words[at + 1:at + 5] == ["round 6", names[red0], "won a 1v5", "won from 1%"]
     # The round they took from us, with the best chance we had of it, and no quiet ones.
     at = words.index("Rounds that mattered")
-    assert words[at + 1:] == ["7", f"{names[blue0]} won a 1v5", "from 99%"]
+    assert words[at + 1:] == ["7", f"{names[blue0]} won a 1v5", "lost from 99%"]
+
+
+def test_a_match_only_they_turned_has_no_play_of_ours(monkeypatch):
+    stolen = ("blue", *((5 + i, f"red{i}", f"blue{i + 1}") for i in range(4)),
+              *((60 + i, "blue0", f"red{i}") for i in range(5)))
+    page = telling(scored(raw_match(("red", *wipe("blue")), stolen, ("blue", *wipe("red")))))
+    words = [w for w, _ in words_of(monkeypatch, lambda: render_view("rounds", page))]
+    assert "Play of the match" not in words and "lost from 99%" in words
 
 
 def test_the_chance_to_win_shows_what_got_away_or_was_turned(monkeypatch):
@@ -502,13 +537,13 @@ def test_the_painting_and_the_portrait_are_on_the_card():
     with_art = pictures(page)[0].convert("RGB")
     without = pictures(telling(game("rrb"), art=False))[0].convert("RGB")
     corner = real((WIDTH - 60, 40))
-    near = [abs(a - b) for a, b in zip(without.getpixel(corner), BG)]
+    near = [abs(a - b) for a, b in zip(without.getpixel(corner), match_card.RECAP.ground)]
     assert max(near) < 6 and with_art.getpixel(corner)[1] > without.getpixel(corner)[1] + 10
-    assert with_art.getpixel(real((WIDTH - PAD - 150, 120)))[0] > 150
+    assert with_art.getpixel(real((WIDTH - 190, 120)))[0] > 150
 
 
 def test_drawing_knows_nothing_of_discord_or_the_network():
-    for module in (match_card, match_page, win_chance):
+    for module in (match_card, match_page, round_strip, highlights, card_art, canvas, win_chance):
         source = inspect.getsource(module)
         assert not re.search(r"^(import|from) (discord|database|valorant_client|replay_assets)",
                              source, re.M)

@@ -16,10 +16,12 @@ from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from canvas import Canvas
-from match_card import (GOLD, PAD, SMALL, STRIP, WIDTH, Art, Columns, face, rounds_strip)
+from card_art import Art, face
+from match_card import GOLD, PAD, SMALL, WIDTH
 from match_facts import (Facts, Flow, backing, chances, duels, favourite, nemesis, support, together)
 from replay_chart import (BG, CHIP, EDGE, INK, INK2, THEM, US, _fit, _font, _tint)
 from round_replay import SWING_LEAD, Story
+from round_strip import NUMBERS, TWO_ROWS, Columns, two_rows
 from win_chance import Course, Play, courses, percent, play_of_the_match, plays, turns
 
 VIEWS = {"scores": "Scores", "duels": "Duels", "rounds": "Rounds", "team": "Team"}
@@ -94,8 +96,8 @@ def _partial(page: Page) -> str:
 # Scores
 # ---------------------------------------------------------------------------
 
-_SCORES = (("K / D / A", 470, None, ""), ("ACS", 614, "acs", ""), ("ADR", 706, "adr", ""),
-           ("HS", 798, "hs", "%"), ("KAST", 893, "kast", "%"), ("FK/FD", 1000, None, ""))
+_SCORES = (("K / D / A", 466, None, ""), ("ACS", 604, "acs", ""), ("ADR", 692, "adr", ""),
+           ("HS", 779, "hs", "%"), ("KAST", 868, "kast", "%"), ("Openings", 984, None, ""))
 
 
 def _scores(page: Page) -> BytesIO:
@@ -110,12 +112,12 @@ def _scores(page: Page) -> BytesIO:
         top = value is not None and value == best.get(key) and value > 0
         sheet.text(x, y, _show(value, unit), 28, top, GOLD if top else INK, "mm")
 
-    def joined(x, y, pieces):
-        """Numbers with slashes between them, centred as one."""
+    def joined(x, y, pieces, between="/"):
+        """Numbers with a mark between them, centred as one."""
         parts = []
         for k, (value, key) in enumerate(pieces):
             top = value is not None and value == best.get(key) and value > 0
-            parts += [("/", _font(28), INK2)] * (k > 0)
+            parts += [(between, _font(28), INK2)] * (k > 0)
             parts.append((_show(value), _font(28, top), GOLD if top else INK))
         at = x - (sum(sheet.d.textlength(t, font=f) for t, f, _ in parts) + 4 * (len(parts) - 1)) / 2
         for text, font, colour in parts:
@@ -140,14 +142,14 @@ def _scores(page: Page) -> BytesIO:
             sheet.text(PAD + 76, y - (17 if rank else 0), page.names[i], 28, True, room=270)
             if rank:
                 sheet.text(PAD + 76, y + 19, rank, SMALL - 2, fill=INK2, room=270)
-            joined(470, y, ((line.kills, "kills"), (line.deaths, None), (line.assists, "assists")))
+            joined(466, y, ((line.kills, "kills"), (line.deaths, None), (line.assists, "assists")))
             for _, x, key, unit in _SCORES:
                 if key:
                     cell(x, y, getattr(line, key), key, unit)
-            joined(1000, y, ((line.first_kills, "first_kills"), (line.first_deaths, None)))
+            joined(984, y, ((line.first_kills, "first_kills"), (line.first_deaths, None)), "-")
             sheet.y += 90
         sheet.y += 18
-    sheet.note("Gold: best of the match. FK/FD: first kills and first deaths.")
+    sheet.y -= 18
     return sheet.save()
 
 
@@ -251,10 +253,11 @@ def _along(told: Course, left: float, wide: float) -> Points:
 
 
 def _spark(sheet: _Sheet, told: Course, chance: float, top: float, tall: int) -> None:
-    """One round as a small chart, and the chance it turned from."""
-    wide = sheet.d.textlength("from 99%", font=_font(28, True)) + 18
+    """One round as a small chart, and the chance it was won or lost from."""
+    wide = sheet.d.textlength("won from 99%", font=_font(28, True)) + 18
     _curve(sheet, _along(told, SPARK, WIDTH - PAD - wide - SPARK), top, tall)
-    sheet.text(WIDTH - PAD, top + tall / 2, f"from {percent(chance)}", 28, True, anchor="rm")
+    sheet.text(WIDTH - PAD, top + tall / 2, f"{'won' if told.won else 'lost'} from {percent(chance)}",
+               28, True, anchor="rm")
 
 
 def _match_curve(sheet: _Sheet, page: Page, columns: Columns, told: Dict[int, Course]) -> None:
@@ -281,22 +284,22 @@ def _match_curve(sheet: _Sheet, page: Page, columns: Columns, told: Dict[int, Co
 
 
 def _play(sheet: _Sheet, page: Page, best: Play, told: Course) -> None:
-    """Who made the play of the match, and what it did."""
+    """Which of ours made the play of the match, and what it did."""
     sheet.title("Play of the match", f"round {best.round}")
-    ours, top, tall = best.player in page.ours, sheet.y, 112
+    top, tall = sheet.y, 112
     sheet.d.rounded_rectangle((LEFT, top, RIGHT, top + tall), 8, fill=CHIP)
-    sheet.d.rounded_rectangle((LEFT, top, LEFT + 7, top + tall), 3, fill=US if ours else THEM)
+    sheet.d.rounded_rectangle((LEFT, top, LEFT + 7, top + tall), 3, fill=US)
     sheet.paste(face(page.art, page.facts.agent[best.player], 84), PAD, top + tall / 2)
     sheet.text(PAD + 104, top + 36, page.names[best.player], 32, True, room=SPARK - PAD - 124)
     sheet.text(PAD + 104, top + 78, best.deed, 28, room=SPARK - PAD - 124)
-    _spark(sheet, told, best.chance if ours else 1 - best.chance, top + 14, tall - 28)
+    _spark(sheet, told, best.chance, top + 14, tall - 28)
     sheet.y += tall + 26
 
 
 def _rounds(page: Page) -> BytesIO:
     sheet, facts, played = _Sheet(), page.facts, page.played
     replay, d = facts.replay, sheet.d
-    columns = Columns(played)
+    columns = Columns(played, PAD, WIDTH - PAD)
     middles = [columns.middle(n) for n in range(1, facts.rounds + 1)]
     end = columns.starts[-1] + columns.tile
     us = facts.team[page.ours[0]]
@@ -304,13 +307,13 @@ def _rounds(page: Page) -> BytesIO:
     told = courses(facts, us)
 
     _match_curve(sheet, page, columns, told)
-    best = play_of_the_match(facts)
+    best = play_of_the_match(facts, us)
     turned = [n for n, one in told.items()
               if abs(one.won - one.turned) >= TURNED and not (best and n == best.round)]
     turned = sorted(sorted(turned, key=lambda n: -told[n].weight)[:MOMENTS])
     shown = turned + ([best.round] if best else [])
-    rounds_strip(sheet.image, d, replay, played, sheet.y, columns, shown)
-    sheet.y += STRIP + 14 + 30 * bool(shown)
+    two_rows(sheet.image, d, replay, played, sheet.y, columns, shown)
+    sheet.y += TWO_ROWS + 34 + NUMBERS * bool(shown)
 
     # Whose first kill it was, under the round it belongs to
     openings = {k.round: facts.team[k.killer] == us for k in facts.kills if k.opening}
@@ -454,8 +457,9 @@ def _team(page: Page) -> BytesIO:
                 ("0", False, CHIP) if (i, j) not in pairs else
                 (str(pairs[i, j]), pairs[i, j] == most, _tint(US, .2 + .7 * pairs[i, j] / most))
                 for j in page.ours[:5]])
-    sheet.y += 6
-    sheet.note(_partial(page) or "Traded: a teammate got the killer within 3 seconds.")
+    if _partial(page):
+        sheet.y += 6
+        sheet.note(_partial(page))
     return sheet.save()
 
 

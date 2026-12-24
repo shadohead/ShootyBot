@@ -36,8 +36,7 @@ _PLANT_S, _PLANT_STEP = 99.5, 2
 _GEAR = 500                     # so that a pistol without armour isn't next to nothing
 _LATE_MS = 2_000                # how far a plant can be recorded after time was up
 _DEFUSING_MS = 7_000            # a defuse is worth what it was when it was started
-LEAST = .5                      # worth of a play that decided anything, which one did in
-                                # every one of 405 real matches
+LEAST = .5                      # worth of a play that is still worth telling of
 BY_TWO = 12                     # rounds of a half in the modes with overtime
 SPIKE_RUSH = 3                  # and in the one mode without halves, which goes to four
 
@@ -233,17 +232,32 @@ class Play(NamedTuple):
                                 # and, on top of that, the match
 
     @property
+    def _killed(self) -> str:
+        return "an ace" if self.kills >= 5 else "a kill" if self.kills == 1 else f"{self.kills} kills"
+
+    @property
     def deed(self) -> str:
         """Goes after a name."""
-        kills = "an ace" if self.kills >= 5 else "a kill" if self.kills == 1 else f"{self.kills} kills"
         if self.alone:
-            return f"got {kills} and won a 1v{self.alone}" if self.early else f"won a 1v{self.alone}"
+            clutch = f"won a 1v{self.alone}"
+            return f"got {self._killed} and {clutch}" if self.early else clutch
         if self.defused and self.kills:
-            return f"got {kills} and defused"
+            return f"got {self._killed} and defused"
+        if self.defused and self.left:
+            return f"defused with {'an enemy' if self.left == 1 else f'{self.left} enemies'} alive"
+        return "defused just in time" if self.defused else f"got {self._killed}"
+
+    @property
+    def short(self) -> str:
+        """The same in a few words, which stand by themselves."""
+        if self.alone:
+            clutch = f"a 1v{self.alone}"
+            return f"{self._killed} and {clutch}" if self.early else clutch
+        if self.defused and self.kills:
+            return f"{self._killed} and a defuse"
         if self.defused:
-            left = {0: "nobody", 1: "an enemy"}.get(self.left, f"{self.left} enemies")
-            return f"defused with {left} alive"
-        return f"got {kills}"
+            return "a sneaky defuse" if self.left else "a last-second defuse"
+        return self._killed
 
     @property
     def words(self) -> str:
@@ -294,8 +308,7 @@ def plays(facts: Facts, team: str) -> List[Play]:
     return sorted(filter(None, found), key=lambda play: -play.worth)
 
 
-def play_of_the_match(facts: Facts) -> Optional[Play]:
-    """The best one of both teams, or None when nobody turned much."""
-    best = [play for team in sorted(set(facts.team)) for play in plays(facts, team)[:1]
-            if play.worth >= LEAST]
-    return max(best, key=lambda play: play.worth, default=None)
+@lru_cache(maxsize=4)            # everyone's accolades and the match page ask for the same
+def play_of_the_match(facts: Facts, team: str) -> Optional[Play]:
+    """The best one of ``team``, or None when nobody of theirs turned much."""
+    return next((play for play in plays(facts, team)[:1] if play.worth >= LEAST), None)
