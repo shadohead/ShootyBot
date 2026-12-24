@@ -11,6 +11,7 @@ import shutil
 os.environ['DATA_DIR'] = tempfile.mkdtemp(prefix='shootybot-tests-')
 atexit.register(shutil.rmtree, os.environ['DATA_DIR'], ignore_errors=True)
 os.environ['BOT_TOKEN'] = os.environ['HENRIK_API_KEY'] = ''
+os.environ['VSTATS'] = '0'       # nor do they ask a stranger's site for anything
 
 # matplotlib draws the kind of dates it was first imported with, so that must not
 # happen in a test with a frozen clock.

@@ -219,10 +219,9 @@ def _refresh(maps: Optional[Sequence[str]], renew: bool) -> None:
         return
     geometry_cache.refresh()
     if maps is None:
-        maps = dict.fromkeys(where for _, where in
-                             replay_store.played(database_manager, puuids)[:LATELY])
+        maps = [where for _, where in replay_store.played(database_manager, puuids)[:LATELY]]
     ranks, things = tier(puuids), list(GENERAL)
-    for name in maps:
+    for name in dict.fromkeys(maps):
         entry = _entry(name)
         if entry:
             def art(name=name):

@@ -354,11 +354,14 @@ def different(ours: Ours, everybody: Everybody) -> List[str]:
     attack, defense = ours.halves[ATTACK], ours.halves[DEFENSE]
     for site, (share, after, _) in everybody.plants.items():
         n, won = attack.planted(site)
-        compare(n, len(attack.plants), MIN_PLANTS, share, 1, f"{{}} of your {{}} plants are on {site}")
+        if n > share * len(attack.plants):      # fewer on a site are more on another
+            compare(n, len(attack.plants), MIN_PLANTS, share, 1,
+                    f"{{}} of your {{}} plants are on {site}")
         compare(won, n, MIN_PLANTS, after, PLANTS_VARY, f"You win {{}} of your {{}} {site} plants")
         n, won = defense.planted(site)
-        compare(n, len(defense.plants), MIN_PLANTS, share, 1,
-                f"{{}} of the {{}} plants against you are on {site}")
+        if n > share * len(defense.plants):
+            compare(n, len(defense.plants), MIN_PLANTS, share, 1,
+                    f"{{}} of the {{}} plants against you are on {site}")
         compare(won, n, MIN_PLANTS, 1 - after, PLANTS_VARY, f"You win back {{}} of {{}} {site} plants")
     return [words for _, words in sorted(found, key=lambda f: -f[0])]
 

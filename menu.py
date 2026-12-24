@@ -30,7 +30,7 @@ OWN: Dict[str, Page] = {
     'trends': Page("Trends", "📈", "How any stat is moving, in any mode"),
     'insights': Page("What wins me games", "🏆", "What goes with your wins and your losses"),
     'stack': Page("Our stack", "👥", "How you do together"),
-    'map': Page("Our maps", "🧭", "What to do on each map, and what everybody else does"),
+    'map': Page("Our maps", "🧭", "Where to plant, fight and be careful on each map"),
     'board': Page("Leaderboard", "🥇", "This server, by any stat or gun"),
     'sessions': Page("Sessions", "📅", "Every time you played together, and how it went"),
     'year': Page("My year", "🎆", "Your numbers, your titles and your partner in crime"),

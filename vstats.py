@@ -43,7 +43,7 @@ MAX_BYTES, MAX_UNPACKED = 2_000_000, 20_000_000
 DAY = 86_400                    # before asking again for what didn't come
 FRESH = 7 * DAY                 # how long a file is good
 RENEWED = 8                     # things to know that are only old, in one go
-GIVE_UP = 3                     # after so many files in a row that were no use
+GIVE_UP = 3                     # after so many things in a row that came to nothing
 VERSION = 1
 
 # How the heat maps group the ranks, and the numbers the files give those ranks.

@@ -103,17 +103,19 @@ def _overlap(a, b) -> float:
 def _names(canvas: Canvas, about, taken) -> None:
     """The name of each area next to it, where it covers the least."""
     look, d = canvas.look, canvas.d
-    taken = list(taken)
+    taken, put = list(taken), []
     for words, (left, top, right, bottom), colour in about:
         wide, tall = d.textlength(words, font=_font(_NAME, True)) + 12, _NAME + 8
         middle, height = (left + right - wide) / 2, (top + bottom - tall) / 2
         places = [(x, y, x + wide, y + tall) for x, y in (
             (middle, top - tall - 4), (middle, bottom + 4), (right + 4, height), (left - wide - 4, height),
-            (right + 4, top - tall), (left - wide, top - tall), (right + 4, bottom), (left - wide, bottom))]
+            (right + 4, top - tall), (left - wide, top - tall), (right + 4, bottom), (left - wide, bottom),
+            *((middle, y) for other in put for y in (other[3] + 4, other[1] - tall - 4)))]
         places = [(x := min(max(place[0], 6), TALL - 6 - wide), y := min(max(place[1], 6), TALL - 6 - tall),
                    x + wide, y + tall) for place in places]
         place = min(places, key=lambda place: sum(_overlap(place, other) for other in taken))
         taken.append(place)
+        put.append(place)
         look.box(d, place, look.ground, "bar")
         d.text(((place[0] + place[2]) / 2, (place[1] + place[3]) / 2), words, font=_font(_NAME, True),
                fill=colour, anchor="mm")
