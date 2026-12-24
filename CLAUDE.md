@@ -201,6 +201,7 @@ in-progress session.
 - **The bot may restart at any moment, also in the middle of a session or a match, and that must lose nothing.**
   This is a requirement for every feature: whatever it needs later goes into the database before anybody sees a result, and what was cut short is taken up again after the start.
   Give a new feature an end-to-end test that leaves `launch()` halfway and enters it again, like `test_a_restart_in_the_middle_of_a_session_loses_nothing`.
+  A background task that somebody is waiting for needs a row in the database that says so, as `recap_work` does for what follows a recap.
 - **An update therefore never waits for a session to end.**
   The bot is away for about ten seconds, and a match that ends meanwhile is found by the first check afterwards.
 
@@ -340,7 +341,8 @@ It works the same everywhere, and what is about Valorant belongs only to channel
 - **`/st` and explicit reposts own the active message ID.** Never infer ownership
   in `on_message`: that redirects changes away from the real queue.
 - **Queue snapshots:** `party_state` stores player IDs, guests, last activity,
-  session/message IDs, the scheduled time, and the last processed reaction membership. Context
+  session/message IDs, the scheduled time, the last processed reaction membership, and
+  the backup that **Undo clear** brings back. Context
   settings and the snapshot commit in one SQLite transaction before message edits.
   This includes the auto-added session starter, who need not react to join.
 - **Recovery:** restore matching snapshots for open sessions of any age and reconcile
@@ -922,6 +924,9 @@ Rules that are easy to break:
 - **A recap comes once and isn't lost.**
   One that no channel took is tried again with every check while the match is new, unless the bot isn't allowed to post there.
   `posted_recaps` keeps what each server has had across restarts, and `utils.once` stops Discord from posting it twice when only the answer to it was lost.
+- **What still follows a recap survives a restart** (`recap_work.py`).
+  Late ranks and the rounds to watch each have their mark in the recap's row, which goes away once both are there or after `LATE`.
+  `RecapPosts.resume`, called when the tracker starts, builds the recap again from the saved match and goes on.
 - **Say a thing once.**
   With a picture the only text is the headline, which is also what a notification shows.
 - **What is new in a picture goes in its words too.**
@@ -1348,6 +1353,7 @@ The other shapes `live_game.read` understands, such as agent select, are guesses
 - **What a queue is for is asked in one place** (`_queues`), and where to post is up to `recap_posts.channels_for`.
 - **There is one message per match**, silent, and its row in `live_matches` is written before it is sent, so a restart or a flickering presence never leads to a second one.
   The same map isn't briefed twice in an evening.
+- **A match that starts while the bot is away** is looked for once it is back (`on_ready`), as Discord only reports what changes.
 - **Late is worse than never**: after the first round nothing is posted any more.
 - **When a match shows but not its map**, the message asks "Which map?" after `ASK_SECONDS`, with a button per map that came up in the last ranked matches.
   One tap by anybody, or the map showing after all, turns it into the brief.

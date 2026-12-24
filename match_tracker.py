@@ -65,10 +65,11 @@ class MatchTracker:
         """Check for finished matches until told to stop."""
         if self.running:
             return
+        self.running = True
         if not self._state_loaded:
             self._load_state_from_database()
             self._state_loaded = True
-        self.running = True
+            await self.posts.resume()
         logging.info(f"Checking the queues for finished matches every {self.check_interval}s")
         while self.running:
             try:

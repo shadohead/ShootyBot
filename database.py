@@ -15,6 +15,7 @@ import live_store
 import match_failures
 import position_store
 import presence_notes
+import recap_work
 import replay_store
 from config import DATA_DIR, DB_TIMEOUT, DB_CACHE_SIZE
 from round_replay import played_rounds
@@ -86,6 +87,17 @@ class DatabaseManager:
         conn.row_factory = sqlite3.Row  # Enable column access by name
         return conn
     
+    def run(self, sql: str, args=()):
+        """One statement by itself: the rows of a query, or the id of a new row."""
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                with conn:
+                    cursor = conn.execute(sql, args)
+                    return cursor.fetchall() if cursor.description else cursor.lastrowid
+            finally:
+                conn.close()
+
     def _init_database(self) -> None:
         """Initialize database tables"""
         with self._lock:
@@ -97,6 +109,7 @@ class DatabaseManager:
                 coach_store.init_schema(conn)
                 presence_notes.init_schema(conn)
                 live_store.init_schema(conn)
+                recap_work.init_schema(conn)
 
                 # Users table
                 conn.execute("""

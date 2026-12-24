@@ -145,7 +145,7 @@ async def restore_party_state_from_reactions(bot: commands.Bot) -> int:
             shooty_context.current_st_message_id = message_id
             shooty_context.deleted_message_id = None if message else message_id
             for attr in ("bot_soloq_user_set", "bot_fullstack_user_set",
-                         "plus_ones", "reaction_users", "scheduled_for", "last_active"):
+                         "plus_ones", "reaction_users", "scheduled_for", "last_active", "_backup"):
                 setattr(shooty_context, attr, getattr(staged, attr))
             shooty_context.current_session_id = open_session["session_id"]
             shooty_context.__dict__["_party_recovery_pending"] = False
@@ -156,10 +156,11 @@ async def restore_party_state_from_reactions(bot: commands.Bot) -> int:
             else:
                 try:
                     await update_party_message(message, shooty_context)
-                    # Queues from version 3.1 and 3.2 had buttons instead.
+                    # The bot may have stopped before it had put them all on.
                     offer_reactions(message, shooty_context)
-                except (discord.HTTPException, RuntimeError):
-                    logging.warning("Restore: queue recovered but message refresh failed in %s", channel_id)
+                except (discord.HTTPException, RuntimeError) as e:
+                    logging.warning("Restore: queue recovered but message refresh failed in %s: %s",
+                                    channel_id, e)
 
         # Re-link the still-open session (end_time IS NULL) so /stend & recap work
         shooty_context.current_session_id = open_session["session_id"]
@@ -399,6 +400,10 @@ async def _restore_snapshot(context, snapshot, bot):
     context.reaction_users = {emoji: set(ids) for emoji, ids in snapshot["reaction_users"].items()}
     context.scheduled_for = snapshot.get('scheduled_for')
     context.last_active = {int(uid): when for uid, when in snapshot.get('last_active', {}).items()}
+    backup = snapshot.get('backup')
+    context.backup_from(backup, {
+        user.id: user for user in map(guild.get_member, {*backup['soloq'], *backup['fullstack']})
+        if user} if backup and guild else {})
 
 
 async def _reconcile_reactions(message, context):
