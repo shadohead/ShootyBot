@@ -244,7 +244,7 @@ class Table:
 
     How wide one is depends on what is in it, so it has to know every row. A name
     gets the room it needs as long as the columns stay ``APART``, and what is left
-    over spreads them out."""
+    over spreads them out. A column in which nobody has a number is left out."""
     HEADINGS = (("K / D / A",), ("ACS",), ("HS",), ("KAST",), ("Openings", "Opens"), ("Trades",))
     INSIDE = 16                 # from the last number to the end of its row
     ARROW = 24                  # an arrow behind a number, and the space in front of it
@@ -255,10 +255,13 @@ class Table:
         self.d, self.size = d, size
         right = WIDTH - d.look.margin
         columns = list(zip(*rows))
+        self.known = [k for k, column in enumerate(columns)
+                      if not k or any(text != "-" for cell in column for text, _ in cell.parts)]
+        columns = [columns[k] for k in self.known]
         needed, least = (max(d.textlength(name, font=_font(tall, True)) for name in names)
                          for tall in (34, SMALL))
         for shorter in (0, -1):
-            self.headings = [words[shorter] for words in self.HEADINGS[:len(columns)]]
+            self.headings = [self.HEADINGS[k][shorter] for k in self.known]
             wide = [max(self._wide(cell) for cell in column)
                     + 2 * (self.ARROW - LEAST // 2) * any(cell.moved for cell in column)
                     for column in columns]
@@ -301,7 +304,7 @@ class Table:
         """A row's numbers, the squad's best in bold gold. An arrow hangs behind its
         number, so that the numbers of a column stay below each other."""
         look, space = self.d.look, self.size // 12
-        for (start, end), cell in zip(self.boxes, row):
+        for (start, end), cell in zip(self.boxes, (row[k] for k in self.known)):
             x = (start + end - self._wide(cell)) / 2
             for text, font, top in self._parts(cell):
                 self.d.text((x, y), text, font=font, anchor="lm",
