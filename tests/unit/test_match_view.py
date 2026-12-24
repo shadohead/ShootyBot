@@ -325,6 +325,34 @@ async def test_art_that_takes_too_long_is_done_without(ranks, monkeypatch):
     assert recap.card and time.monotonic() - start < .9
 
 
+@pytest.mark.parametrize('parties, called', [('aaaaa', '5 stack'), ('aaaab', 'Team'), ('', 'Team')])
+async def test_who_queued_together_is_called_a_stack(ranks, parties, called):
+    match = game('rrbrr')
+    for player, party in zip(match['players']['all_players'], parties):
+        player['party_id'] = party
+    recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
+    assert recap.card.scene.tiles()[-1].name == called
+
+
+async def test_a_card_does_without_the_portraits_nobody_could_load(ranks, monkeypatch):
+    class Faceless(FakeArt):
+        def agent_portrait(self, name):
+            return None if name in ('Jett', 'Sova') else super().agent_portrait(name)
+    whole = await match_recap.build(game('rrbrr'), squad(game('rrbrr'), ('red0', 'Ming')), 'the bot')
+    monkeypatch.setattr(match_view, 'assets', Faceless())
+    recap = await match_recap.build(game('rrbrr'), squad(game('rrbrr'), ('red0', 'Ming')), 'the bot')
+    assert not all(recap.card.scene.art.portraits.values())
+    assert [words for _, words in recap.card.panels] == [words for _, words in whole.card.panels]
+
+
+async def test_everything_on_a_card_is_loaded_before_it_is_drawn(ranks, monkeypatch):
+    """The icon of a gun can be a download, and nobody else could draw meanwhile."""
+    monkeypatch.setattr('highlights.award_icon', MagicMock(side_effect=AssertionError))
+    match = game('rrbrr')
+    recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
+    assert len(recap.card.panels) == 3
+
+
 async def test_the_card_is_drawn_off_the_event_loop(ranks, monkeypatch):
     workers = set()
 

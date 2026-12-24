@@ -54,6 +54,7 @@ _PARTS: Dict[str, Callable[[Dict[str, Any]], Tuple[float, float]]] = {
     'mk2': lambda r: (100 * _sum(r, *_MULTIKILLS), r['rounds_played']),
     'adr': lambda r: (_sum(r, 'damage_made'), r['rounds_played']),
     'apr': lambda r: (_sum(r, 'assists'), r['rounds_played']),
+    'acs': lambda r: (_sum(r, 'score'), r['rounds_played']),
     'kd': lambda r: (_sum(r, 'kills'), _sum(r, 'deaths')),
     'dd': lambda r: (_sum(r, 'damage_made') - _sum(r, 'damage_received'), r['rounds_played']),
     'kast': lambda r: (100 * _sum(r, 'kast_rounds'), r['rounds_played']),
@@ -271,6 +272,17 @@ def standouts(games: Sequence[Dict[str, Any]], before: Sequence[Dict[str, Any]],
     worst = min(found, key=lambda c: max(c.spreads, c.plain_spreads), default=None)
     return (best if best and min(best.spreads, best.plain_spreads) >= STANDOUT else None,
             worst if worst and max(worst.spreads, worst.plain_spreads) <= -STANDOUT else None)
+
+
+def moved(key: str, games: Sequence[Dict[str, Any]], before: Sequence[Dict[str, Any]],
+          role_of: RoleOf = lambda agent: None) -> int:
+    """1 when ``games`` were better than usual by as much as ``standouts`` asks for,
+    -1 when they were as much worse, and otherwise 0."""
+    c = compare(key, games, before, role_of, level=(key,))
+    if c is None:
+        return 0
+    return ((min(c.spreads, c.plain_spreads) >= STANDOUT)
+            - (max(c.spreads, c.plain_spreads) <= -STANDOUT))
 
 
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ from player_view import linked_members
 from records import Broken, History, Rounds, broken, matches_together
 from utils import log_error
 
-SECONDS = 5                     # the most a recap waits for its records
+SECONDS = 3                     # the most a recap waits for its records
 
 Records = Dict[Optional[str], Broken]   # by PUUID, and the squad's under None
 

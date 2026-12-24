@@ -25,7 +25,7 @@ The bot follows a clean, modular architecture:
 - **match_squad.py / match_recap.py / recap_message.py / recap_posts.py / rank_ups.py**: Who of a match is ours, the recap's message, where it goes, and who ranked up (see "Match Recap and Match Page")
 - **trends.py / trend_chart.py / trend_view.py**: Stat trend maths, chart rendering and the interactive trends page
 - **match_backfill.py / match_failures.py**: The background analysis of past games, and the matches it has given up on (see "Past Games")
-- **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
+- **match_facts.py / match_awards.py / award_rules.py / award_player.py / award_squad.py / records.py / record_history.py / award_icons.py / match_card.py / round_strip.py / highlights.py / card_art.py / match_page.py / match_view.py**: The pictures on a match recap and the match page behind its button (see "Match Recap and Match Page")
 - **canvas.py**: What every card is drawn on, with more pixels than it is laid out in and a look of its own (see "Match Recap and Match Page")
 - **player_facts.py / player_card.py / player_view.py**: The stats page, the comparison of two players and the leaderboard (see "Player Card, Comparison and Leaderboard")
 - **sessions.py / session_card.py / session_view.py / night_recaps.py**: The recap of a night, the list of past ones, and posting it by itself (see "Session Recap")
@@ -819,7 +819,7 @@ A match recap is a headline, three pictures below each other and one row of butt
 Everything worth saying is in the pictures.
 The first has the result and every round.
 The second has the team against the other one, the squad with their numbers, openings and trades included, rank-ups and the coach's lines.
-The third is a wall with two accolades for everyone and two for the whole squad.
+The third has a tile for everyone, with their agent's portrait, their name on it and two accolades, and a gold one for the whole squad.
 Its **Match stats** button opens the match page privately, with four views: Scores, Duels, Rounds and Team.
 Both are drawn from the compact replay (see "Round Replays"), so the page works under old recaps too.
 
@@ -831,7 +831,10 @@ Both are drawn from the compact replay (see "Round Replays"), so the page works 
 - **`record_history.py`** - reads the games those are compared with, off the event loop.
 - **`award_icons.py`** - draws the icon of every accolade, found by its key; one it doesn't know gets a general one.
 - **`match_card.py`** - draws the recap's pictures with Pillow: a `Scene` goes in, and pictures (`render_card`) and the same in words (`in_words`) come out.
-  It decides nothing about the match, and it holds the pieces other pictures share (`Art`, `head`, `row`, `Table`, `Columns`, `rounds_strip`).
+  It decides nothing about the match, and it holds the pieces other pictures share (`head`, `row`, `Table`, `glyph`).
+- **`round_strip.py`** - every round as a tile with a mark for how it ended, one line per half on a recap (`halves`) and two rows on the match page (`two_rows`).
+- **`highlights.py`** - draws the third picture, and the sheet to read off where an agent's head is.
+- **`card_art.py`** - the game's pictures for one drawing (`Art`), and where in a portrait the head is (`HEADS`).
 - **`canvas.py`** - what every card is drawn on, used like Pillow's own `Image` and `ImageDraw`.
 - **`match_page.py`** - draws the page's views.
 - **`match_view.py`** - fetches the art, draws off the event loop, and has the page's message and buttons.
@@ -848,6 +851,7 @@ Rules that are easy to break:
   Kills, deaths, assists, score and damage are the scoreboard's own (`totals` in the replay); the rest is counted from the rounds.
 - **A number that can't be known is None and drawn as `-`.**
   With any untimed kill or missing round, trades, openings, KAST and the accolades that count rounds are left out for the whole match.
+  A column of the scoreboard in which nobody has a number is left out.
 - **An accolade is always true, and a player's first one is never a put-down.**
   The second one may tease (`Rule.tease`), but only about something unusual.
   Each goes to whoever stands out most in it, and a player's two are about different things (`ALIKE`).
@@ -868,6 +872,8 @@ Rules that are easy to break:
   That is why nothing personal is taken from the round analysis, which is missing for most old games.
 - **The recap never waits long for its picture.**
   `ART_SECONDS` limits the wait for art, which keeps loading for next time, and `CARD_SECONDS` limits the whole card.
+  `Art.wanted` lists all of it, icons with a gun on them included, so that it loads side by side and drawing never waits for the network.
+  A portrait that is missing leaves the small face on the agent's colour.
   When anything goes wrong with it, or a channel refuses pictures, that channel gets the recap in words (`Recap.in_words`), so keep that path working.
 - **A recap comes once and isn't lost.**
   One that no channel took is tried again with every check while the match is new, unless the bot isn't allowed to post there.
@@ -883,6 +889,10 @@ Rules that are easy to break:
 - **The columns of the scoreboard are placed by what is in them** (`Table`), with the same gap between all of them.
   "Openings" becomes "Opens" when a long name needs the room.
   Without kill data its last two columns and the team's line are left out.
+- **A card never explains its own colours or marks**: if it would need a legend, the design changes.
+- **A new agent needs a line in `card_art.HEADS`**, or their portrait is cut where most heads are.
+  `python highlights.py heads.png <agent>` draws the portrait with a ruler to read it off.
+- **The squad's tile says "5 stack" only when everyone on the card was in one party** (`match_squad.one_party`), and "Team" when they weren't or Henrik doesn't say.
 - **Cards are laid out 1080 wide and drawn 1.5 times as large** (`canvas.SCALE`), because a sharp screen shows them 1200 pixels wide.
   Write places and sizes in the layout's numbers, and make a small picture with `canvas.small` so that it keeps its pixels.
   Only a test or a saved picture sees the real size (`canvas.real`).
@@ -923,11 +933,11 @@ Rules that are easy to break:
 
 ### Session Recap
 
-When everyone is done for the night, one picture of it is posted by itself: its matches, everyone's totals next to their usual, what it did to their rank, and the coach's lines.
+When everyone is done for the night, one picture of it is posted by itself: its matches, everyone's totals, what it did to their rank, and the coach's lines.
 The **Sessions** page lists the server's nights the same way, and a select opens any of them.
 
 - **`sessions.py`** - pure: which matches make a night (`nights`), who was in the squad, totals, ranks.
-- **`session_card.py`** - draws the recap and the list, with the match card's `head`, `row` and `table_head`.
+- **`session_card.py`** - draws the recap and the list, with the match card's `head`, `row` and `Table`.
 - **`session_view.py`** - looks everything up, asks Henrik after a night that just ended, and has the messages and their controls.
 - **`night_recaps.py`** - when a night is over, and posting its recap where its matches' recaps went.
 
@@ -951,6 +961,8 @@ Rules that are easy to break:
   Fewest deaths only counts when everyone played the same number of matches.
 - **A long night has more matches than fit**, so the picture shows the newest `TILES` and counts the others.
 - **The coach judges a night's matches together** (`coach_recap.about`), with the same bar and words as one match.
+- **An arrow beside a number means far above or below that player's usual** (`coach.moved`), by the coach's own bar.
+  Their usual itself isn't on the card.
 - **What is saved is posted at once** (`trend_view.post`), and the new ranks and any missing match are edited in within `ASK_SECONDS`.
   RR changes aren't saved, so an older night shows only the rank, read from the next match's replay.
 - **A channel that refuses the picture gets the recap in words**, so keep `_in_words` complete.
