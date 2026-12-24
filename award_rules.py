@@ -6,11 +6,12 @@ matches, so that it doesn't turn up every time. Its key is also its icon's, so a
 key stays when a title changes.
 """
 
-from typing import Any, Callable, Dict, FrozenSet, NamedTuple, Optional, Tuple
+from typing import Any, Callable, FrozenSet, NamedTuple, Optional, Tuple
 
 import award_player as player
 import award_squad as squad
 from award_player import Found
+from records import RECORD_KEYS
 
 PER = 20                        # counts are compared as if every match had this many rounds
 
@@ -88,6 +89,7 @@ RULES: Tuple[Rule, ...] = (
     _event("knife", "🔪", "Up close & personal", player.knife, 1.7),
     _event("ninja", "🥷", "Ninja", player.ninja, .6),
     Rule("clutch", "🧊", "Clutch gene", player.clutch, 2, 3, 2, rate=False, rare=True),
+    Rule("play", "🎬", "Play of the match", player.play, 80, 105, 50, rate=False),
     Rule("army", "⚡", "One-person army", player.best_round, 4, 5, 4, rate=False, rare=True),
     _event("one_bullet", "🎯", "Buy one, get one", player.one_bullet, 1.1),
     _event("denied", "🚫", "Denied", player.denied, .9),
@@ -181,8 +183,16 @@ ANYBODY = Rule("support", "🏅", "Moral support", player.vibes, 0, 1, 0, totals
 ALIKE = (("ace", "army", "multikills", "hat_trick", "blink"),
          ("victim", "giant", "complicated", "chef"), ("attack", "defense"),
          ("clutch", "last_alive"), ("survived", "steady"), ("far", "kobe"), ("kneecaps", "legs"),
-         ("soulmates", *(rule.key for rule in GUN_RULES)))
-KIND: Dict[str, str] = {key: keys[0] for keys in ALIKE for key in keys}
+         ("soulmates", *(rule.key for rule in GUN_RULES)),
+         ("record:deaths", "first_deaths"), ("record:legs", "legs"), ("record:assists", "helper"),
+         ("team:record_rounds", "team:run"), ("team:record_losses", "team:nap"),
+         # What the play of the match was is often told by one of these as well.
+         *(("play", key) for key in ("clutch", "ace", "army", "hat_trick", "ninja")))
+
+
+def alike(one: str, other: str) -> bool:
+    return one == other or any({one, other} <= {*keys} for keys in ALIKE)
+
 
 # What a whole squad did together: one round, one run, or the match as a joke. How
 # many trades and opening duels there were in all is on the match page.
@@ -210,5 +220,5 @@ SQUAD_RULES: Tuple[Rule, ...] = (
 ANY_SQUAD = Rule("team:effort", "💪", "Team effort", squad.effort, 0, 1, 0, totals=True)
 
 # The key of everything that can ever be given out. Each needs a drawing in award_icons.
-ALL_AWARD_KEYS: FrozenSet[str] = frozenset(
-    [rule.key for rule in (*RULES, *ANYBODY, *SQUAD_RULES, ANY_SQUAD)] + [key for key, *_ in PERSONAL])
+ALL_AWARD_KEYS: FrozenSet[str] = RECORD_KEYS.union(
+    (rule.key for rule in (*RULES, *ANYBODY, *SQUAD_RULES, ANY_SQUAD)), (key for key, *_ in PERSONAL))

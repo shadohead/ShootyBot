@@ -9,6 +9,7 @@ from typing import Any, Callable, Optional
 
 import discord
 
+from channel_game import GAME_NAMES, VALORANT, channel_games
 from config import DEFAULT_PARTY_SIZE
 from context_manager import context_manager
 from handlers.reaction_handler import ensure_party_recovered, party_lock, refresh_party_message
@@ -18,14 +19,20 @@ from utils import resolve_role
 logger = logging.getLogger(__name__)
 
 _ACCENT = 0xFF4655
-GAME_NAME_LIMITS = (2, 50)
+# Only Valorant makes a difference. The others say that a channel isn't for it.
+GAMES = (VALORANT, 'LEAGUE OF LEGENDS', 'GYM', 'SOMETHING ELSE')
+GAME_LABELS = {'LEAGUE OF LEGENDS': 'League of Legends', 'GYM': 'Gym',
+               'SOMETHING ELSE': 'Something else'}
 
 
 def setup_layout(context, guild: discord.Guild) -> discord.ui.LayoutView:
     role = resolve_role(guild, context.role_code)
     voice = guild.get_channel(context.voice_channel_id) if context.voice_channel_id else None
     size = context.get_party_max_size()
-    game = discord.utils.escape_markdown(context.game_name) if context.game_name else "Not set"
+    game = (context.game_name or '').strip().upper()
+    if game in GAME_NAMES:
+        game = VALORANT
+    guess = not game and channel_games.is_valorant(guild, context.channel_id)
 
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(discord.ui.Container(
@@ -37,7 +44,9 @@ def setup_layout(context, guild: discord.Guild) -> discord.ui.LayoutView:
         discord.ui.ActionRow(SetupVoice(voice)),
         discord.ui.TextDisplay("**Party size**"),
         discord.ui.ActionRow(SetupSize(size)),
-        discord.ui.Section(f"**Game** played here\n{game}\n-# Match recaps only go to VALORANT channels.", accessory=SetupGame()),
+        discord.ui.TextDisplay("**What people queue for**\n"
+                               "-# Match recaps only go to VALORANT channels."),
+        discord.ui.ActionRow(SetupGame(game, "Looks like VALORANT" if guess else "Pick one")),
         accent_colour=_ACCENT))
     return view
 
@@ -120,40 +129,34 @@ class SetupSize(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:set
         await _apply(interaction, lambda c: c.set_party_max_size(size), redraw_queue=True)
 
 
-class SetupGame(discord.ui.DynamicItem[discord.ui.Button], template=r'shooty:setup:game'):
-    def __init__(self) -> None:
-        super().__init__(discord.ui.Button(label="Change", custom_id="shooty:setup:game"))
+class SetupGame(discord.ui.DynamicItem[discord.ui.Select], template=r'shooty:setup:plays'):
+    def __init__(self, current: str = "", placeholder: str = "Pick one", item: Any = None) -> None:
+        # A name typed in before there was a list to pick from is still one.
+        games = list(dict.fromkeys(GAMES + ((current,) if current else ())))
+        super().__init__(item or discord.ui.Select(
+            custom_id="shooty:setup:plays", placeholder=placeholder,
+            options=[discord.SelectOption(label=GAME_LABELS.get(game, game), value=game,
+                                          default=game == current) for game in games]))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match) -> 'SetupGame':
-        return cls()
+        return cls(item=item)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not interaction.permissions.manage_channels:
-            await interaction.response.send_message(
-                "You need the Manage Channels permission to change this.", ephemeral=True)
-            return
-        context = context_manager.get_context(interaction.channel_id)
-        await interaction.response.send_modal(GameModal(context.game_name))
+        game = self.item.values[0]
+        await _apply(interaction, lambda c: setattr(c, 'game_name', game))
 
 
-class GameModal(discord.ui.Modal, title="Which game is this channel for?"):
-    def __init__(self, current: Optional[str]) -> None:
-        super().__init__(timeout=600)
-        low, high = GAME_NAME_LIMITS
-        self.game = discord.ui.TextInput(default=current, min_length=low, max_length=high,
-                                         placeholder="VALORANT")
-        self.add_item(discord.ui.Label(
-            text="Game name", component=self.game,
-            description="Match recaps go to channels set to VALORANT, and never to others."))
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        name = self.game.value.strip().upper()
-        if len(name) < GAME_NAME_LIMITS[0]:
-            await interaction.response.send_message(
-                "Game name must be at least 2 characters long.", ephemeral=True)
-            return
-        await _apply(interaction, lambda c: setattr(c, 'game_name', name))
+def question_layout() -> discord.ui.LayoutView:
+    """Asks what a channel is for, when it could be for Valorant. The answer opens
+    the panel."""
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.Container(
+        discord.ui.TextDisplay("**What do people queue for here?**\n"
+                               "Some of you played VALORANT after queueing in this channel. "
+                               "If that's what it is for, your match recaps can go here."),
+        discord.ui.ActionRow(SetupGame()), accent_colour=_ACCENT))
+    return view
 
 
 DYNAMIC_ITEMS = (SetupRole, SetupVoice, SetupSize, SetupGame)

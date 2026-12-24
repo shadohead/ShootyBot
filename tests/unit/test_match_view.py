@@ -14,6 +14,7 @@ import match_awards
 import match_recap
 import match_view
 import rank_ups
+import replay_view
 from coach_recap import Note
 from match_awards import Award
 from match_card import Panel
@@ -21,7 +22,7 @@ from match_view import AdvancedStatsButton, MatchViewButton, build_page, headlin
 from match_facts import Facts, chances, flow, support, together
 from round_replay import build
 from tests.layouts import controls, shown
-from tests.matches import FakeArt, game, scored, surrendered
+from tests.matches import FakeArt, game, scored, surrendered, wipe
 from tests.replays import raw_match
 from trend_view import DYNAMIC_ITEMS as TREND_ITEMS
 from valorant_client import valorant_client
@@ -136,7 +137,7 @@ async def test_the_longest_recap_fits_a_message(ranks, monkeypatch):
                          Note('goal', long, "Goal reached", 'good', 1.0, long)) for i in range(5)}
     monkeypatch.setattr('match_recap.coach_recap.notes', AsyncMock(return_value=notes))
     award = Award('clutch', 'Generous donation', f'gave {name} {long}')
-    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who, started: {
+    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, *_: {
         i: (award, award) for i in (None, *squad)})
     monkeypatch.setattr(match_recap, 'someone_to_link', lambda *_: True)
     ranks.return_value = ({k: 'Ascendant 3' for k in range(1, 5)}, [])
@@ -188,7 +189,7 @@ async def test_a_surrendered_match_is_told_as_it_was_played(ranks):
 async def test_the_accolades_are_told_in_words_without_the_picture(ranks, monkeypatch):
     match = game('bbbbb' + 'r' * 13)
     match['players']['all_players'][3]['name'] = '_x_'
-    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, who, started: {
+    monkeypatch.setattr(match_view, 'accolades', lambda facts, team, squad, *_: {
         0: (Award('clutch', 'Clutch gene', 'won a 1v3 in round 7', '🧊'),
             Award('casts', 'Utility belt', 'used 40 abilities', '🧰')),
         3: (Award('victim', 'Rent free', '7 kills on *you*', '🏠'),),
@@ -325,6 +326,34 @@ async def test_art_that_takes_too_long_is_done_without(ranks, monkeypatch):
     assert recap.card and time.monotonic() - start < .9
 
 
+@pytest.mark.parametrize('parties, called', [('aaaaa', '5 stack'), ('aaaab', 'Team'), ('', 'Team')])
+async def test_who_queued_together_is_called_a_stack(ranks, parties, called):
+    match = game('rrbrr')
+    for player, party in zip(match['players']['all_players'], parties):
+        player['party_id'] = party
+    recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
+    assert recap.card.scene.tiles()[-1].name == called
+
+
+async def test_a_card_does_without_the_portraits_nobody_could_load(ranks, monkeypatch):
+    class Faceless(FakeArt):
+        def agent_portrait(self, name):
+            return None if name in ('Jett', 'Sova') else super().agent_portrait(name)
+    whole = await match_recap.build(game('rrbrr'), squad(game('rrbrr'), ('red0', 'Ming')), 'the bot')
+    monkeypatch.setattr(match_view, 'assets', Faceless())
+    recap = await match_recap.build(game('rrbrr'), squad(game('rrbrr'), ('red0', 'Ming')), 'the bot')
+    assert not all(recap.card.scene.art.portraits.values())
+    assert [words for _, words in recap.card.panels] == [words for _, words in whole.card.panels]
+
+
+async def test_everything_on_a_card_is_loaded_before_it_is_drawn(ranks, monkeypatch):
+    """The icon of a gun can be a download, and nobody else could draw meanwhile."""
+    monkeypatch.setattr('highlights.award_icon', MagicMock(side_effect=AssertionError))
+    match = game('rrbrr')
+    recap = await match_recap.build(match, squad(match, ('red0', 'Ming')), 'the bot')
+    assert len(recap.card.panels) == 3
+
+
 async def test_the_card_is_drawn_off_the_event_loop(ranks, monkeypatch):
     workers = set()
 
@@ -409,6 +438,27 @@ async def test_the_scores_can_be_read_without_seeing_the_picture(saved):
     gallery = next(i for i in page.walk_children() if isinstance(i, discord.ui.MediaGallery))
     text = gallery.items[0].description
     assert text.startswith('Ming: ') and len(text.splitlines()) == 10 and 'ACS' in text
+
+
+async def test_the_play_of_the_match_is_told_in_words_too(saved):
+    clutch = ('red', *[(5 + i, f'blue{i}', f'red{i + 1}') for i in range(4)],
+              *((60 + i, 'red0', f'blue{i}') for i in range(5)))
+    saved['m2'] = build(scored(raw_match(('red', *wipe('blue')), clutch, match_id='m2')))
+    said = {}
+    for match_id in ('m1', 'm2'):
+        page, _ = await build_page(match_id, 'rounds', None, client())
+        gallery = next(i for i in page.walk_children() if isinstance(i, discord.ui.MediaGallery))
+        said[match_id] = gallery.items[0].description
+    assert said['m1'] == "Rounds of this match"         # a match nobody turned
+    assert said['m2'].startswith("Rounds of this match. Play of the match: Ming won a 1v5 in round 2, ")
+
+
+async def test_two_of_us_can_face_off(saved):
+    for linked, offered in ((('red0', 'red1', 'blue0'), True), (('red0', 'blue0'), False)):
+        replay_view.database_manager.get_linked_accounts.return_value = [
+            {'puuid': puuid, 'discord_id': k, 'username': 'x'} for k, puuid in enumerate(linked, 1)]
+        page, _ = await build_page('m1', 'scores', None, client())
+        assert ('shooty:faceoff:open:m:m1' in controls(page)) == offered
 
 
 async def test_a_match_without_a_replay_says_so(saved):

@@ -1,4 +1,4 @@
-"""The stats card, the comparison and the leaderboard, end to end."""
+"""The stats card and the leaderboard, end to end."""
 
 import contextlib
 import io
@@ -62,7 +62,8 @@ def options(message, part):
 async def test_the_menu_has_few_commands(server, launch):     # noqa: F811
     async with launch():
         assert sorted((c.get('type', 1), c['name']) for c in server.commands['global']) == [
-            (1, 'shooty'), (1, 'shootysetup'), (1, 'st'), (1, 'stsettings'), (2, 'Shooty stats')]
+            (1, 'faceoff'), (1, 'shooty'), (1, 'shootysetup'), (1, 'st'), (1, 'stsettings'),
+            (2, 'Shooty stats')]
         setup = next(c for c in server.commands['global'] if c['name'] == 'shootysetup')
         assert int(setup['default_member_permissions']) == 1 << 4        # Manage Channels
 
@@ -116,10 +117,14 @@ async def test_somebody_elses_stats(server, ranked):         # noqa: F811
         card = state['followups'][0]
         assert private(card) and picture(card).startswith('Alex_, last 20')
         await server.click(MING, card, 'menu:to', ['versus'])
-        await server.until(lambda: picture(card).startswith('Ming against Alex_.'), "the comparison")
+        await server.until(lambda: '⚔️' in text_of(card), "the two of them")
+        await server.click(MING, card, 'faceoff:stat', ['kd'])
+        await server.until(lambda: '⚔️ K/D: ' in text_of(card), "another stat")
+        assert options(card, 'menu:to')['mine'] == 'Back to my stats'
         await server.click(MING, card, 'shooty:post')
-        await server.until(server.visible, "the posted comparison")
-        assert picture(server.visible()[0]).startswith('Ming against Alex_.')
+        await server.until(server.visible, "the posted face-off")
+        posted, = server.visible()
+        assert '⚔️ K/D: ' in text_of(posted) and 'menu:to' not in str(posted['components'])
         await server.click(MING, card, 'menu:to', ['mine'])
         await server.until(lambda: picture(card).startswith('Ming, last 20'), "the way back")
         await server.click(MING, card, 'menu:who', [str(ALEX)], {

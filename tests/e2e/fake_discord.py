@@ -277,7 +277,7 @@ class FakeDiscord:
             form = await request.post()
             return json.loads(form['payload_json']), {
                 f.filename: f.file.read() for name, f in form.items() if name.startswith('files[')}
-        return await request.json() if request.can_read_body else None, {}
+        return await request.json() if request.can_read_body else dict(request.query), {}
 
     async def _route(self, method, parts, body, files):
         key = (method, parts[0])
@@ -316,6 +316,11 @@ class FakeDiscord:
             return 201, self.open_thread(int(parts[1]), int(parts[3]), body)
         if method == 'POST':
             return 200, self._create(body, files=files, channel=int(parts[1]))
+        if len(parts) == 3:          # the ones after a message, the newest first
+            there = [m for mid, m in sorted(self.messages.items(), reverse=True)
+                     if mid > int(body['after']) and int(m['channel_id']) == int(parts[1])
+                     and not m['flags'] & EPHEMERAL]
+            return 200, there[-int(body['limit']):]
         message = self.messages.get(int(parts[3]))
         if message is None:
             return 404, {'code': 10008, 'message': 'Unknown Message'}
@@ -513,22 +518,28 @@ class FakeDiscord:
         await asyncio.wait_for(self.interactions[token]['done'].wait(), timeout)
         return self.interactions[token]
 
+    def _resolved(self, *uids):
+        """The people picked in a command, as Discord sends them along."""
+        return {'users': {str(uid): self.people[uid] for uid in uids},
+                'members': {str(uid): {**{k: v for k, v in self.member(uid).items() if k != 'user'},
+                                       'permissions': '0'} for uid in uids}}
+
     async def slash(self, uid, name, timeout=2.5, **options):
+        """Send a command. An option for a person takes their id."""
         token, payload = self._new_interaction(uid)
         command = next(c for c in self.commands['global'] if c['name'] == name)
         types = {o['name']: o['type'] for o in command.get('options', [])}
         payload.update(type=2, data={
             'id': '1', 'name': name, 'type': 1,
-            'options': [{'name': k, 'type': types[k], 'value': v} for k, v in options.items()]})
+            'resolved': self._resolved(*(v for k, v in options.items() if types[k] == 6)),
+            'options': [{'name': k, 'type': types[k], 'value': str(v) if types[k] == 6 else v}
+                        for k, v in options.items()]})
         return await self._send(token, payload, timeout)
 
     async def user_menu(self, uid, name, target, timeout=2.5):
         token, payload = self._new_interaction(uid)
-        member = {k: v for k, v in self.member(target).items() if k != 'user'}
-        payload.update(type=2, data={
-            'id': '1', 'name': name, 'type': 2, 'target_id': str(target),
-            'resolved': {'users': {str(target): self.people[target]},
-                         'members': {str(target): {**member, 'permissions': '0'}}}})
+        payload.update(type=2, data={'id': '1', 'name': name, 'type': 2, 'target_id': str(target),
+                                     'resolved': self._resolved(target)})
         return await self._send(token, payload, timeout)
 
     async def autocomplete(self, uid, name, option, text):
@@ -596,12 +607,25 @@ class FakeDiscord:
         """The reactions on a post, in the order they were added."""
         return [emoji for (mid, emoji), uids in self.reactors.items() if mid == message['id'] and uids]
 
+    async def delete(self, message):
+        """Somebody deletes a post."""
+        del self.messages[int(message['id'])]
+        await self.dispatch('MESSAGE_DELETE', {
+            'id': message['id'], 'channel_id': message['channel_id'], 'guild_id': str(GUILD)})
+
     async def join_voice(self, uid, channel=VOICE):
         await self.dispatch('VOICE_STATE_UPDATE', {
             'guild_id': str(GUILD), 'channel_id': str(channel) if channel else None, 'user_id': str(uid),
             'member': self.member(uid), 'session_id': f'v{uid}', 'deaf': False, 'mute': False,
             'self_deaf': False, 'self_mute': False, 'self_video': False, 'suppress': False,
             'request_to_speak_timestamp': None})
+
+    async def plays(self, uid, *games):
+        """What Discord shows somebody playing from now on."""
+        await self.dispatch('PRESENCE_UPDATE', {
+            'guild_id': str(GUILD), 'user': {'id': str(uid)}, 'status': 'online',
+            'client_status': {'desktop': 'online'},
+            'activities': [{'name': game, 'type': 0, 'created_at': 1} for game in games]})
 
     async def until(self, condition, what, timeout=30):
         """Wait for a request to make ``condition()`` true. A busy computer can take

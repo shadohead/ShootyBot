@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import time
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,11 +14,14 @@ import match_tracker
 import match_view
 import rank_ups
 import recap_posts
+from database import database_manager
 from tests.e2e.fake_discord import CHANNEL, GUILD, text_of, walk
 from tests.e2e.test_queue import (  # noqa: F401
     ALEX, MING, SAM, launch, lines, media, open_queue, played, server, settled, videos)
 from tests.layouts import old_buttons
-from tests.matches import FakeArt, game
+from tests import seasons
+from tests.matches import FakeArt, game, scored, wipe
+from tests.replays import raw_match
 from valorant_client import valorant_client
 
 RENDER = chart_runtime.render
@@ -47,6 +51,18 @@ def views(message):
             if c['type'] == 2}
 
 
+async def test_a_recap_knows_that_it_was_the_best_game_ever(server, played, recap):  # noqa: F811
+    async with played() as client:
+        match = game('r' * 13, match_id='match-9')
+        kills = match['players']['all_players'][0]['stats']['kills']
+        rows = seasons.season(120, start=datetime(2025, 1, 1, tzinfo=timezone.utc), puuid='red0')
+        rows = [dict(row, kills=kills - 3, match_id=f'old-{n}') for n, row in enumerate(rows)]
+        database_manager.store_player_match_light_bulk([('red0', r['match_id'], r) for r in rows])
+        await recap(client, match)
+        told = str(server.visible()[-1])
+        assert told.count(f'Personal best, {kills} kills, was {kills - 3}') == 1
+
+
 async def test_a_match_ends_and_everyone_can_look_into_it(server, played, recap):  # noqa: F811
     async with played() as client:
         await recap(client, game('rrbrrbrrrrbrrrrr', match_id='match-9'))
@@ -74,6 +90,20 @@ async def test_a_match_ends_and_everyone_can_look_into_it(server, played, recap)
             assert [name for name, off in views(pages[SAM]).items() if off] == [label]
         assert 'match-scores.png' in media(pages[ALEX])
         assert str(post) == before and server.visible()[-1] is post
+
+
+async def test_the_page_tells_who_turned_the_match(server, played, recap):  # noqa: F811
+    clutch = ('red', *((5 + i, f'blue{i}', f'red{i + 1}') for i in range(4)),
+              *((60 + i, 'red0', f'blue{i}') for i in range(5)))
+    async with played() as client:
+        await recap(client, scored(raw_match(('red', *wipe('blue')), ('blue', *wipe('red')), clutch,
+                                             match_id='match-9')))
+        state = await server.click(SAM, server.visible()[-1], 'advstats')
+        await server.until(lambda: state['followups'], "the page")
+        page = state['followups'][0]
+        await server.click(SAM, page, 'shooty:match:rounds')
+        await server.until(lambda: 'match-rounds.png' in media(page), "the rounds")
+        assert "Play of the match: Ming won a 1v5 in round 3, from 1% to a win" in str(page)
 
 
 async def test_a_page_survives_a_restart(server, played, recap, monkeypatch):  # noqa: F811

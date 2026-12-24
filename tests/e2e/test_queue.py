@@ -5,7 +5,7 @@ import contextlib
 import re
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import discord
@@ -14,6 +14,7 @@ import pytz
 from discord.ext import tasks
 
 import bot as bot_module
+import channel_game
 import context_manager as cm_module
 import data_manager as dm_module
 import handlers.reaction_handler as reaction_handler
@@ -21,13 +22,16 @@ import match_recap
 import recap_posts
 from database import DatabaseManager
 from handlers.schedule import SCHEDULE_TIMEZONE
+from match_tracker import MatchTracker
 from match_view import MatchCard
 from valorant_client import valorant_client
+from tests.evenings import Person, match, session
 from tests.replays import FakeWorker, raw_match, tiny_video
 from tests.e2e.fake_discord import BOT, CHANNEL, FITNESS, GUILD, ROLE, VOICE, FakeDiscord, text_of, walk
 
 MING, ALEX, SAM, JO, KIT, LEE = 1, 2, 3, 4, 5, 6
 EMOJIS = ['👍', '5️⃣', '🔄', '📣']
+US = [Person(MING, 'Ming', 'red0'), Person(ALEX, 'Alex', 'red1')]
 PEOPLE = {MING: 'Ming', ALEX: 'Alex_', SAM: 'Sam', JO: 'Jo', KIT: 'Kit', LEE: 'Lee'}
 
 
@@ -76,6 +80,7 @@ def launch(server, tmp_path, monkeypatch):
         # these up from the modules that own them.
         everywhere('context_manager', contexts)
         everywhere('data_manager', data)
+        everywhere('channel_games', channel_game.ChannelGames())
         settings = db.get_channel_settings(CHANNEL)
         if not settings:
             db.save_channel_settings(CHANNEL, role_code=f'<@&{ROLE}>')
@@ -115,6 +120,12 @@ def launch(server, tmp_path, monkeypatch):
 def lines(message):
     """The queue's text without the invisible mark, role and blank line."""
     return text_of(message).replace('\u200e', '').split('\n')
+
+
+def picked(message, custom_id):
+    """What a select shows as chosen."""
+    select, = (c for c in walk(message['components']) if custom_id in (c.get('custom_id') or ''))
+    return next((o['value'] for o in select['options'] if o.get('default')), None)
 
 
 def last_active(panel, name):
@@ -184,6 +195,108 @@ async def test_reactions_run_the_queue(server, launch):
         assert client.db.get_party_state(CHANNEL)['soloq'] == [MING]
         session = client.contexts.get_context(CHANNEL).current_session_id
         assert set(client.db.get_session(session)['participants']) >= {ALEX, SAM}
+
+
+@pytest.mark.parametrize('how', ['started it', 'posted again', 'restarted'])
+async def test_switching_works_without_a_tap_on_this_post(server, launch, how):
+    """Whoever started a queue is in it without a 👍, and so is everyone after 🔄.
+    Their 5️⃣ used to do nothing, and taking it off again left them in."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions")
+        who, others = MING, ''
+        if how != 'started it':
+            await react(server, ALEX, queue, '👍', '**2/5**')
+            await server.react(ALEX, queue, '🔄')
+            await server.until(lambda: len(server.visible()) == 2, "posted again")
+            queue = server.visible()[-1]
+            await server.until(lambda: server.emojis(queue) == EMOJIS, "the reactions move along")
+            await settled(client)
+            who, others = ALEX, ', ming'
+        if how != 'restarted':
+            name = {MING: 'ming', ALEX: 'alex\\_'}[who]
+            await react(server, who, queue, '5️⃣', f'*{name}*{others}')
+            await server.react(who, queue, '5️⃣', added=False)
+            await server.until(lambda: name not in text_of(queue), "taking it off leaves")
+            # A 👍 of their own still counts for more.
+            await react(server, who, queue, '👍', f'{name}{others}')
+            await server.react(who, queue, '5️⃣')
+            await settled(client)
+            assert lines(queue)[-1] == f'{name}{others}'
+    if how == 'restarted':
+        server.reactors[(queue['id'], '5️⃣')].append(ALEX)
+        async with launch():
+            await server.until(lambda: '*alex\\_*, ming' in lines(queue), "caught up on it")
+
+
+async def test_the_status_counts_everyone_once_and_only_in_open_queues(server, launch):
+    """It said 17 when 7 people were queued: some in two queues, some in one nobody
+    had used for days, and some in one whose post was gone."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        await server.until(lambda: server.presences[-1] == '2 queued | /shooty', "both")
+        guild, gym = client.get_guild(GUILD), client.contexts.get_context(FITNESS)
+        gym.current_st_message_id = 5
+        gym.bot_soloq_user_set = {guild.get_member(uid) for uid in (ALEX, SAM, JO)}
+        for hours_ago, comes, says in ((1, True, '5 queued'), (30, False, '2 queued')):
+            gym.last_active = dict.fromkeys((ALEX, SAM, JO), int(time.time()) - hours_ago * 3600)
+            await server.react(KIT, queue, '👍', added=comes)
+            await server.until(lambda: server.presences[-1] == f'{says} | /shooty', says)
+
+
+async def test_a_queue_whose_post_is_deleted_is_not_open_but_not_ended(server, launch):
+    async with launch() as client:
+        queue = await open_queue(server)
+        await server.until(lambda: server.presences[-1] == '1 queued | /shooty', "Ming")
+        await settled(client)
+        await server.delete(queue)
+        await server.until(lambda: server.presences[-1].startswith('/shooty | v'), "nobody")
+        before = len(server.requests)
+        await server.join_voice(MING)
+        await server.typed(MING, '$sts')
+        await server.until(lambda: server.visible() and '**ming**' in text_of(server.visible()[-1]),
+                           "still in it")
+        assert server.count(before) == {'POST': 1}          # no edit of a post that is gone
+    async with launch() as client:
+        await settled(client)
+        assert server.presences[-1].startswith('/shooty | v')
+        context = client.contexts.get_context(CHANNEL)
+        assert {user.id for user in context.users} == {MING} and context.current_session_id
+        await open_queue(server, ALEX)
+        await server.until(lambda: server.presences[-1] == '1 queued | /shooty', "a new one")
+
+
+async def test_undoing_keeps_whoever_joined_since(server, launch):
+    """It used to put back the old queue, and dropped everyone in the new one."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        await server.typed(ALEX, '$stplus 1')
+        await server.until(lambda: '**3/5**' in lines(queue), "a guest")
+        await settled(client)
+        panel = await open_panel(server)
+        await server.click(MING, panel, 'b:clear')
+        await server.until(lambda: 'sadge' in text_of(queue), "empty")
+        await react(server, SAM, queue, '👍', '**1/5**')
+        await react(server, MING, queue, '5️⃣', '*ming*, sam')
+        await server.click(MING, panel, 'b:restore')
+        await server.until(lambda: 'alex\\_+1, *ming*, sam' in lines(queue), "everyone")
+        assert '**3**(4)**/5**' in lines(queue)
+        await settled(client)
+
+
+async def test_a_running_game_is_seen_after_joining_with_a_tap(server, launch):
+    """An update used to restart the bot in the middle of a match, because whoever
+    a reaction comes with never hears of a game again."""
+    async with launch() as client:
+        queue = await open_queue(server)
+        await react(server, ALEX, queue, '👍', '**2/5**')
+        client.match_tracker = MatchTracker(client)
+        assert client.count_active_sessions() == 0
+        await server.plays(ALEX, 'VALORANT')
+        await server.until(lambda: client.count_active_sessions() == 1, "they are playing")
+        client.match_tracker = None
 
 
 async def test_people_reacting_at_once_share_an_edit(server, launch):
@@ -456,13 +569,20 @@ async def test_setup_panel_uses_native_pickers(server, launch):
         await server.until(lambda: client.contexts.get_context(CHANNEL).voice_channel_id == VOICE, "voice set")
         await server.click(MING, panel, 'setup:size', ['3'])
         await server.until(lambda: '**1/3**' in lines(queue), "size reaches the queue")
-        _, modal = (await server.click(MING, panel, 'setup:game'))['responses'][0]
-        await server.submit(MING, modal, ['valorant'], message=panel)
-        await server.until(lambda: 'VALORANT' in text_of(panel), "game name")
+        # Nobody has said what it is for, but its name does.
+        assert 'Looks like VALORANT' in str(panel)
+        await server.click(MING, panel, 'setup:plays', ['GYM'])
+        await server.until(lambda: picked(panel, 'setup:plays') == 'GYM', "it is for the gym")
+        assert not client.contexts.get_context(FITNESS).game_name
+        await server.click(MING, panel, 'setup:plays', ['VALORANT'])
+        await server.until(lambda: picked(panel, 'setup:plays') == 'VALORANT', "it is for Valorant")
         await server.click(MING, panel, 'setup:voice', [])
         await server.until(lambda: client.contexts.get_context(CHANNEL).voice_channel_id is None, "voice cleared")
         await settled(client)
         settings = client.db.get_party_state(CHANNEL) and client.contexts.get_context(CHANNEL)
+        assert (settings.party_max_size, settings.game_name, settings.voice_channel_id) == (3, 'VALORANT', None)
+    async with launch() as client:          # a voice channel taken away used to come back
+        settings = client.contexts.get_context(CHANNEL)
         assert (settings.party_max_size, settings.game_name, settings.voice_channel_id) == (3, 'VALORANT', None)
 
 
@@ -667,10 +787,11 @@ async def test_a_recap_is_followed_by_the_rounds_worth_watching(server, played, 
         await server.until(lambda: server.visible()[-1] is not recap, "the rounds")
         post = server.visible()[-1]
         assert 'Rounds to watch: Testmap, won 2-1' in text_of(post)
-        # Rounds 1 and 3 were won without much happening, so they stay out.
-        assert '🔍 **Round 2, attack: Lost from 5v3' in text_of(post)
-        assert 'Round 1' not in text_of(post) and '🏅' not in text_of(post)
-        assert 'round-2.mp4' in media(post) and 'round-1' not in media(post)
+        # Nobody died in round 3, so there is nothing of it to show.
+        assert [line.split(':')[0] for line in text_of(post).split('\n')[1:3]] == [
+            '🏅 **Round 1, attack', '🔍 **Round 2, attack']
+        assert '🔍 **Round 2, attack: Lost from 5v3**' in text_of(post)
+        assert 'round-1.mp4' in media(post) and 'round-2.mp4' in media(post)
         assert post['flags'] & 4096                                         # no notification
         assert str(post['message_reference']['message_id']) == recap['id']
 
@@ -682,6 +803,88 @@ async def test_a_recap_stays_alone_without_ffmpeg_or_a_replay(server, played, mo
         await asyncio.gather(*(await finish(client))._background_tasks)
         assert not server.threads
         assert list(map(is_recap, server.visible())) == [True] * 2
+
+
+def queues_led_to_matches(db, channel, evenings, hours, earlier=0):
+    """Ming and Alex queued in a channel on that many evenings, and played together
+    so long after it."""
+    for k in range(evenings):
+        start = datetime.now(timezone.utc) - timedelta(days=30 + 1.2 * k, hours=earlier)
+        session(db, US, start, start + timedelta(hours=20), channel, f'{channel}-{k}')
+        with db._get_connection() as conn:
+            conn.execute("UPDATE session_participants SET joined_at = ? WHERE session_id = ? AND "
+                         "discord_id = ?", (start.isoformat(), f'{channel}-{k}', ALEX))
+        match(db, US, start + timedelta(hours=hours), name=f'after-{channel}-{k}')
+
+
+@pytest.mark.parametrize('queued_for_it', [True, False])
+async def test_the_gym_and_valorant_keep_out_of_each_others_way(server, launch, monkeypatch, queued_for_it):
+    """In a server where no name and no setting says which channel is for what."""
+    server.channel_name = 'gaming'
+    monkeypatch.setattr(valorant_client, 'get_recent_competitive_updates', AsyncMock(
+        return_value=[{'match_id': 'm1', 'started_at': datetime.now(timezone.utc) - timedelta(minutes=40)}]))
+    played = raw_match(('red', (9, 'red0', 'blue0')))
+    played['metadata']['game_length'] = 2400
+    monkeypatch.setattr(valorant_client, 'get_match_details', AsyncMock(return_value=played))
+    async with launch() as client:
+        for person in US:
+            client.db.create_or_update_user(person.id)
+            client.db.link_valorant_account(person.id, person.name, 'NA1', person.puuid)
+        queues_led_to_matches(client.db, CHANNEL, 12, hours=1)
+        queues_led_to_matches(client.db, FITNESS, 12, hours=6, earlier=8)
+    async with launch() as client:          # what an update finds when it first starts
+        recap_goes_to(monkeypatch, client, None)
+        guild = client.get_guild(GUILD)
+        gym = client.contexts.get_context(FITNESS)
+        gym.current_st_message_id = 5
+        gym.last_active = dict.fromkeys((MING, ALEX), int(time.time()))
+        gym.bot_soloq_user_set = {guild.get_member(MING), guild.get_member(ALEX)}
+        if queued_for_it:
+            await open_queue(server)
+        tracker = client.match_tracker = MatchTracker(client)
+        await server.plays(ALEX, 'VALORANT')
+        await server.until(lambda: guild.get_member(ALEX).activities, "Alex_ plays")
+        await tracker._check_all_servers()
+        recaps = [path for method, path in server.requests if method == 'POST'
+                  and path.endswith('/messages')]
+        assert recaps == [f'/channels/{CHANNEL}/messages'] * queued_for_it
+        asked = {call.args[0] for call in valorant_client.get_recent_competitive_updates.await_args_list}
+        assert asked == ({'Ming'} if queued_for_it else set())
+        assert client.count_active_sessions() == 0      # Ming isn't playing, and the gym can wait
+        started = dm_module.data_manager.get_user(MING).total_sessions
+        assert started == int(queued_for_it)
+        if queued_for_it:
+            context = client.contexts.get_context(CHANNEL)
+            assert client.db.get_session(context.current_session_id)['game_name'] == 'VALORANT'
+        client.match_tracker = None
+
+
+@pytest.mark.parametrize('may_answer', [True, False])
+async def test_a_channel_that_could_be_for_valorant_is_asked_about_once(server, launch, monkeypatch,
+                                                                       may_answer):
+    server.channel_name = 'gaming'
+    if not may_answer:
+        monkeypatch.setattr(discord.Permissions, 'manage_channels', False)
+    async with launch() as client:
+        queues_led_to_matches(client.db, CHANNEL, 2, hours=1)
+    async with launch() as client:
+        state = await server.slash(MING, 'st')
+        await server.until(lambda: len(state['followups']) == 1 + may_answer, "the queue")
+        await settled(client)
+        context = client.contexts.get_context(CHANNEL)
+        assert client.db.get_session(context.current_session_id)['game_name'] is None
+        if may_answer:
+            question = state['followups'][1]
+            assert question['flags'] & 64 and 'What do people queue for here?' in text_of(question)
+            await server.click(MING, question, 'setup:plays', ['VALORANT'])
+            await server.until(lambda: 'Channel setup' in text_of(question), "the rest of it")
+            assert picked(question, 'setup:plays') == 'VALORANT' and context.game_name == 'VALORANT'
+        again = await server.slash(MING, 'st')
+        await server.until(lambda: again['followups'], "another queue")
+        await settled(client)
+        assert len(again['followups']) == 1
+        game = client.db.get_session(context.current_session_id)['game_name']
+        assert game == ('VALORANT' if may_answer else None)
 
 
 @pytest.mark.parametrize('name, where', [('valorant', CHANNEL), ('gaming', None)])

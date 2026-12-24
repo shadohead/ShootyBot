@@ -1,9 +1,10 @@
 """Who makes which round video when: the queue in front of ``replay_worker``.
 
 A few low-priority processes draw side by side. Somebody waiting goes first,
-then a match that has just ended, then filling the library in idle time, and a
-round that is asked for twice is made once. Finished videos go to
-``replay_library``, or for a while to memory when there is no room on the disk.
+then a match that has just ended, then the reel of a night, then filling the library
+in idle time, and a round that is asked for twice is made once. Finished rounds go to
+``replay_library``, or for a while to memory when there is no room on the disk. A reel
+is posted once and not kept.
 
 Belongs to the event loop: only the waiting for processes and files happens
 elsewhere.
@@ -21,14 +22,15 @@ import sys
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Awaitable, Callable, Dict, Hashable, List, NamedTuple, Optional, Set, Tuple
 
 import config
+import reel_video
 import replay_video
 from replay_library import Library, library, title
 from round_replay import Cast, Story
 
-ASKED, RECAP, MATCH, IDLE = range(4)    # who goes first
+ASKED, RECAP, MATCH, REEL, IDLE = range(5)      # who goes first
 SECONDS = replay_video.MAX_SECONDS + 60     # for one video, before its worker is stopped
 REST_SECONDS = 30               # a worker with nothing to do gives its memory back
 MEMORY_BYTES = 16 * 1024 * 1024
@@ -73,9 +75,10 @@ class Worker:
     def alive(self) -> bool:
         return self._process.returncode is None
 
-    async def make(self, replay: dict, story: Story, cast: Cast) -> Optional[Video]:
+    async def make(self, draw: Callable, *of) -> Optional[Video]:
+        """Have it call ``draw(*of, assets)``, which gives a video or None."""
         path = os.path.join(self._folder, "finished.mp4")
-        self._process.stdin.write(pickle.dumps((path, replay, story, cast)))
+        self._process.stdin.write(pickle.dumps((path, draw, of)))
         await self._process.stdin.drain()
         answer = (await self._process.stdout.readline()).decode().strip()
         if answer not in ("full", "rough", "failed"):
@@ -92,9 +95,10 @@ class Worker:
 
 
 class Job:
-    def __init__(self, key: Key, order: int, replay: dict, story: Story, cast: Cast) -> None:
+    def __init__(self, key: Hashable, order: int, draw: Callable, *of) -> None:
         self.key, self.order = key, order
-        self.replay, self.story, self.cast = replay, story, cast
+        self.draw, self.of = draw, of
+        self.kept = True                        # in the library, under its key
         self.priority = IDLE
         self.used: Optional[float] = None       # None is now
         self.waiters = 0
@@ -108,7 +112,7 @@ class Studio:
         self.workers = workers or worker_count()
         self._start = start
         self._order = itertools.count()
-        self._jobs: Dict[Key, Job] = {}         # waiting or being made
+        self._jobs: Dict[Hashable, Job] = {}    # waiting or being made
         self._waiting: List[Job] = []
         self._running: Set[asyncio.Task] = set()
         self._free: List[Tuple[Worker, asyncio.TimerHandle]] = []
@@ -153,11 +157,25 @@ class Studio:
 
         job = self._jobs.get(key)
         if job is None:
-            job = self._jobs[key] = Job(key, next(self._order), replay, story, cast)
+            job = Job(key, next(self._order), replay_video.render_round, replay, story, cast)
             job.used = used
-            self._waiting.append(job)
         elif job.used is not None:
             job.used = None if used is None else max(used, job.used)
+        return await self._wanted(job, priority)
+
+    async def reel(self, clips: reel_video.Clips) -> Optional[bytes]:
+        """The moments of a night as one MP4, or None when it can't be made."""
+        if not replay_video.available():
+            return None
+        job = Job(object(), next(self._order), reel_video.render_reel, clips)
+        job.kept = False
+        return await self._wanted(job, REEL)
+
+    async def _wanted(self, job: Job, priority: int) -> Optional[bytes]:
+        """Wait for a job, which joins the queue if it isn't in it yet."""
+        if job.key not in self._jobs:
+            self._jobs[job.key] = job
+            self._waiting.append(job)
         job.priority = min(job.priority, priority)
         job.waiters += 1
         self._dispatch()
@@ -167,7 +185,7 @@ class Studio:
             job.waiters -= 1
             if not job.waiters and job in self._waiting:    # nobody wants it any more
                 self._waiting.remove(job)
-                del self._jobs[key]
+                del self._jobs[job.key]
 
     # --- making -----------------------------------------------------------
 
@@ -190,7 +208,7 @@ class Studio:
         try:
             worker = self._rested() or await self._start(
                 await self._on_disk(self.library.workspace))
-            video = await asyncio.wait_for(worker.make(job.replay, job.story, job.cast), SECONDS)
+            video = await asyncio.wait_for(worker.make(job.draw, *job.of), SECONDS)
             if video:
                 data, kept = await self._on_disk(self._keep, job, video)
                 if not kept:
@@ -198,9 +216,9 @@ class Studio:
             self._rest(worker)
             worker = None
         except asyncio.TimeoutError:
-            logging.error("A round video took longer than %d s and was stopped", SECONDS)
+            logging.error("A video took longer than %d s and was stopped", SECONDS)
         except Exception:
-            logging.exception("Making a round video failed")
+            logging.exception("Making a video failed")
         finally:
             if self._jobs.get(job.key) is job:
                 del self._jobs[job.key]
@@ -210,9 +228,9 @@ class Studio:
                 self._send_away(worker)
 
     def _keep(self, job: Job, video: Video) -> Tuple[bytes, bool]:
-        """Runs in a thread."""
-        return (Path(video.path).read_bytes(),
-                self.library.add(*job.key, video.path, job.used, video.rough))
+        """Runs in a thread. Says whether that is all there is to do."""
+        return (Path(video.path).read_bytes(), not job.kept
+                or self.library.add(*job.key, video.path, job.used, video.rough))
 
     def _remember(self, key: Key, data: bytes) -> None:
         self._memory[key] = data

@@ -9,17 +9,22 @@ whole wins. That way they change from match to match, and a quiet game still end
 in something that player really did.
 
 The first one is never about something bad. The second may tease (``Rule.tease``).
+A record the match broke (``records``) comes before all of that: a best takes the
+first place and a worst the second.
 
 No Discord, network or database here, and of the drawing only how wide a text is.
 """
 
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from types import MappingProxyType
+from typing import (Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional,
+                    Tuple)
 
 from award_player import Found, Player, Words
-from award_rules import ANY_SQUAD, ANYBODY, KIND, PERSONAL, RULES, SQUAD_RULES, Rule
+from award_rules import ANY_SQUAD, ANYBODY, PERSONAL, RULES, SQUAD_RULES, Rule, alike
 from award_squad import Squad
 from match_facts import Facts
+from records import Broken
 from replay_chart import _font
 
 LEAD_BONUS = 0.25               # for being the only one with the best number
@@ -45,6 +50,15 @@ def _fitting(words: Words) -> str:
 
 def _award(rule: Rule, words: Words, agent: str = "") -> Award:
     return Award(rule.key, rule.title.format(agent=agent), _fitting(words), rule.mark)
+
+
+def _of_record(broken: Broken) -> Award:
+    return Award(broken.key, broken.title, _fitting(broken.words), broken.mark)
+
+
+def _different(one: Award, other: Award) -> bool:
+    """Whether two for the same player are about different things."""
+    return one.text != other.text and not alike(one.key, other.key)
 
 
 def _counted(facts: Facts, rules: Iterable[Rule], who: Dict[Any, Any]
@@ -111,49 +125,52 @@ Accolades = Dict[Optional[int], Tuple[Award, ...]]
 
 
 def accolades(facts: Facts, team: str, squad: List[int], who: Callable[[int], str],
-              started: Optional[datetime] = None) -> Accolades:
+              started: Optional[datetime] = None,
+              records: Mapping[Optional[int], Broken] = MappingProxyType({})) -> Accolades:
     """Up to ``EACH`` for each of ``squad``, by index in the replay, and under None for
     the whole ``team``. No two are the same while there is anything else to say, and
-    one player's are about different things. ``who`` names a player, and ``started``
-    is when the match began, on the clock the bot goes by. Everybody gets something,
-    unless there were no rounds. When not every kill is known, only the scoreboard
-    has something to say.
+    one player's are about different things. ``who`` names a player, ``started`` is
+    when the match began, on the clock the bot goes by, and ``records`` are those it
+    broke. Everybody gets something, unless there were no rounds. When not every kill
+    is known, only the scoreboard has something to say.
     """
     if not facts.rounds:
         return {}
     players = {i: Player(facts, i, who) for i in squad[:8]}
     offers = _offers(facts, players) + (_personal(players) if facts.complete else [])
-    first = _hand_out(offer.to for offer in offers if not offer.tease)
+    best = {i: _of_record(records[i]) for i in players if i in records and not records[i].tease}
+    worst = {i: _of_record(records[i]) for i in players if i in records and records[i].tease}
+    first = {**best, **_hand_out([one for one in offer.to if one[1] not in best]
+                                 for offer in offers if not offer.tease)}
     # Nobody goes home with less, even if it is with the same as somebody else.
     anybody = {i: [_award(rule, found[1]) for rule in ANYBODY for found in [rule.find(p)] if found]
                for i, p in players.items()}
     for i in players:
         first.setdefault(i, anybody[i][0])
     gone = {award.key for award in first.values()}
-
-    def another(i: int, award: Award) -> bool:
-        had = first[i]
-        return (award.text != had.text
-                and KIND.get(award.key, award.key) != KIND.get(had.key, had.key))
-    second = _hand_out([one for one in offer.to if one[2].key not in gone and another(*one[1:])]
-                       for offer in offers)
+    second = {**worst, **_hand_out(
+        [(worth, i, award) for worth, i, award in offer.to
+         if award.key not in gone and i not in worst and _different(first[i], award)]
+        for offer in offers)}
     for i in players:
-        spare = next((award for award in anybody[i] if another(i, award)), None)
+        spare = next((award for award in anybody[i] if _different(first[i], award)), None)
         if i not in second and spare:
             second[i] = spare
-    return {None: _of_the_squad(Squad(facts, team, who, started)),
+    return {None: _of_the_squad(Squad(facts, team, who, started), records.get(None)),
             **{i: (first[i], second[i]) if i in second else (first[i],) for i in players}}
 
 
-def _of_the_squad(squad: Squad) -> Tuple[Award, ...]:
-    """What stands out most about the whole squad. Like a player's, the first one is
-    never about something bad, so only one can be."""
+def _of_the_squad(squad: Squad, record: Optional[Broken] = None) -> Tuple[Award, ...]:
+    """A record, and what stands out most about the whole squad. Like a player's, the
+    first one is never about something bad, so only one can be."""
     found = [(rule.strength(told[None][0], squad.facts.rounds), rule, told[None][1])
              for rule, told in _counted(squad.facts, SQUAD_RULES, {None: squad}) if told]
     # The best first, and before it whatever is best without teasing.
-    ranked = sorted((one for one in found if one[0] >= 0 or not one[1].tease), key=lambda one: -one[0])
-    first = next((one for one in ranked if not one[1].tease), None)
-    given = [_award(rule, words) for _, rule, words in ([first] if first else [])
-             + [one for one in ranked if one is not first]]
-    together = _award(ANY_SQUAD, ANY_SQUAD.find(squad)[1])
-    return tuple(given + [together] if first else [together] + given)[:EACH]
+    ranked = [(record.tease, _of_record(record))] if record else []
+    ranked += [(rule.tease, _award(rule, words))
+               for strength, rule, words in sorted(found, key=lambda one: -one[0])
+               if strength >= 0 or not rule.tease]
+    ranked.append((False, _award(ANY_SQUAD, ANY_SQUAD.find(squad)[1])))
+    first = next(award for tease, award in ranked if not tease)
+    others = [award for _, award in ranked if _different(first, award)]
+    return (first, *others)[:EACH]

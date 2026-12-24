@@ -66,44 +66,23 @@ class TestHealthCheckTask:
 class TestCountActiveSessions:
     """Test the active-session counter used to defer auto-updates"""
 
-    def _ctx(self, session_id=None, soloq=None, fullstack=None):
-        c = Mock()
-        c.current_session_id = session_id
-        c.bot_soloq_user_set = soloq if soloq is not None else set()
-        c.bot_fullstack_user_set = fullstack if fullstack is not None else set()
-        return c
-
-    def test_without_tracker_counts_channels_with_members(self):
+    @pytest.fixture
+    def bot(self):
+        """Channels 1 and 2 are for Valorant and have somebody in their queue."""
         bot = ShootyBot()
-        with patch('bot.context_manager') as mock_cm:
-            mock_cm.contexts.items.return_value = [
-                (1, self._ctx()),                       # idle -> not counted
-                (2, self._ctx(session_id="s1")),        # session id but NO members -> not counted
-                (3, self._ctx(soloq={Mock()})),         # has queued members -> counted
-                (4, self._ctx(fullstack={Mock()})),     # has queued members -> counted
-            ]
-            assert bot.count_active_sessions() == 2
+        queues = [(Mock(id=1), Mock(users={'a'})), (Mock(id=2), Mock(users={'b'}))]
+        with patch.object(ShootyBot, 'guilds', ['server']), \
+                patch('bot.channel_games', Mock(queues=lambda guild: queues)):
+            yield bot
 
-    def test_with_tracker_counts_only_stacks_in_progress(self):
+    def test_without_tracker_counts_every_queue(self, bot):
+        assert bot.count_active_sessions() == 2
+
+    def test_with_tracker_counts_only_stacks_in_progress(self, bot):
         """A queue that never started playing must not wedge the update guard."""
-        bot = ShootyBot()
         bot.match_tracker = Mock()
-        bot.match_tracker.is_stack_in_progress.side_effect = lambda cid, users: cid == 3
-        with patch('bot.context_manager') as mock_cm:
-            mock_cm.contexts.items.return_value = [
-                (1, self._ctx()),                       # idle -> never asked
-                (2, self._ctx(soloq={Mock()})),         # queued, abandoned -> not counted
-                (3, self._ctx(fullstack={Mock()})),     # queued and playing -> counted
-            ]
-            assert bot.count_active_sessions() == 1
-        asked = [c.args[0] for c in bot.match_tracker.is_stack_in_progress.call_args_list]
-        assert asked == [2, 3]
-
-    def test_zero_when_all_idle(self):
-        bot = ShootyBot()
-        with patch('bot.context_manager') as mock_cm:
-            mock_cm.contexts.items.return_value = [(1, self._ctx()), (2, self._ctx())]
-            assert bot.count_active_sessions() == 0
+        bot.match_tracker.is_stack_in_progress.side_effect = lambda channel_id, users: users == {'b'}
+        assert bot.count_active_sessions() == 1
 
 
 class TestStorageMonitoring:
@@ -140,9 +119,10 @@ class TestSetupLogging:
 
 
 COGS = ["commands.session_commands", "commands.party_commands", "commands.admin_commands",
-        "commands.menu_commands", "handlers.reaction_handler", "handlers.schedule",
-        "handlers.queue_controls", "handlers.history_sync", "handlers.replay_jobs",
-        "handlers.presence_recorder", "handlers.live_matches"]
+        "commands.menu_commands", "commands.faceoff_commands", "handlers.reaction_handler",
+        "handlers.schedule", "handlers.queue_controls", "handlers.history_sync",
+        "handlers.replay_jobs", "handlers.year_recaps", "handlers.presence_recorder",
+        "handlers.live_matches"]
 
 
 class TestCogLoading:
@@ -304,52 +284,49 @@ class TestMatchTracker:
 
 
 class TestStatusUpdate:
-    """Test bot status updates"""
+    """What the bot's status says about the queues"""
 
-    @pytest.mark.asyncio
-    async def test_update_status_with_queued_users(self):
-        """Test that status updates with queue count"""
-        bot = ShootyBot()
-
-        # Mock context manager with queued users
-        mock_context = MagicMock()
-        mock_context.get_unique_user_count.return_value = 5
-        mock_context.get_party_max_size.return_value = 5
-        mock_context.get_voice_channel_user_count.return_value = 0
-
-        with patch('bot.context_manager') as mock_cm:
-            mock_cm.contexts.values.return_value = [mock_context]
-
+    @pytest.fixture
+    def says(self):
+        """The status line, for queues of [user ids], [guests by user id], [people in
+        voice], [voice channel], whether they are open."""
+        async def _says(*queues):
+            contexts = {}
+            for i, (users, guests, voice, voice_channel, is_open) in enumerate(queues, 1):
+                contexts[i] = Mock(users=[Mock(id=user) for user in users], voice_channel_id=voice_channel)
+                contexts[i].get_plus_ones.side_effect = lambda user, guests=guests: guests.get(user.id, 0)
+                contexts[i].get_voice_channel_user_count.return_value = voice
+                contexts[i].is_open.return_value = is_open
+            bot = ShootyBot()
             bot.change_presence = AsyncMock()
+            # The bot was thrown out of the server with channel 9.
+            bot.get_channel = lambda channel_id: None if channel_id == 9 else 'channel'
+            with patch('bot.context_manager', Mock(contexts=contexts)):
+                await bot.update_status_with_queue_count()
+            return bot.change_presence.call_args[1]['activity'].name
+        return _says
 
-            await bot.update_status_with_queue_count()
+    async def test_everyone_counts_once(self, says):
+        assert await says(([1, 2], {}, 0, None, True), ([2, 3], {}, 0, None, True)) == \
+            '3 queued | /shooty'
 
-            # Should update presence with queue count
-            assert bot.change_presence.called
-            activity = bot.change_presence.call_args[1]['activity']
-            assert '5 queued' in activity.name
+    async def test_guests_count_with_whoever_brings_them(self, says):
+        assert await says(([1, 2], {1: 2}, 0, None, True), ([1], {1: 1}, 0, None, True)) == \
+            '4 queued | /shooty'
 
-    @pytest.mark.asyncio
-    async def test_update_status_with_voice_users(self):
-        """Test that status includes voice chat count"""
-        bot = ShootyBot()
+    async def test_a_queue_that_is_no_longer_open_does_not_count(self, says):
+        assert await says(([1, 2, 3, 4], {}, 0, None, False), ([5], {}, 0, None, True)) == \
+            '1 queued | /shooty'
+        assert (await says(([1], {}, 0, None, False))).startswith('/shooty | v')
 
-        mock_context = MagicMock()
-        mock_context.get_unique_user_count.return_value = 0
-        mock_context.get_party_max_size.return_value = 5
-        mock_context.get_voice_channel_user_count.return_value = 3
+    async def test_a_voice_channel_counts_once(self, says):
+        assert await says(([1], {}, 3, 7, True), ([], {}, 3, 7, False), ([], {}, 1, 8, False)) == \
+            '1 queued, 4 in voice | /shooty'
+        assert await says(([], {}, 3, 7, False)) == '3 in voice | /shooty'
 
-        with patch('bot.context_manager') as mock_cm:
-            mock_cm.contexts.values.return_value = [mock_context]
-
-            bot.change_presence = AsyncMock()
-
-            await bot.update_status_with_queue_count()
-
-            # Should update presence with voice count
-            assert bot.change_presence.called
-            activity = bot.change_presence.call_args[1]['activity']
-            assert '3 in voice' in activity.name
+    async def test_a_channel_the_bot_cannot_see_does_not_count(self, says):
+        others = [([], {}, 0, None, False)] * 8
+        assert (await says(*others, ([1, 2], {}, 0, None, True))).startswith('/shooty | v')
 
 
 class TestMessageHandling:

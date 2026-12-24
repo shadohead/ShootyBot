@@ -24,12 +24,14 @@ import replay_store
 import sessions
 from coach_recap import Note
 from database import database_manager
+from faceoff import NIGHT
 from match_card import described, printable
 from match_squad import someone_to_link
-from menu import MenuButton, Place
+from menu import FaceoffButton, MenuButton, Place
 from player_card import Gallery
 from player_view import Built, _drawn, _picture, linked_members
 from recap_message import galleries
+from replay_assets import assets
 from replay_posts import rounds_button, rounds_link
 from replay_view import _card, _plain
 from session_card import Entry, day, render_session, render_sessions
@@ -166,8 +168,8 @@ def _look_up(night: Played, updates: Updates) -> _Found:
         puuid = rows[0]["puuid"]
         player = coach_recap.saved_player(user, puuid)
         name = next((a["username"] for a in player.data.accounts if a.get("puuid") == puuid), None)
-        members.append(sessions.member(user, puuid, name, rows, player.games)._replace(
-            climb=_climb(rows, player.games, replays, updates)))
+        members.append(sessions.member(user, puuid, name, rows, player.games, assets.agent_role)
+                       ._replace(climb=_climb(rows, player.games, replays, updates)))
         playing[puuid] = player, {(r["puuid"], r["match_id"]) for r in rows}
 
     others = sessions.teammates(matches, replays)
@@ -209,8 +211,10 @@ def _in_words(night: Night, names: Dict[str, str], notes: Dict[str, Sequence]) -
     texts = ["\n".join(lines)]
     for m in night.members:
         numbers = f"{m.line.kills}/{m.line.deaths}/{m.line.assists}, {m.line.acs} ACS"
-        if m.usual:
-            numbers += f" (usually {m.usual.acs})"
+        for way, words in ((1, "above"), (-1, "below")):
+            stats = [key.upper() for key, moved in m.moved if moved == way]
+            if stats:
+                numbers += f", {' and '.join(stats)} far {words} their usual"
         if m.games < len(night.games):
             numbers += f", {m.games} of {len(night.games)} games"
         if m.climb:
@@ -270,14 +274,15 @@ async def build_night(key: str, guild: Optional[discord.Guild], client: discord.
     buttons = await asyncio.to_thread(_rounds, night, guild)
     items += [discord.ui.ActionRow(*buttons[k:k + 5]) for k in range(0, len(buttons), 5)]
     if page is None:
-        more = [MenuButton()]
+        more = [MenuButton(), FaceoffButton(NIGHT, played.last)]
         if any(m.user is None for m in night.members) and await asyncio.to_thread(
                 someone_to_link, guild, played.players):
             more.append(LinkButton(discord.ButtonStyle.secondary))
         items.append(discord.ui.ActionRow(*more))
     else:
         items.append(discord.ui.ActionRow(
-            SessionsButton(page, label="All sessions", emoji="↩️")))
+            SessionsButton(page, label="All sessions", emoji="↩️"),
+            FaceoffButton(NIGHT, played.last)))
     view = _card(*items)
     view.place = Place('sessions', state=played.last)
     return view, files

@@ -36,10 +36,10 @@ _MATCH = re.compile(r"[\w-]{1,48}")
 
 @lru_cache(maxsize=1)
 def fingerprint() -> str:
-    """Changes with any file that takes part in making a video: everything of
-    ours that the worker imports, however indirectly. ``config`` is settings."""
+    """Changes with any file that takes part in making a round's video: everything of
+    ours that is imported for it, however indirectly. ``config`` is settings."""
     here = Path(__file__).resolve().parent
-    found, left = {}, ["replay_worker"]
+    found, left = {}, ["replay_worker", "replay_video"]
     while left:
         name = left.pop()
         path = here / f"{name}.py"

@@ -1,10 +1,10 @@
-"""Makes round videos in a process of its own, for ``replay_studio``.
+"""Makes videos in a process of its own, for ``replay_studio``.
 
 Drawing keeps one core busy and holds the interpreter's lock, so in the bot it
 would slow everything else down and only ever use that one core. This script
 knows nothing of Discord or the database: it is started with a folder to work
-in, reads jobs from its input and answers each with one line, ``full``,
-``rough`` (a sound or picture could not be fetched) or ``failed``.
+in, reads from its input what to call for each video, and answers with one line,
+``full``, ``rough`` (a sound or picture could not be fetched) or ``failed``.
 
 When its input closes, the bot is done with it or gone, however it went. Then
 it clears its folder and stops at once, ``ffmpeg`` included.
@@ -44,12 +44,11 @@ def main(folder: str) -> None:
     inbox: queue.SimpleQueue = queue.SimpleQueue()
     threading.Thread(target=_listen, args=(jobs, inbox, folder), daemon=True).start()
 
-    import replay_video
     from replay_assets import assets
     while True:
-        path, replay, story, cast = inbox.get()
+        path, draw, of = inbox.get()
         assets.missed = False
-        video = replay_video.render_round(replay, story, cast, assets)
+        video = draw(*of, assets)
         if video:
             with open(path, "wb") as file:
                 file.write(video.getbuffer())

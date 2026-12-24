@@ -14,6 +14,7 @@ lives in its components' custom ids, so it survives restarts. Unlike a stats
 card it belongs to the channel: whoever uses a control moves it for everyone.
 """
 
+import asyncio
 from io import BytesIO
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -23,7 +24,8 @@ import replay_chart
 import replay_video
 from database import database_manager
 from replay_studio import studio
-from round_replay import Cast, Story, key_rounds, stories
+from round_picks import retold
+from round_replay import Cast, Story, key_rounds
 from trend_view import _ACCENT, post, show
 from utils import log_error, plain as _plain
 from valorant_client import valorant_client
@@ -103,7 +105,7 @@ async def _tell(match_id: str, guild: Optional[discord.Guild], client: discord.C
     if replay is None:
         return None
     cast = cast_for(replay, guild, client)
-    return replay, cast, stories(replay, cast)
+    return replay, cast, await asyncio.to_thread(retold, replay, cast)
 
 
 async def _play(match_id: str, replay: dict, cast: Cast, story: Story, making: bool

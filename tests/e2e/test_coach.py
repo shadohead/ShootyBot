@@ -12,8 +12,9 @@ import pytest
 import coach_store
 import coach_view
 import data_manager as dm_module
+import replay_store
 from round_replay import build
-from tests import seasons
+from tests import deaths, seasons
 from tests.e2e.fake_discord import CHANNEL, text_of, walk
 from tests.e2e.test_queue import (ALEX, MING, launch, media, server,  # noqa: F401
                                   slow_video, videos)
@@ -118,8 +119,8 @@ def watching(coached, videos, monkeypatch):                                 # no
     return coached
 
 
-async def my_review(server, client, who=MING):                              # noqa: F811
-    sent = await client.get_channel(CHANNEL).send('recap', view=old_buttons('m119'))
+async def my_review(server, client, who=MING, match_id='m119'):             # noqa: F811
+    sent = await client.get_channel(CHANNEL).send('recap', view=old_buttons(match_id))
     state = await server.click(who, server.messages[sent.id], 'shooty:review')
     await server.until(lambda: state['followups'], "the review")
     return state['followups'][0]
@@ -262,3 +263,92 @@ async def test_a_review_from_before_a_restart_still_plays(server, watching):    
         await server.click(MING, mine, 'coach:watch:m119:2')
         await server.until(lambda: 'round-2.mp4' in media(mine), "round 2")
         assert files_on(server, mine) == ['coach.png', 'round-2.mp4'] and not server.rejections
+
+
+# --- Where somebody keeps dying ---------------------------------------------------
+
+@pytest.fixture
+def dying(watching, monkeypatch):
+    """``watching``, with a map on which Ming dies in one place in almost every game."""
+    @contextlib.asynccontextmanager
+    async def run():
+        async with watching() as client:
+            deaths.stand_in(monkeypatch, client.db)
+            monkeypatch.setattr('maps_view.database_manager', client.db)
+            if not replay_store.ranked_on(client.db, deaths.MAP):
+                deaths.play(client.db, MING, 14, puuid='red0', deaths=2)
+            valorant_client.get_replay.side_effect = (
+                lambda match_id: replay_store.load(client.db, match_id))
+            yield client
+    return run
+
+
+def watch_ids(message):
+    return [c['custom_id'] for c in walk(message['components'])
+            if (c.get('custom_id') or '').startswith(('shooty:coach:watch', 'shooty:coach:hide'))]
+
+
+async def test_a_review_shows_where_its_player_keeps_dying(server, watching, dying):       # noqa: F811
+    async with dying() as client:
+        mine = await my_review(server, client, match_id='d13')
+        assert private(mine) and 'Keeps dying in A Corner' in text_of(mine)
+        both = ['coach.png', 'deaths.jpg']
+        assert files_on(server, mine) == both
+        before, drawn = without_ids(mine), watching.pictures.await_count
+
+        # A round of the habit plays inside the review, and both pictures stay the
+        # uploads that they are.
+        last = watch_ids(mine)[-1]
+        await server.click(MING, mine, last.replace('shooty:', ''))
+        await server.until(lambda: '.mp4' in media(mine), "the round")
+        assert files_on(server, mine) == [*both, f"round-{last.split(':')[4]}.mp4"]
+        assert watch_ids(mine)[-1] == last.replace('watch', 'hide')
+        await server.click(MING, mine, watch_ids(mine)[-1].replace('shooty:', ''))
+        await server.until(lambda: '.mp4' not in media(mine), "the review alone")
+        assert files_on(server, mine) == both and without_ids(mine) == before
+        assert watching.pictures.await_count == drawn and not server.rejections
+
+
+async def test_a_round_of_another_match_in_a_posted_review(server, dying):       # noqa: F811
+    async with dying() as client:
+        # In the last game nothing happened there, so the rounds are of the one before.
+        deaths.play(client.db, MING, 1, puuid='red0', first=14, fights=0)
+        mine = await my_review(server, client, match_id='d14')
+        assert 'Not once this game' in text_of(mine)
+        other = watch_ids(mine)[-1]
+        assert other.split(':')[3] == 'd13'
+        posts = len(server.visible())
+        await server.click(MING, mine, 'shooty:post')
+        await server.until(lambda: len(server.visible()) > posts, "the posted review")
+        posted = server.visible()[-1]
+        before = json.dumps(posted)
+        for who in (ALEX, MING):
+            state = await server.click(who, posted, other.replace('shooty:', ''))
+            await server.until(lambda: state['followups'], "a review of their own")
+            copy = state['followups'][0]
+            # Still the review of the last game, with the round of the other one in it.
+            assert private(copy) and 'Not once this game' in text_of(copy)
+            assert files_on(server, copy)[:2] == ['coach.png', 'deaths.jpg'] and '.mp4' in media(copy)
+        assert json.dumps(posted) == before and not server.rejections
+
+
+async def test_the_page_about_their_maps(server, dying):                         # noqa: F811
+    async with dying() as client:
+        mine = await my_review(server, client, match_id='d13')
+        await server.click(MING, mine, 'menu:to', ['maps'])
+        await server.until(lambda: 'Ming on Testmap' in text_of(mine), "their maps")
+        assert files_on(server, mine) == ['deaths.jpg'] and len(watch_ids(mine)) == 3
+        first = watch_ids(mine)[0]
+    async with dying():                                     # also after a restart
+        await server.click(MING, mine, first.replace('shooty:', ''))
+        await server.until(lambda: '.mp4' in media(mine), "the round")
+        assert 'deaths.jpg' in files_on(server, mine) and 'Ming on Testmap' in text_of(mine)
+        await server.click(MING, mine, 'maps:pick', [deaths.MAP])
+        await server.until(lambda: '.mp4' not in media(mine), "the page again")
+        posts = len(server.visible())
+        await server.click(MING, mine, 'shooty:post')
+        await server.until(lambda: len(server.visible()) > posts, "the posted page")
+        posted = server.visible()[-1]
+        assert 'Ming on Testmap' in text_of(posted) and not watch_ids(posted)
+        assert files_on(server, posted) == ['deaths.jpg'] and 'maps:pick' not in str(posted)
+        assert len(server.visible()) == posts + 1 and not server.rejections

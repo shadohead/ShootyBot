@@ -18,12 +18,12 @@ import live_game
 import live_store
 import live_view
 import map_brief
+from channel_game import channel_games
 from config import MAP_BRIEFS
-from context_manager import context_manager
 from database import database_manager
 from live_store import Live
 from match_squad import MIN_SQUAD
-from recap_posts import _valorant_channels, channels_for
+from recap_posts import channels_for
 from utils import SEND_ERRORS, log_error, once, parse_henrik_timestamp
 from valorant_client import valorant_client
 
@@ -35,8 +35,7 @@ FETCH_SECONDS = 10          # for what isn't saved yet about a map
 
 def _queues(guild: discord.Guild) -> List[Any]:
     """The open queues for Valorant. Nothing else here asks what a queue is for."""
-    ours = {channel.id for channel in _valorant_channels(guild)[0]}
-    return [context for channel, context in context_manager.open_queues(guild) if channel.id in ours]
+    return [context for _, context in channel_games.queues(guild)]
 
 
 def _around(member: discord.Member) -> List[discord.Member]:
