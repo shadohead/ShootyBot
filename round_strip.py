@@ -99,13 +99,13 @@ def _tile(image, d, x: float, y: float, wide: float, tall: int, won, ending: str
 ROW, BETWEEN = 60, 12           # how tall a row is, and the space to the next one
 LABEL = 150                     # what is in front of its rounds: "Overtime" and some air
 APART = 6                       # between two rounds
-WIDE = 56                       # the narrowest round when all of them share a row
+WIDE = 36                       # the narrowest round when all of them share a row
 HALF = 12                       # rounds in one, so that they are as wide in every match
 
 
 def _places(d, played: Flow, inner: float) -> Tuple[List[Tuple[Part, float, float, int]], float]:
     """(part, where its label starts, where its rounds start, its row) for each part,
-    and from one round to the next. A short match like a swiftplay goes in one row."""
+    and from one round to the next. A match goes in one row when it is as short as a swiftplay."""
     parts, start = played.parts, d.look.margin
     labels = [d.look.wide(d, part.name or "Rounds", SMALL) + 16 for part in parts]
     step = (inner - sum(labels) - 24 * (len(parts) - 1)) / len(played.results)

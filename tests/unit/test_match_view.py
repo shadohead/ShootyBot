@@ -97,9 +97,9 @@ async def test_the_recap_is_a_headline_its_pictures_and_buttons(ranks):
     assert [item.media.url for item in recap_pictures(parts)] == [
         f'attachment://{f.filename}' for f in files] == [
         f'attachment://match-{n + 1}.jpg' for n in range(len(pictures))]
-    for file in files:
+    for file, wide in zip(files, (1080, 1620, 1620)):
         image = Image.open(file.fp)
-        assert image.format == 'JPEG' and image.width == 1620 and image.height <= 945
+        assert image.format == 'JPEG' and image.width == wide and image.height <= 945
     words = '\n'.join(item.description for item in recap_pictures(parts))
     assert words.startswith('Victory 13-3 on Testmap, Competitive · 27 min\n')
     assert 'Ming (Jett): ' in words and 'riot-red4' in words and 'The whole squad: ' in words

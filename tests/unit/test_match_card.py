@@ -19,7 +19,7 @@ from canvas import Canvas, Look, real
 from card_art import Art
 from coach_recap import Note
 from match_awards import accolades
-from match_card import (PAD, SHOWN, SMALL, TALLEST, WIDTH, Scene, Table, in_words, names_from, panels,
+from match_card import (NARROW, PAD, SHOWN, SMALL, TALLEST, WIDTH, Scene, Table, in_words, names_from, panels,
                         printable, render_card)
 from match_facts import Facts, flow, support, together
 from match_page import VIEWS, Page, render_view
@@ -109,8 +109,8 @@ def test_every_match_can_be_drawn(name, art):
     page = telling(MATCHES[name](), art)
     cut = card(page)
     assert [list(panel.blocks) for panel in cut] == [[0], [1], [2]]
-    for panel, image in zip(cut, pictures(page)):
-        assert image.width == real(WIDTH) and real(300) < image.height <= real(TALLEST)
+    for panel, image, wide in zip(cut, pictures(page), (NARROW, WIDTH, WIDTH)):
+        assert image.width == real(wide) and real(300) < image.height <= real(TALLEST)
         assert len(panel.picture) < 500_000
     for view in VIEWS:
         drawn = Image.open(render_view(view, page))
@@ -134,7 +134,8 @@ def test_a_card_is_never_too_tall_to_be_shown_at_full_width():
         for promoted in ({}, dict.fromkeys(who, "Ascendant 3")):
             cut = pictures(page, dict.fromkeys(who, lines), promoted)
             assert len(cut) == 3
-            assert all(im.width / im.height >= SHOWN[0] / SHOWN[1] for im in cut), (loud, promoted)
+            assert all(im.width / im.height >= SHOWN[0] / SHOWN[1] for im in cut[1:]), (loud, promoted)
+            assert cut[0].width == real(NARROW) and cut[0].height <= real(TALLEST)
 
 
 def arranged(notes, promoted=None, room=500):
@@ -256,6 +257,24 @@ def test_a_squad_of_any_size_has_its_highlights(monkeypatch, squad, stack):
         # Only those who queued together are a stack.
         assert all(word in drawn for word in (stack if party else "Team").split())
         assert ("Team" in drawn) == (not party or squad == 1)
+
+
+@pytest.mark.parametrize("name", ["Bo", "Bohe Losez", "WanderingMammoth", "W" * 12])
+def test_the_best_player_is_named_as_the_mvp(monkeypatch, name):
+    page = telling(game("rb" * 12 + "bb"))
+    page.names[page.ours[0]] = name
+    told = scene(page)
+    check_words(monkeypatch, lambda: render_card(told))
+    texts = written(monkeypatch, lambda: render_card(told))
+    tag = next(k for k, text in enumerate(texts) if text.words == "MVP")
+    assert texts[tag + 1].words == name and texts[tag + 1].picture is texts[0].picture
+    assert f"MVP: {name} ({page.facts.agent[page.ours[0]]})" in in_words(told)[0]
+
+
+def test_nobody_is_the_mvp_without_a_scoreboard(monkeypatch):
+    page = telling(no_numbers(game("rrb")))
+    texts = written(monkeypatch, lambda: card(page))
+    assert "MVP" not in {text.words for text in texts} and "MVP" not in in_words(scene(page))[0]
 
 
 def test_a_card_does_without_accolades():
@@ -439,9 +458,9 @@ def test_a_recap_is_drawn_with_the_look_of_its_canvas(monkeypatch):
     for picture in (picture.convert("RGB") for picture in pictures(page)):
         near = picture.getpixel((5, picture.height - 5))
         assert max(abs(a - b) for a, b in zip(near, Other.ground)) < 6
-    # The rounds, the rows with a bar each, and the tiles with a line around the squad's.
+    # The rounds, the MVP's name and tag, the rows with a bar each, and the tiles with a line around the squad's.
     assert {kind: Other.boxes.count(kind) for kind in Other.boxes} == {
-        "round": 6, "row": 5, "bar": 5, "tile": 5 + 2}
+        "round": 6 + 1, "row": 5, "bar": 5 + 1, "tile": 5 + 2}
     assert Other.faces == [page.facts.agent[i] for i in page.ours]
     assert {"TESTMAP", "VICTORY", "KAST", "Openings", "Highlights"} <= set(Other.headings)
 
@@ -538,17 +557,17 @@ def test_pictures_nobody_could_fetch_are_done_without():
             return lambda *_: None
     page = telling(game("rrb"), art=False)
     page.art.fetch(Down())
-    assert page.art.splash is None and pictures(page)[0].width == real(WIDTH)
+    assert page.art.splash is None and pictures(page)[0].width == real(NARROW)
 
 
 def test_the_painting_and_the_portrait_are_on_the_card():
     page = telling(game("rrb"))
     with_art = pictures(page)[0].convert("RGB")
     without = pictures(telling(game("rrb"), art=False))[0].convert("RGB")
-    corner = real((WIDTH - 60, 40))
+    corner = real((NARROW - 20, 40))
     near = [abs(a - b) for a, b in zip(without.getpixel(corner), Look.ground)]
     assert max(near) < 6 and with_art.getpixel(corner)[1] > without.getpixel(corner)[1] + 10
-    assert with_art.getpixel(real((WIDTH - 190, 120)))[0] > 150
+    assert with_art.getpixel(real((NARROW - 112, 120)))[0] > 150
 
 
 def test_drawing_knows_nothing_of_discord_or_the_network():

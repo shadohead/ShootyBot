@@ -860,7 +860,8 @@ Rules that are easy to break:
 
 A match recap is a headline, three pictures below each other and one row of buttons.
 Everything worth saying is in the pictures.
-The first has the result and every round.
+The first has the result, every round, and the best player of the team as the MVP, by name.
+It is narrower than the others (`match_card.NARROW`), because the owner found it too wide.
 The second has the team against the other one, the squad with their numbers, openings and trades included, rank-ups and the coach's lines.
 The third has a tile for everyone, with their agent's portrait, their name on it and two accolades, and a gold one for the whole squad.
 Its **Match stats** button opens the match page privately, with five views: Scores, Duels, Rounds, Team and Map.

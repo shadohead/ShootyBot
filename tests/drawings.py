@@ -5,7 +5,7 @@ from typing import NamedTuple, Tuple
 from PIL import ImageDraw
 
 from canvas import SCALE, real
-from match_card import WIDTH
+from match_card import NARROW, WIDTH
 
 
 class Written(NamedTuple):
@@ -20,7 +20,7 @@ def written(monkeypatch, draw):
     seen, original = [], ImageDraw.ImageDraw.text
 
     def text(self, xy, words, *args, **kwargs):
-        if self.im.size[0] == real(WIDTH):
+        if self.im.size[0] in (real(WIDTH), real(NARROW)):
             box = self.textbbox(xy, words, font=kwargs["font"], anchor=kwargs.get("anchor"))
             assert box[3] <= self.im.size[1], f"{words!r} is below the picture"
             seen.append(Written(self.im, words, tuple(side / SCALE for side in box),
@@ -43,7 +43,7 @@ def check_words(monkeypatch, draw):
     assert texts
     for k, text in enumerate(texts):
         x0, y0, x1, y1 = text.box
-        assert x0 >= 0 and x1 <= WIDTH, text.words
+        assert x0 >= 0 and x1 <= text.picture.size[0] / SCALE, text.words
         for other in texts[:k]:
             a0, b0, a1, b1 = other.box
             assert (other.picture is not text.picture or x1 <= a0 or a1 <= x0 or y1 <= b0

@@ -8,7 +8,7 @@ The third is what everyone did well (``highlights``).
 They are made to be read on a phone, where they are about 390 pixels wide, so
 nothing here is smaller than ``SMALL``. On a computer Discord shrinks a picture until
 it fits in ``SHOWN``, and one taller than ``TALLEST`` would lose some of its width.
-None is: the rows move closer together when there is a lot to say (``_arranged``).
+The first one is ``NARROW`` on purpose, and none of the others is too tall: the rows move closer together when there is a lot to say (``_arranged``).
 A session's card can be longer and is cut into pictures like that (``panels``).
 
 They are drawn on a ``canvas``, with more pixels than they are laid out in. The other
@@ -34,6 +34,7 @@ from replay_chart import _fit, _font, drawable
 from round_strip import ENDINGS, halves
 
 WIDTH = 1080
+NARROW = 720                    # the first picture, which has little to say in a line
 PAD = Look.margin
 INNER = WIDTH - 2 * PAD
 SMALL = 26                      # about 9.5 px on a phone
@@ -163,19 +164,21 @@ def scenery(image, splash, tall: int) -> None:
     """A map's painting across the top of a card, dark enough on the left for
     words and fading into the card below."""
     from PIL import Image
+    wide = image.wide
     if splash is not None:
         scene = splash.convert("RGB")
-        scene = scene.resize((WIDTH, round(scene.height * WIDTH / scene.width)), Image.LANCZOS)
-        above = max(0, (scene.height - tall) // 2)
-        image.paste(scene.crop((0, above, WIDTH, above + tall)), (0, 0))
-    across = Image.new("L", (WIDTH, 1))
-    across.putdata([round(225 - 135 * min(1, x / (WIDTH * .75))) for x in range(WIDTH)])
+        across = max(wide, round(scene.width * tall / scene.height))
+        scene = scene.resize((across, round(scene.height * across / scene.width)), Image.LANCZOS)
+        left, above = (across - wide) // 2, max(0, (scene.height - tall) // 2)
+        image.paste(scene.crop((left, above, left + wide, above + tall)), (0, 0))
+    across = Image.new("L", (wide, 1))
+    across.putdata([round(225 - 135 * min(1, x / (wide * .75))) for x in range(wide)])
     down = Image.new("L", (1, tall))
     down.putdata([round(255 * max(0, (y - tall * .55) / (tall * .45)) ** 1.4)
                   for y in range(tall)])
     for shade in (across, down):
-        image.paste(Image.new("RGB", (WIDTH, tall), image.look.ground), (0, 0),
-                    shade.resize((WIDTH, tall)))
+        image.paste(Image.new("RGB", (wide, tall), image.look.ground), (0, 0),
+                    shade.resize((wide, tall)))
 
 
 def hero(image, portrait, middle: float, tall: int) -> None:
@@ -194,12 +197,13 @@ def hero(image, portrait, middle: float, tall: int) -> None:
 
 
 def head(image, d, splash, portrait, above: str, outcome: str, us: int, them: int,
-         below: str, beside: str = "") -> None:
-    """The top of a card: how it ended, over the map and the best player's agent.
-    ``beside`` goes in small letters behind what is ``above``."""
+         below: str, beside: str = "", middle: float = 190) -> float:
+    """The top of a card: how it ended, over the map and the best player's agent, whose
+    ``middle`` is so far from the right. ``beside`` goes in small letters behind what is
+    ``above``. Returns where the score ends."""
     look = d.look
     scenery(image, splash, HEAD)
-    hero(image, portrait, WIDTH - 190, HEAD)
+    hero(image, portrait, image.wide - middle, HEAD)
     left = look.margin
     x = left + look.heading(d, (left, 52), above, 34, look.faint) + 22
     d.text((x, 54), beside, font=_font(SMALL), fill=look.ink, anchor="lm")
@@ -210,6 +214,25 @@ def head(image, d, splash, portrait, above: str, outcome: str, us: int, them: in
     if below:
         words, font = _fit(d, below, 32, 640, True, SMALL)
         d.text((left, 294), words, font=font, fill=look.ink, anchor="lm")
+    return x
+
+
+def _mvp(d, left: float, right: float, y: float, name: str) -> None:
+    """Who the agent on a card is, between ``left`` and ``right``: the player with the
+    best score of the team. The tag is in front of the name, or above a long one."""
+    look, tag, room = d.look, 88, right - left - 28
+    words, font = _fit(d, name, 32, room - tag, True, SMALL)
+    above = words != name
+    if above:
+        words, font = _fit(d, name, 32, room, True, SMALL)
+        if words != name:                           # rather thin than cut off
+            words, font = _fit(d, name, SMALL, room, False, SMALL)
+    start = right - d.textlength(words, font=font) - 28
+    x, top = (start, y - 72) if above else (start - tag, y - 24)
+    look.box(d, (start, y - 24, right, y + 24), look.card, "round")
+    look.box(d, (x, top, x + tag, top + 48), GOLD, "bar")
+    d.text((x + tag / 2, top + 24), "MVP", font=_font(30, True), fill=look.ground, anchor="mm")
+    d.text((start + 14, y), words, font=font, fill=look.ink, anchor="lm")
 
 
 class Cell(NamedTuple):
@@ -486,6 +509,11 @@ class Scene(NamedTuple):
     promoted: Mapping[int, Optional[str]] = {}      # who ranked up, and to what if it is known
     party: bool = False                 # whether the squad queued together
 
+    def mvp(self) -> Optional[int]:
+        """Who had the best score of the team, or None when nobody's is known."""
+        best = self.squad[0]
+        return best if self.facts.lines[best].acs else None
+
     def tiles(self) -> List[highlights.Tile]:
         """What everyone did well, the squad's own tile last."""
         called = STACKS.get(len(self.squad)) if self.party else None
@@ -496,12 +524,15 @@ class Scene(NamedTuple):
 
 
 def _result(image, d, scene: Scene) -> int:
-    replay, played, art = scene.facts.replay, scene.played, scene.art
-    head(image, d, art.splash, art.portraits.get(scene.facts.agent[scene.squad[0]]),
-         str(replay["map"] or "Unknown map").upper(), OUTCOME[played.won], played.us, played.them,
-         played.story, scene.kind)
+    replay, played, art, mvp = scene.facts.replay, scene.played, scene.art, scene.mvp()
+    right = image.wide - d.look.margin
+    end = head(image, d, art.splash, art.portraits.get(scene.facts.agent[scene.squad[0]]),
+               str(replay["map"] or "Unknown map").upper(), OUTCOME[played.won], played.us,
+               played.them, played.story, scene.kind, 112)
+    if mvp is not None:
+        _mvp(d, end, right, 232, scene.names[mvp])
     # As much air below as there is on both sides.
-    return halves(image, d, replay, played, HEAD + 8, WIDTH - d.look.margin) + d.look.margin - EDGE
+    return halves(image, d, replay, played, HEAD + 8, right) + d.look.margin - EDGE
 
 
 def _result_in_words(scene: Scene) -> str:
@@ -509,6 +540,8 @@ def _result_in_words(scene: Scene) -> str:
     lines = [f"{OUTCOME[played.won].capitalize()} {played.us}-{played.them} on "
              f"{replay['map'] or 'an unknown map'}" + (f", {scene.kind}" if scene.kind else ""),
              played.story]
+    if scene.mvp() is not None:
+        lines.append(f"MVP: {scene.names[scene.mvp()]} ({scene.facts.agent[scene.mvp()]})")
     for part in played.parts:
         rounds = zip(played.results[part.first - 1:part.last], replay["rounds"][part.first - 1:])
         lines.append(f"{part.name or 'Rounds'} {part.us}-{part.them}: " + ", ".join(
@@ -640,27 +673,27 @@ def _praise_in_words(scene: Scene) -> str:
         for tile in scene.tiles())
 
 
-# The pictures from top to bottom. Each is drawn from the top of an empty canvas and tells
+# The pictures from top to bottom, and how wide each is. It is drawn from the top of an empty canvas and tells
 # how far down it got, 0 when it has nothing to show, and says the same in words.
-SECTIONS: Tuple[Tuple[Callable[..., int], Callable[[Scene], str]], ...] = (
-    (_result, _result_in_words),
-    (_scoreboard, _scoreboard_in_words),
-    (_praise, _praise_in_words),
+SECTIONS: Tuple[Tuple[Callable[..., int], Callable[[Scene], str], int], ...] = (
+    (_result, _result_in_words, NARROW),
+    (_scoreboard, _scoreboard_in_words, WIDTH),
+    (_praise, _praise_in_words, WIDTH),
 )
 
 
 def render_card(scene: Scene) -> List[Panel]:
     """The pictures of a match."""
     cut: List[Panel] = []
-    for draw, _ in SECTIONS:
-        canvas = Canvas(WIDTH, TALLEST)
+    for draw, _, wide in SECTIONS:
+        canvas = Canvas(wide, TALLEST)
         bottom = draw(canvas, canvas.d, scene)
         if bottom:
-            cut.append(Panel(_saved(canvas.crop((0, 0, WIDTH, bottom + EDGE))),
+            cut.append(Panel(_saved(canvas.crop((0, 0, wide, bottom + EDGE))),
                              range(len(cut), len(cut) + 1)))
     return cut
 
 
 def in_words(scene: Scene) -> List[str]:
     """What a card shows, with a text for each picture."""
-    return [words for _, say in SECTIONS for words in [say(scene)] if words]
+    return [words for _, say, _ in SECTIONS for words in [say(scene)] if words]
