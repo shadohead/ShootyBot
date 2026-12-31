@@ -1,14 +1,19 @@
-"""The background jobs behind the videos: finishing the threads of matches, and
-making the videos of older ones."""
+"""The background jobs behind the videos: finishing the threads of matches, making the
+videos of older ones, and taking in the replay files that show how a match really was."""
 
 import asyncio
 import logging
+from typing import Set
 
 import discord
 from discord.ext import commands, tasks
 
 import config
+import replay_renew
+import replay_store
+from database import database_manager
 from replay_filler import Filler
+from replay_inbox import Inbox
 from replay_posts import finish, thread_deleted
 from replay_studio import studio
 
@@ -23,13 +28,37 @@ class ReplayJobs(commands.Cog):
 
     async def cog_load(self) -> None:
         self.filler = Filler(self.bot)
+        self.inbox = Inbox(self._received)
+        self._renewing: Set[asyncio.Task] = set()       # or they'd be garbage collected
         self.finish_threads.start()
         self.fill_library.start()
+        if config.REPLAY_INBOX_PORT:
+            try:
+                await self.inbox.start(config.REPLAY_INBOX_PORT)
+            except OSError as e:        # such as a port that is taken
+                logger.error(f"Replay files can't be taken in: {e}")
 
     async def cog_unload(self) -> None:
         self.finish_threads.cancel()
         self.fill_library.cancel()
+        await self.inbox.stop()
+        for task in list(self._renewing):
+            task.cancel()
         await studio.close()
+
+    async def _received(self, match_id: str) -> None:
+        """Whoever sent a file doesn't have to wait for the videos."""
+        await asyncio.to_thread(replay_store.add_recording, database_manager, match_id)
+        task = asyncio.create_task(self._renew())
+        self._renewing.add(task)
+        task.add_done_callback(self._renewing.discard)
+
+    async def _renew(self) -> None:
+        try:
+            await self.bot.wait_until_ready()
+            await replay_renew.renew(self.bot)
+        except Exception as e:
+            logger.error(f"Error showing matches as they were: {e}")
 
     @tasks.loop(minutes=10)
     async def finish_threads(self) -> None:
@@ -39,6 +68,7 @@ class ReplayJobs(commands.Cog):
             await finish(self.bot)
         except Exception as e:
             logger.error(f"Error finishing the threads of matches: {e}")
+        await self._renew()
 
     @tasks.loop(minutes=20)
     async def fill_library(self) -> None:

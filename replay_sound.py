@@ -132,7 +132,7 @@ def _by_enemy(beat, cast: Cast) -> bool:
     return beat.actor is not None and cast.team[beat.actor] != cast.team[beat.victim]
 
 
-def _gun(weapon: str) -> str:
+def gun_sound(weapon: str) -> str:
     name = weapon.strip().lower()
     return name if name in GUNS else "knife" if name in ("melee", "knife") else "shot"
 
@@ -158,7 +158,7 @@ def cues(story: Story, cast: Cast, pace: Pace) -> List[Cue]:
             found.append(Cue(at, "defuse", DEVICE))
         else:
             if beat.weapon and beat.weapon != SPIKE:
-                found.append(Cue(at, _gun(beat.weapon), GUN))
+                found.append(Cue(at, gun_sound(beat.weapon), GUN))
             if _by_enemy(beat, cast):
                 kills[beat.actor] = kills.get(beat.actor, 0) + 1
                 found.append(Cue(at + CHIME_MS, f"kill {min(kills[beat.actor], 6)}",

@@ -3,7 +3,8 @@
 They live in ``DATA_DIR/replay_videos/<code>/<match id>/<round>-<cast>.mp4``.
 ``<code>`` is a fingerprint of the files that draw and mix a video, so a change
 to the picture or the sound starts over by itself. ``<cast>`` stands for whose
-side the round is told from and the names shown, which differ between servers.
+side the round is told from and the names shown, which differ between servers, and
+for whether the match's own replay file is here (``stage_recording``).
 
 The library never holds more than ``REPLAY_VIDEOS_GB``. A match counts as used
 when somebody last watched it, or when it was played, and makes room only for
@@ -26,7 +27,9 @@ from pathlib import Path
 from typing import Dict, Iterable, NamedTuple, Optional
 
 import config
+import stage_video
 from round_replay import REPLAY_VERSION, Cast
+from stage_recording import recordings
 
 FREE_BYTES = 10 * 1024 ** 3     # left alone on the disk, which others use too
 ROUGH_SECONDS = 7 * 86_400      # before a video that lacks a sound or icon is made again
@@ -37,9 +40,10 @@ _MATCH = re.compile(r"[\w-]{1,48}")
 @lru_cache(maxsize=1)
 def fingerprint() -> str:
     """Changes with any file that takes part in making a round's video: everything of
-    ours that is imported for it, however indirectly. ``config`` is settings."""
+    ours that is imported for it, however indirectly, and the page that draws in 3D.
+    ``config`` is settings. Also with whether this computer can do that at all."""
     here = Path(__file__).resolve().parent
-    found, left = {}, ["replay_worker", "replay_video"]
+    found, left = {}, ["replay_worker", "stage_video"]
     while left:
         name = left.pop()
         path = here / f"{name}.py"
@@ -51,15 +55,19 @@ def fingerprint() -> str:
                 left += [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
                 left.append(node.module)
-    digest = hashlib.sha256()
+    for path in (here / "stage").rglob("*"):
+        if path.is_file():
+            found[path.relative_to(here).as_posix()] = path.read_bytes()
+    digest = hashlib.sha256(b"3D" if stage_video.possible() else b"map")
     for name in sorted(found):
         digest.update(name.encode() + b"\0" + found[name] + b"\0")
     return digest.hexdigest()[:12]
 
 
-def title(number: int, cast: Cast) -> str:
+def title(match_id: str, number: int, cast: Cast) -> str:
     """What a round's video is filed under within its match."""
-    told = json.dumps([REPLAY_VERSION, cast.us, sorted(cast.names.items()), sorted(cast.linked)])
+    told = json.dumps([REPLAY_VERSION, cast.us, sorted(cast.names.items()), sorted(cast.linked),
+                       recordings.has(match_id)])
     return f"{number}-{hashlib.sha256(told.encode()).hexdigest()[:16]}"
 
 

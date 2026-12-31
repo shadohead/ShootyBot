@@ -1,11 +1,12 @@
-"""Compact round replays, kept after the raw match payload is evicted, and
-where each match's rounds were posted.
+"""Compact round replays, kept after the raw match payload is evicted, where each
+match's rounds were posted, and which matches a replay file came for since.
 
 A replay is about 15 KB compressed, so the newest ``MAX_REPLAYS`` stay small
 next to the 50 MiB raw match cache they are built from.
 """
 
 import json
+import time
 import zlib
 from datetime import datetime, timezone
 from typing import NamedTuple
@@ -14,6 +15,12 @@ from round_replay import REPLAY_VERSION, build
 from trends import parse_started_at
 
 MAX_REPLAYS = 2_000
+
+
+class Card(NamedTuple):
+    """The message under a recap with the rounds to watch."""
+    channel_id: int
+    message_id: int
 
 
 class Thread(NamedTuple):
@@ -35,6 +42,12 @@ def init_schema(conn):
         match_id TEXT NOT NULL, guild_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
         posted INTEGER NOT NULL, done INTEGER NOT NULL,
         PRIMARY KEY (match_id, guild_id)) WITHOUT ROWID""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS round_cards (
+        match_id TEXT NOT NULL, guild_id INTEGER NOT NULL, channel_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        PRIMARY KEY (match_id, guild_id, message_id)) WITHOUT ROWID""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS late_recordings (
+        match_id TEXT PRIMARY KEY, received_at REAL NOT NULL) WITHOUT ROWID""")
 
 
 def _started_at(match):
@@ -241,3 +254,35 @@ def thread_by_id(db, thread_id):
 
 def unfinished_threads(db):
     return _query(db, _THREADS + "WHERE NOT done")
+
+
+def save_card(db, match_id, guild_id, card):
+    db.run("INSERT OR REPLACE INTO round_cards VALUES (?, ?, ?, ?)", (match_id, guild_id, *card))
+
+
+def cards_of(db, match_id, guild_id):
+    return [Card(*row) for row in db.run("""
+        SELECT channel_id, message_id FROM round_cards WHERE match_id = ? AND guild_id = ?""",
+        (match_id, guild_id))]
+
+
+def guilds_with(db, match_id):
+    """The servers that have a match's rounds."""
+    return {row[0] for row in db.run("""
+        SELECT guild_id FROM round_threads WHERE match_id = ?
+        UNION SELECT guild_id FROM round_cards WHERE match_id = ?""", (match_id, match_id))}
+
+
+def add_recording(db, match_id):
+    """A match's replay file came, and what was posted of it doesn't show that yet."""
+    db.run("INSERT OR REPLACE INTO late_recordings VALUES (?, ?)", (match_id, time.time()))
+
+
+def late_recordings(db):
+    """(match id, when its file came), the newest first."""
+    return [tuple(row) for row in db.run(
+        "SELECT match_id, received_at FROM late_recordings ORDER BY received_at DESC")]
+
+
+def recording_shown(db, match_id):
+    db.run("DELETE FROM late_recordings WHERE match_id = ?", (match_id,))

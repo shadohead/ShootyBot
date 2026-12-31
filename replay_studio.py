@@ -25,13 +25,16 @@ from pathlib import Path
 from typing import Awaitable, Callable, Dict, Hashable, List, NamedTuple, Optional, Set, Tuple
 
 import config
-import reel_video
 import replay_video
+import stage_reel
+import stage_video
+from reel_video import Clips
 from replay_library import Library, library, title
 from round_replay import Cast, Story
 
 ASKED, RECAP, MATCH, REEL, IDLE = range(5)      # who goes first
-SECONDS = replay_video.MAX_SECONDS + 60     # for one video, before its worker is stopped
+SECONDS = 600                   # for one video, before its worker is stopped: some for a try
+                                # in 3D, and MAX_SECONDS for one on the map after that
 REST_SECONDS = 30               # a worker with nothing to do gives its memory back
 MEMORY_BYTES = 16 * 1024 * 1024
 
@@ -39,9 +42,10 @@ Key = Tuple[str, str]           # match id and library title
 
 
 def worker_count() -> int:
-    """A third of the cores, as drawing and encoding a video take more than one
-    each: four on the Mac, one on a Raspberry Pi."""
-    return max(1, min(4, (os.cpu_count() or 1) // 3))
+    """A third of the cores, as drawing and encoding a video take more than one each:
+    four on the Mac, one on a Raspberry Pi. In 3D two get as much done as four, and each
+    takes over 2 GB."""
+    return max(1, min(2 if stage_video.possible() else 4, (os.cpu_count() or 1) // 3))
 
 
 class Video(NamedTuple):
@@ -144,7 +148,7 @@ class Studio:
         library: as if watched now, unless given."""
         if not story.beats:
             return None
-        key = (match_id, title(story.number, cast))
+        key = (match_id, title(match_id, story.number, cast))
         if key in self._memory:
             self._memory.move_to_end(key)
             return self._memory[key]
@@ -157,17 +161,17 @@ class Studio:
 
         job = self._jobs.get(key)
         if job is None:
-            job = Job(key, next(self._order), replay_video.render_round, replay, story, cast)
+            job = Job(key, next(self._order), stage_video.render, match_id, replay, story, cast)
             job.used = used
         elif job.used is not None:
             job.used = None if used is None else max(used, job.used)
         return await self._wanted(job, priority)
 
-    async def reel(self, clips: reel_video.Clips) -> Optional[bytes]:
+    async def reel(self, clips: Clips) -> Optional[bytes]:
         """The moments of a night as one MP4, or None when it can't be made."""
         if not replay_video.available():
             return None
-        job = Job(object(), next(self._order), reel_video.render_reel, clips)
+        job = Job(object(), next(self._order), stage_reel.render_reel, clips)
         job.kept = False
         return await self._wanted(job, REEL)
 

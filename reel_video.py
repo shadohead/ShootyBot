@@ -76,6 +76,23 @@ class CloseUp(Painter):
         return self._players(view, self._part[1], t, n, video >= self.pace.result, kill, grown)
 
 
+def title_card(moment: Moment, name: str, assets) -> Canvas:
+    """Who and what, over the painting of the map called ``name``."""
+    cast, canvas = moment.cast, Canvas(WIDE, TALL)
+    d, look = canvas.d, canvas.look
+    scenery(canvas, assets.map_splash(name), TALL)
+    headline, line = said(moment)
+    look.heading(d, (LEFT, 56), name, 34, look.faint)
+    y = 156
+    if moment.named:
+        hero(canvas, assets.agent_portrait(cast.agent[moment.player]), WIDE - 250, TALL)
+        look.heading(d, (LEFT, 112), cast.short(moment.player), 46, GOLD, width=COLUMN)
+        y = 204
+    look.heading(d, (LEFT, y), headline, 118, width=COLUMN, smallest=40)
+    look.heading(d, (LEFT, y + 84), line, 36, strong=False, width=COLUMN)
+    return canvas
+
+
 class Clip:
     """One moment. ``frame`` draws it ``ms`` after its title card came up."""
 
@@ -84,8 +101,8 @@ class Clip:
         self.parts = parts(moment, self.painter.pace)
         self.length = TITLE_MS + sum(part.length for part in self.parts)
         self._view = self._around()
-        self._words = self._title(replay["map"], assets)
-        self._card = _whole(self._words)
+        self._words = title_card(moment, replay["map"], assets)
+        self._card = whole(self._words)
         self._last: Tuple = (None, None)
 
     def _at(self, ms: float) -> float:
@@ -143,22 +160,6 @@ class Clip:
 
     # -- beside it ------------------------------------------------------------
 
-    def _title(self, name: str, assets) -> Canvas:
-        """Who and what, over the painting of the map."""
-        moment, cast, canvas = self.moment, self.moment.cast, Canvas(WIDE, TALL)
-        d, look = canvas.d, canvas.look
-        scenery(canvas, assets.map_splash(name), TALL)
-        headline, line = said(moment)
-        look.heading(d, (LEFT, 56), name, 34, look.faint)
-        y = 156
-        if moment.named:
-            hero(canvas, assets.agent_portrait(cast.agent[moment.player]), WIDE - 250, TALL)
-            look.heading(d, (LEFT, 112), cast.short(moment.player), 46, GOLD, width=COLUMN)
-            y = 204
-        look.heading(d, (LEFT, y), headline, 118, width=COLUMN, smallest=40)
-        look.heading(d, (LEFT, y + 84), line, 36, strong=False, width=COLUMN)
-        return canvas
-
     def _beside(self, n: int):
         """The title with everybody in the round below it, crossed out when they are down."""
         if self._last[0] == n:
@@ -180,7 +181,7 @@ class Clip:
                     near, far = FACE * .27, FACE * .73
                     d.line((x + near, y + near, x + far, y + far), FAINT, 7)
                     d.line((x + near, y + far, x + far, y + near), FAINT, 7)
-        self._last = n, _whole(canvas)
+        self._last = n, whole(canvas)
         return self._last[1]
 
     def _countdown(self, image, t: float, n: int) -> None:
@@ -211,7 +212,7 @@ class Clip:
         return image if shown == 1 else Image.blend(self._card, image, shown)
 
 
-def _whole(canvas: Canvas):
+def whole(canvas: Canvas):
     """A canvas as a frame of the video."""
     from PIL import Image
     return canvas.image.resize((WIDTH, HEIGHT), Image.LANCZOS)

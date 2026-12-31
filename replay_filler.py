@@ -15,6 +15,7 @@ import discord
 
 import replay_store
 import replay_video
+import stage_video
 from database import database_manager
 from replay_library import title
 from replay_studio import IDLE, Studio, studio
@@ -23,7 +24,7 @@ from round_replay import Cast, Story, tell
 from utils import log_error
 from valorant_client import valorant_client
 
-ROUND_BYTES = 1_500_000         # about what one takes, to see if a match still fits
+ROUND_BYTES = 1_500_000         # about what one on the map takes, to see if a match still fits
 TOGETHER = 2                    # linked players here who make it this server's match
 RETRY_SECONDS = 86_400          # before trying a match again that couldn't be made
 
@@ -67,7 +68,7 @@ class Filler:
         known, missing = set(), {}
         for ours, cast in casts:
             for number in numbers:
-                name = title(number, cast)
+                name = title(match_id, number, cast)
                 if ours and name not in known and not self._studio.library.has(match_id, name):
                     missing[name] = Wanted(number, cast)
                 known.add(name)
@@ -106,8 +107,10 @@ class Filler:
                 found = await asyncio.to_thread(self._look, match_id)
                 if found:
                     replay, wanted = found
+                    each = (stage_video.MAX_BYTES if stage_video.available(replay['map'])
+                            else ROUND_BYTES)
                     if wanted and not await asyncio.to_thread(
-                            self._studio.library.fits, len(wanted) * ROUND_BYTES, start):
+                            self._studio.library.fits, len(wanted) * each, start):
                         break           # and everything after it is older still
                     made = await self._make(match_id, start, replay, wanted)
                     if made is None:

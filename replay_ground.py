@@ -15,7 +15,7 @@ import random
 from bisect import bisect_right
 from collections import OrderedDict
 from itertools import accumulate, permutations
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from palette import GROUND
 from positions import uv
@@ -132,6 +132,12 @@ class Ground:
         """World units to art pixels."""
         u, v = uv({"x": x, "y": y}, self.transform)
         return u * _ART, v * _ART
+
+    def world(self, at) -> Tuple[float, float]:
+        """And back."""
+        m = self.transform
+        return ((at[1] / _ART - m["yScalarToAdd"]) / m["yMultiplier"],
+                (at[0] / _ART - m["xScalarToAdd"]) / m["xMultiplier"])
 
     def pixel(self, at) -> Tuple[float, float]:
         """Art pixels to pixels on the picture."""
@@ -281,7 +287,7 @@ class Walk:
 
     def __init__(self, path, stops=()) -> None:
         self.path = path
-        self.marks = [0.0, *accumulate(math.dist(a, b) for a, b in zip(path, path[1:]))]
+        self.marks = [0.0, *accumulate(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:]))]
         self.length = self.marks[-1]
         self.stops = stops      # (ms, art pixels along the way), in order
 
@@ -291,7 +297,7 @@ class Walk:
             return self.path[0 if k < 0 else -1]
         a, b = self.path[k], self.path[k + 1]
         part = (far - self.marks[k]) / (self.marks[k + 1] - self.marks[k])
-        return a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part
+        return tuple(p + (q - p) * part for p, q in zip(a, b))
 
     def far(self, t: float) -> float:
         for (t0, a), (t1, b) in zip(self.stops, self.stops[1:]):
@@ -537,6 +543,15 @@ class Tracks:
         # when the video runs at normal speed.
         cut = b.t - 1.5 * BLINK_MS if ms > 3 * BLINK_MS else (a.t + b.t) / 2
         return Leg(Walk([a.at], [(a.t, 0.0)]), Walk([b.at], [(cut, 0.0)]), cut)
+
+    def walks(self, i) -> Iterator[Tuple[Walk, float, float]]:
+        """Every walk of a player, with when it begins and when it has to be over."""
+        for n, (a, b) in enumerate(zip(self.points[i], self.points[i][1:])):
+            leg = self._legs.get((i, n))
+            if leg:
+                yield leg.first, a.t, leg.cut if leg.second else b.t
+                if leg.second:
+                    yield leg.second, leg.cut, b.t
 
     # -- any instant --------------------------------------------------------------
 

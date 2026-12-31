@@ -164,7 +164,7 @@ async def test_a_round_that_does_not_fit_is_still_shown_and_remembered(make):
     task = s.ask(1)
     await s.finish(1)
     assert await task == await s.ask(1) == tiny_video()
-    assert s.started == [1] and not s.studio.library.has('m1', title(1, CAST))
+    assert s.started == [1] and not s.studio.library.has('m1', title('m1', 1, CAST))
 
 
 @pytest.mark.parametrize('trouble', [None, RuntimeError('broke')], ids=['no video', 'an error'])
@@ -208,7 +208,7 @@ async def test_a_round_nobody_wants_any_more_is_not_started(make):
     await s.finish(1)
     await s.finish(3)
     assert await stays and s.started == [1, 3]
-    assert s.studio.library.has('m1', title(1, CAST))
+    assert s.studio.library.has('m1', title('m1', 1, CAST))
 
 
 async def test_workers_rest_and_then_leave(make, monkeypatch):
@@ -248,6 +248,8 @@ async def test_rounds_without_events_and_machines_without_ffmpeg_make_nothing(ma
 def test_how_many_workers_a_machine_gets(monkeypatch, cores, workers):
     monkeypatch.setattr(os, 'cpu_count', lambda: cores)
     assert replay_studio.worker_count() == workers
+    monkeypatch.setattr(replay_studio.stage_video, 'possible', lambda: True)
+    assert replay_studio.worker_count() == min(workers, 2)
 
 
 # --- the real worker process ------------------------------------------------
@@ -278,7 +280,7 @@ async def test_a_worker_makes_videos_and_leaves_nothing(art):
         videos = await asyncio.gather(*(studio.video('m1', REPLAY, s, CAST) for s in TOLD[:3]))
         assert all(b'avc1' in v and b'mp4a' in v for v in videos)
         # Everything it needed was there, so these are kept for good.
-        assert studio.library._find('m1', title(1, CAST)).name.count('.') == 1
+        assert studio.library._find('m1', title('m1', 1, CAST)).name.count('.') == 1
         workers = [w for w, _ in studio._free]
         assert workers and all(os.getpriority(os.PRIO_PROCESS, w._process.pid) >= 10
                                for w in workers)
