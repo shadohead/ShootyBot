@@ -44,24 +44,24 @@ def test_a_title_covers_everything_that_changes_the_picture():
 
     def cast(names, linked=(), others=None):
         return Cast(replay, names, linked, others)
-    plain = title(1, cast({'red0': 'Ming'}))
-    assert plain == title(1, cast({'red0': 'Ming'}))
-    others = [title(2, cast({'red0': 'Ming'})), title(1, cast({'red0': 'Alex'})),
-              title(1, cast({'blue0': 'Ming'})),                    # told from the other side
-              title(1, cast({'red0': 'Ming', 'red1': 'Sam'})),
-              title(1, cast({'red0': 'Ming'}, others={'blue0': 'rival'})),
+    plain = title('m1', 1, cast({'red0': 'Ming'}))
+    assert plain == title('m1', 1, cast({'red0': 'Ming'}))
+    others = [title('m1', 2, cast({'red0': 'Ming'})), title('m1', 1, cast({'red0': 'Alex'})),
+              title('m1', 1, cast({'blue0': 'Ming'})),                    # told from the other side
+              title('m1', 1, cast({'red0': 'Ming', 'red1': 'Sam'})),
+              title('m1', 1, cast({'red0': 'Ming'}, others={'blue0': 'rival'})),
               # "enemy Sam" for an opponent who isn't linked, "Sam" for one who is
-              title(1, cast({'red0': 'Ming', 'red1': 'Jo', 'blue0': 'Sam'})),
-              title(1, cast({'red0': 'Ming', 'red1': 'Jo'}, others={'blue0': 'Sam'}))]
+              title('m1', 1, cast({'red0': 'Ming', 'red1': 'Jo', 'blue0': 'Sam'})),
+              title('m1', 1, cast({'red0': 'Ming', 'red1': 'Jo'}, others={'blue0': 'Sam'}))]
     assert len({plain, *others}) == len(others) + 1
     assert 'red0' not in plain and 'Ming' not in plain
 
 
 def test_a_title_follows_the_replay_version(monkeypatch):
     cast = Cast(build(raw_match(('red', (5, 'red0', 'blue0')))), {'red0': 'Ming'})
-    before = title(1, cast)
+    before = title('m1', 1, cast)
     monkeypatch.setattr(replay_library, 'REPLAY_VERSION', 999)
-    assert title(1, cast) != before
+    assert title('m1', 1, cast) != before
 
 
 def test_the_fingerprint_follows_every_file_that_draws_or_mixes(tmp_path, monkeypatch):
@@ -70,6 +70,7 @@ def test_the_fingerprint_follows_every_file_that_draws_or_mixes(tmp_path, monkey
     for file in os.listdir(here):
         if file.endswith('.py'):
             shutil.copy(os.path.join(here, file), tmp_path)
+    shutil.copytree(os.path.join(here, 'stage'), tmp_path / 'stage')
     monkeypatch.setattr(replay_library, '__file__', str(tmp_path / 'replay_library.py'))
     look = fingerprint.__wrapped__
     before = look()
@@ -77,11 +78,13 @@ def test_the_fingerprint_follows_every_file_that_draws_or_mixes(tmp_path, monkey
     for name, counts in (('replay_sound', True), ('replay_chart', True), ('replay_ground', True),
                          ('replay_pace', True), ('replay_magnifier', True), ('round_replay', True),
                          ('replay_video', True), ('replay_assets', True), ('config', False),
+                         ('stage_video', True), ('stage_floor', True), ('stage_recording', True),
+                         ('stage/film.js', True), ('stage_reel', False), ('replay_inbox', False),
                          ('reel_video', False), ('reel_moments', False),
                          ('replay_view', False), ('match_tracker', False), ('database', False),
                          # What only says which rounds to watch, and in what words.
                          ('round_picks', False), ('win_chance', False)):
-        with open(tmp_path / f'{name}.py', 'a') as file:
+        with open(tmp_path / (name if '.' in name else f'{name}.py'), 'a') as file:
             file.write('\n# another line\n')
         after = look()
         assert (after != before) == counts, name

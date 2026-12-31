@@ -254,6 +254,7 @@ class Beat(NamedTuple):
     weapon: Optional[str] = None        # None for an ability, the spike or a fall
     headshot: bool = False      # the killer hit the victim's head at least once
     assists: Tuple[int, ...] = ()
+    hits: int = 0               # of the killer's on the victim, 0 when unknown
 
     @property
     def key(self) -> bool:
@@ -558,6 +559,7 @@ def tell(replay: Dict[str, Any], number: int, cast: Cast) -> Story:
             avenged=events[trade[i]]["v"] if trade[i] is not None else None,
             fallen=frozenset(range(len(team))) - frozenset(standing[i]),
             weapon=e.get("w"), headshot=bool(e.get("h") and e["h"][0]),
+            hits=sum(e.get("h") or ()),
             assists=tuple(e.get("as", ()))))
     before = [r["win"] for r in replay["rounds"][:number - 1]]
     return Story(

@@ -447,7 +447,7 @@ async def test_a_restart_finishes_the_videos_and_the_thread(server, long_match, 
         await Filler(client).fill()
         replay = await valorant_client.get_replay('match-2')
         cast = cast_for(replay, client.guilds[0], client)
-        assert all(videos.library.has('match-2', title(n, cast)) for n in range(1, 27) if n != 5)
+        assert all(videos.library.has('match-2', title('match-2', n, cast)) for n in range(1, 27) if n != 5)
         # Only what was missing, and the two rounds of the other match.
         assert sorted(videos.made) == [1, 2, *range(15, ROUNDS - 1)]
 

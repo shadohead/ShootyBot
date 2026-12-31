@@ -230,15 +230,20 @@ class Part(NamedTuple):
         return self.rate > LIVELY
 
 
+def shows_end(moment: Moment, waits: float) -> bool:
+    """Whether a clip goes on to how the round ended, ``waits`` ms after its last beat.
+
+    That belongs to a clutch, to whatever ended it, and to an ace: with a revive it goes on
+    after that, and the clip would stop with an enemy still standing."""
+    return bool(moment.against) or moment.kills >= 5 or waits <= WAIT_MS
+
+
 def parts(moment: Moment, pace: Pace) -> List[Part]:
     """The clip of a moment, as parts of its round's video that follow each other."""
     first, last = moment.beats[0], moment.beats[-1]
     stops = [(pace.beats[n] - BEFORE_MS, pace.ends[n] + AFTER_MS) for n in moment.beats]
     stops[0] = max(0, pace.beats[first] - LEAD_MS), stops[0][1]
-    # How the round ended belongs to a clutch, to whatever ended it, and to an ace: with a
-    # revive it goes on after that, and the clip would stop with an enemy still standing.
-    if (moment.against or moment.kills >= 5
-            or pace.result - pace.ends[last] <= WAIT_MS):
+    if shows_end(moment, pace.result - pace.ends[last]):
         stops.append((pace.result, pace.result + OVER_MS))
     found = [Part(*stops[0], LIVELY)]
     for start, end in stops[1:]:

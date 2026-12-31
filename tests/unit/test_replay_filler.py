@@ -174,7 +174,7 @@ async def test_new_names_replace_old_videos_but_not_another_servers(world):
     world.client.guilds = [server(Minger=MING, Alex=ALEX, Sam=SAM), alone]
     assert await world.filler.fill() == 1
     names = {p.stem for p in world.library.root.glob('*/m1/*')}
-    assert names == {title(1, replay_view.cast_for(replay, g, world.client))
+    assert names == {title('m1', 1, replay_view.cast_for(replay, g, world.client))
                      for g in world.client.guilds}
 
 

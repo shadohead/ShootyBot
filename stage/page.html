@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ShootyBot stage</title>
+<script type="importmap">
+{"imports": {"three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/"}}
+</script>
+<script type="module">
+  // One of the scripts may not have got through (see net.js). A page remembers that, so
+  // it takes a new one to ask again.
+  import("./main.js").catch(() => setTimeout(() => location.reload(), 300));
+</script>

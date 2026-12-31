@@ -314,8 +314,10 @@ async def _show_best(recap: discord.Message, match_id: str, replay: dict, cast: 
     nonce = once('best', match_id, recap.id)
     for wait in (AGAIN_SECONDS, None):
         try:
-            await recap.reply(view=_watch_card(match_id, replay, cast, rounds, link),
-                              files=_files(rounds), nonce=nonce, silent=True, mention_author=False)
+            card = await recap.reply(view=_watch_card(match_id, replay, cast, rounds, link),
+                                     files=_files(rounds), nonce=nonce, silent=True, mention_author=False)
+            await asyncio.to_thread(replay_store.save_card, database_manager, match_id, recap.guild.id,
+                                    replay_store.Card(card.channel.id, card.id))
             return
         except SEND_ERRORS as e:
             log_error("posting a recap's rounds", e)

@@ -38,6 +38,8 @@ The bot follows a clean, modular architecture:
 - **round_replay.py / replay_chart.py / replay_video.py**: A match's rounds as videos on the minimap (see "Round Replays")
 - **round_picks.py**: Which rounds are worth watching, and the headline of each (see "Every Round's Video")
 - **replay_studio.py / replay_worker.py / replay_library.py / replay_posts.py / replay_filler.py**: Making every round's video in the background, keeping them on disk and posting them in the match's thread (see "Every Round's Video")
+- **stage/ and stage_*.py**: Rounds and reels in 3D, through the players' eyes (see "Rounds in 3D")
+- **replay_inbox.py / replay_renew.py / helper/send-replays.ps1**: Taking in the game's own replay files, and showing matches as they really were (see "Replay Files")
 - **presence_notes.py / handlers/presence_recorder.py**: Notes how Discord shows a running Valorant (see "What Discord Shows of a Game")
 - **live_game.py / live_store.py / live_view.py / handlers/live_matches.py**: The brief of a map when a match on it starts (see "When a Match Starts")
 - **coach.py / coach_view.py / coach_recap.py**: Match reviews, goals and the coach's lines on a recap (see "Coaching")
@@ -1069,7 +1071,8 @@ Soon after a night's recap its best moments join it as one video: aces, clutches
 Each clip starts with a card that says who and what, and then shows that part of the map from close up.
 
 - **`reel_moments.py`** - pure: finds the moments of a match (`find`), says how good one is (`worth`), picks the ones for a reel (`choose`), and decides which parts of a round a clip shows and how fast (`parts`).
-- **`reel_video.py`** - draws the clips and their sound, in a worker process.
+- **`reel_video.py`** - draws the clips on the map and their sound, in a worker process.
+- **`stage_reel.py`** - the same in 3D, with the same title cards, and `reel_video` where that can't be done.
 - **`night_reel.py`** - looks a night's moments up and puts the reel into the recap.
 
 Rules that are easy to break:
@@ -1140,11 +1143,12 @@ Rules that are easy to break:
 
 ### Round Replays
 
-A round is a video in the style of a broadcast, to pause and scrub: minimap, players alive, buys, kill feed and key moments.
+A round on the map is a video in the style of a broadcast, to pause and scrub: minimap, players alive, buys, kill feed and key moments.
+It is what people get where there is no 3D (see "Rounds in 3D"), and its guess at how everybody moved is what 3D starts from.
 Where people find them is in "Every Round's Video" below.
 
 - **`round_replay.py`** - pure: `build` reduces a full match to a small saved document, `tell` reads one round from one team's side and tags its key moments.
-- **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches, and `round_threads`, where each match's rounds were posted.
+- **`replay_store.py`** - the `match_replays` table, the newest `MAX_REPLAYS` matches; `round_threads` and `round_cards`, where each match's rounds were posted; and `late_recordings`, the matches whose replay file came since.
 - **`replay_assets.py`** - map art, paintings, portraits, icons and sounds, fetched when first needed and cached under `DATA_DIR/replay_assets`.
 - **`replay_ground.py`** - the map cropped to where people can walk, routes on it, and where everyone is at any instant.
 - **`replay_chart.py`** - `Painter`, which draws any instant of a round at 1280x720 with Pillow.
@@ -1246,7 +1250,7 @@ Rules that are easy to break:
   A control used in the meantime wins, and the video nobody waits for any more is given up.
 - `ValorantClient._record_positions` saves the replay of every full match it sees.
   An older match is rebuilt from the raw cache or with one Henrik detail request.
-- `match_replays` and `round_threads` are emptied from the public site state (`site_export._STATE_DROP`).
+- `match_replays`, `round_threads`, `round_cards` and `late_recordings` are emptied from the public site state (`site_export._STATE_DROP`).
 - Bump `REPLAY_VERSION` when the saved document changes; older rows are rebuilt when opened.
   Something new that can be missing needs no bump: a round's damage (`dmg`) is read with `.get`, and what counts it says nothing of older matches.
   Bump `replay_assets.INDEX_VERSION` when `parse_index` keeps something new.
@@ -1276,8 +1280,9 @@ In quiet times the videos of past matches are made too, but not posted.
 - The order is somebody waiting, the rounds to watch, the rest of that match, idle filling (`ASKED, RECAP, MATCH, IDLE`).
   Idle filling uses half the workers, and somebody waiting may use one more than usual, so they never wait for background work to finish.
   A round wanted twice is made once, at the higher priority.
-- `worker_count` is a third of the cores, four at most: four on the Mac, one on a Pi.
-  Everything runs at `nice` 10, and a worker with nothing to do for `REST_SECONDS` leaves and gives its 140 MB back.
+- `worker_count` is a third of the cores, four at most and two where rounds are in 3D: two on the Mac, one on a Pi.
+  In 3D two made six rounds in the same 46 s as three, with 4.6 GB instead of 6.7, and four took 9.4.
+  Everything runs at `nice` 10, and a worker with nothing to do for `REST_SECONDS` leaves and gives its memory back, 140 MB or with a Chrome over 2 GB.
 - **Workers end with the bot however it goes.**
   Each has a process group of its own with its `ffmpeg`, which the studio kills, and a worker whose input closes clears its folder and kills the group itself.
   So keep the listening thread in `replay_worker` first, and never start one through `multiprocessing`, which would import `bot.py` again.
@@ -1285,14 +1290,15 @@ In quiet times the videos of past matches are made too, but not posted.
 
 **Keeping them**
 
-- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` and `replay_video` import).
+- **A video is filed under what it shows** (`replay_library.title`: round, team, the names on screen, replay version) **and the code that made it** (`fingerprint`, every module `replay_worker` and `stage_video` import, and the page in `stage/`).
+  Whether there is a replay file of the match and whether this computer can do 3D count too.
   So a change to the picture or the sound needs no version bump: the old videos are deleted at the next start and made again.
   That is an hour or so of idle work, and an old round takes a few seconds again until then.
   What only chooses rounds or words them stays out of those modules, `round_replay` included, or a new headline would cost every video.
 - **The cap holds** (`REPLAY_VIDEOS_GB`): room is made before a video goes in, by the matches unused the longest.
   A match filled in idle time counts as used when it was played, so filling never pushes out a newer match for an older one, and it stops where the library is full.
   Nothing is added when the disk has less than `FREE_BYTES` left; a video is then still shown, and remembered in memory for a while.
-- A match takes about 35 MB, 1.5 MB a round.
+- A match takes about 35 MB, 1.5 MB a round, and in 3D about 95 MB, 4.5 MB a round.
 - A damaged file counts as missing and is made again.
   One made while a sound or picture couldn't be fetched is marked `.rough` and made again after a week.
 - The library is only a cache: deleting `replay_videos` costs nothing but the time to make them again.
@@ -1330,6 +1336,91 @@ In quiet times the videos of past matches are made too, but not posted.
   It uses saved replays and full matches still in the raw cache (`replay_store.newest` and `saved`), and only for servers with two linked players from the match.
   A match that can't be made is left alone for a day.
 - On a machine with one worker it waits while a session is running.
+
+### Rounds in 3D
+
+A round is seen as the players saw it: the real map, agents and guns, through the eyes of whoever of us does something worth seeing.
+It works for every match, because where nothing is known the movement of "Round Replays" is taken over the map's real floor.
+With the game's own replay file everything is exact (see "Replay Files").
+
+- **`stage_video.py`** - a round from start to end: what the page is told, the encoding, and the map video when 3D fails.
+- **`stage_motion.py`** - where everybody is and looks at any moment, and who shoots when (`Guessed`).
+- **`stage_moves.py`** - pure: how people step, stop, turn and hold a place in the game, whatever the round (`Step`, `Aim`, `holding`, `views`).
+- **`stage_sight.py`** - whether a wall is between two points.
+- **`stage_recording.py`** - the same from a replay file (`Recorded`), and the small files kept of those (`Recordings`).
+- **`stage_floor.py`** - the floor of a map that can be reached, and ways over it, from the map's solid shapes.
+- **`stage_script.py`** - pure: whose eyes, from when to when (`Take`).
+- **`stage_sound.py`** - pure: what is heard, with the sounds and the mix of `replay_sound`.
+- **`stage_hud.py`** - the pieces written over the picture, drawn with Pillow in the style of everything else.
+- **`stage_browser.py`** - a Chrome without a window, and the little web server that is all it talks to.
+- **`stage/`** - the page: three.js draws on the graphics card, and Chrome encodes.
+- **`stage_assets.py`** and **`stage_maps.py`** - the maps, agents, guns and hands: which files, and where they come from.
+- **`stage_reel.py`** - the reel of a night.
+
+Rules that are easy to break:
+
+- **The maps, agents and guns are Riot's, so never commit one: this repository is public.**
+  `stage/files.tsv` holds only names, sizes and checksums at one commit of `unkwsr/open-aim`.
+  Each bot fetches its own copy into `DATA_DIR/stage` when a map is first needed, 40 to 100 MB for a map and 50 MB for the rest, and uses only files that match.
+  A map that isn't there yet (Breeze) stays on the map video.
+- **A video never fails because of 3D.**
+  Whatever goes wrong, the round is made on the map and marked `.rough`, so it is tried again after a week.
+  After two failures in a row a worker leaves it at that until it is started again.
+- **A page that gets stuck is noticed by its silence** (`QUIET_SECONDS`), not only by the time limit, and the round gets one more try in a new Chrome.
+  The log says what the page did last.
+  It has to say something whenever it gets anywhere, so anything new that takes long needs an `alive`.
+- **Requests between the page and the bot can break**: several maps of a hundred megabytes at once use up what macOS has for connections.
+  So the page only fetches through `stage/net.js`, which asks again, and the pieces of an answer are numbered because one may come twice.
+- **A small computer never tries** (`stage_video.CORES`), and neither does one without Chrome.
+- **Movement that is a guess is labelled in the picture** ("Exact at every kill, a guess in between"), and only then.
+  Never word it as what someone did.
+- **The numbers in `stage_motion` and `stage_moves` were measured on a real recording**, not made up: how long two people see each other before a kill, how far they step out, how fast they stop, how far off they aim.
+  A tuple of five holds the 10th, 25th, 50th, 75th and 90th percentile, and `moves.draw` picks a value from it.
+  Change one only after measuring it again, and compare the result with a recording of the same round.
+- **What was recorded always wins over what looks natural**: at each kill everybody is where Riot says, and whoever shoots stands and aims at the victim.
+  A victim only shoots back when the damage says they hit.
+  Everything random comes from a seed of the round, so the same round always looks the same.
+- **One clock**: a take runs at normal speed and the times of its events are round time, so there is no `Pace` here.
+  Between takes there is a cut, and the kill feed, the score and the spike's beeps carry on as they were by then.
+- **There is still no focus player**: whose eyes a take uses follows from the round, so one video serves the whole stack.
+- **The game's axes are not three.js's.**
+  (x, y, z) in centimetres is (y, z, -x) / 100 in metres, and yaw 0 looks along x.
+  Only `film.js` and `actor.js` convert.
+- An agent without a model gets a stand-in (`STANDIN` in `actor.js`), and a gun newer than the models looks like a rifle.
+  Everybody has the same arms, and abilities aren't shown.
+- `python3 stage_assets.py <commit>` lists the files of another version, for a new map or agent; a new map also needs an entry in `stage_maps.MAPS`.
+- Look at a few rounds of a map when it is new: `Guessed` only knows its floor from the collision file.
+  A part of the map that nobody can walk to in that file needs another spot in `starts`, and floor that it lacks goes into `ground`.
+  Without that the camera ends up underneath the map.
+
+### Replay Files
+
+Only the game can download a match's replay, for the players of that match and for as long as Riot keeps it.
+So a script on the computer somebody plays on watches the game's folder and sends new files over the home network, and the bot makes the match's videos again from what really happened.
+
+- **`helper/send-replays.ps1`** - runs on the gaming PC with the PowerShell of Windows, and starts at sign-in.
+- **`replay_inbox.py`** - the web server that takes the files, started by `handlers/replay_jobs.py`, and with `python3 replay_inbox.py` what to paste on the PC.
+- **`stage_recording.py`** - runs `vrfkit` on a file and keeps what a video needs, 3 MB of about 60, in `DATA_DIR/recordings`.
+- **`replay_renew.py`** - puts the new videos in the place of the old ones.
+- **`deploy/build_vrfkit.sh`** - builds `vrfkit`, a program of somebody else's that knows the format, at a fixed commit.
+
+To set it up, build `vrfkit` once (it needs Rust), set `REPLAY_INBOX_PORT`, restart the bot and run `python3 replay_inbox.py`.
+
+Rules that are easy to break:
+
+- **Only the home network gets an answer, and a file needs the secret** in `DATA_DIR/replay_inbox.token`.
+  Never log or post it, and never forward the port.
+- **A file is read in a process of its own**, so a bad one can't hurt the bot, and only a real match id becomes a file name.
+- **The two clocks differ a little**: `Recorded` matches the kills of the file with those of the saved replay and takes the middle of the differences.
+  A file with other players, or fewer rounds, is refused, and the match stays a guess.
+- **Posted videos are swapped in place**, in the same messages, and nobody is notified.
+  Only when the new ones don't fit are the thread's messages deleted and posted again.
+  A match waits in `late_recordings` until that worked, for a day at most, so a restart costs nothing.
+  Reels that are posted already stay as they are.
+- **Rounds are in the galleries of a message, not in its `attachments`**, which Discord leaves empty for a layout.
+- **After an update of the game `vrfkit` may not know the format.**
+  The answer is then 422, the PC tries again the next day, and `deploy/build_vrfkit.sh <commit>` builds a newer one.
+- The newest `MOST_KEPT` matches are kept.
 
 ### What Discord Shows of a Game
 
@@ -1544,8 +1635,10 @@ It exists because the cards are a cramped interface, not because the bot was sho
 - `VSTATS` (default `1`, `0` stops reading what everybody's games say about a map from vstats.gg).
 - `RECAP_ROUNDS` (default `1`, `0` stops posting rounds under match recaps, their thread, and the reel of a night).
 - `MAP_BRIEFS` (default `1`, `0` stops posting a map's brief when a match on it starts).
-- `REPLAY_VIDEOS_GB` (default `2`, about 60 matches): how much disk round videos may take.
+- `REPLAY_VIDEOS_GB` (default `2`, about 60 matches on the map or 21 in 3D): how much disk round videos may take.
   With `0` none are kept and past matches get none.
+- `REPLAY_3D` (default `1`, `0` shows every round on the map).
+- `REPLAY_INBOX_PORT` (default `0`, off): where replay files from the home network are taken in.
 
 ## How Our Stats Match tracker.gg
 

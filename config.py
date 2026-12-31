@@ -48,8 +48,15 @@ MAP_BRIEFS = os.getenv("MAP_BRIEFS", "1") != "0"
 
 # Post the rounds worth watching under each match recap. 0 turns it off.
 RECAP_ROUNDS = os.getenv("RECAP_ROUNDS", "1") != "0"
-# Disk space for finished round videos, in GB (about 30 matches each). The
-# longest unused go first. 0 keeps none, so each is made when somebody asks.
+# Show rounds in 3D through the players' eyes, where there is a Chrome to draw them.
+# 0 always shows them on the map.
+REPLAY_3D = os.getenv("REPLAY_3D", "1") != "0"
+# The port on which replay files from the computer somebody plays on are taken in, only
+# from the home network (see replay_inbox). 0 takes none.
+REPLAY_INBOX_PORT = int(os.getenv("REPLAY_INBOX_PORT") or 0)
+# Disk space for finished round videos, in GB (about 30 matches each on the map, and
+# 11 in 3D). The longest unused go first. 0 keeps none, so each is made when somebody
+# asks.
 REPLAY_VIDEOS_GB = float(os.getenv("REPLAY_VIDEOS_GB") or 2)
 
 # Read what everybody's games say about a map from vstats.gg, a few files a day.

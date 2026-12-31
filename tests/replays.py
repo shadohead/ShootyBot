@@ -145,7 +145,7 @@ class FakeWorker:
         self.alive = True
 
     async def make(self, draw, *of):
-        data = self.render(*of)
+        data = self.render(*of[-3:])        # without the match's id
         if asyncio.iscoroutine(data):
             data = await data
         if data is None:
