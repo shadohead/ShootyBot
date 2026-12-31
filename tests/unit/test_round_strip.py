@@ -5,7 +5,7 @@ from PIL import Image, ImageChops
 
 import round_strip
 from canvas import Canvas, Look, real
-from match_card import EDGE, HEAD, PAD, TALLEST, WIDTH
+from match_card import EDGE, HEAD, NARROW, PAD, TALLEST, WIDTH
 from match_facts import flow
 from replay_chart import THEM, US
 from round_replay import build
@@ -26,8 +26,8 @@ def played(results, half=12, endings=()):
 
 
 def rows(*match, look=Look()):
-    canvas = Canvas(WIDTH, TALLEST, look)
-    return halves(canvas, canvas.d, *played(*match), HEAD + 8, WIDTH - look.margin)
+    canvas = Canvas(NARROW, TALLEST, look)
+    return halves(canvas, canvas.d, *played(*match), HEAD + 8, NARROW - look.margin)
 
 
 def tiles(monkeypatch, *match):
@@ -74,14 +74,14 @@ def test_an_ending_nobody_knows_leaves_a_plain_tile(monkeypatch):
 
 
 @pytest.mark.parametrize("results, half, count", [
-    ("r" * 13, 12, 2), ("rb" * 11, 12, 2), ("rb" * 15, 12, 3), ("rb" * 30, 12, 3), ("rrbbrrbbr", 4, 1),
+    ("r" * 13, 12, 2), ("rb" * 11, 12, 2), ("rb" * 15, 12, 3), ("rb" * 30, 12, 3), ("rrbbrrbb", 4, 1), ("rrbbrrbbr", 4, 3),
     ("r" * 5, 4, 1), ("r", 12, 1), ("rrrrr", 12, 1), ("rb" * 12, 12, 2)])
 def test_every_half_has_a_row_unless_all_fit_in_one(monkeypatch, results, half, count):
     seen, _ = tiles(monkeypatch, results, half)
     assert len(seen) == len(results)
     assert len({place[1] for place, *_ in seen}) == count
     for (left, top, right, bottom), *_ in seen:
-        assert Look.margin < left < right <= WIDTH - Look.margin + .01 and bottom - top == ROW
+        assert Look.margin < left < right <= NARROW - Look.margin + .01 and bottom - top == ROW
     # Even gaps within a row, and the same width everywhere.
     assert max(p[2] - p[0] for p, *_ in seen) - min(p[2] - p[0] for p, *_ in seen) < .01
     for (a, *_), (b, *_) in zip(seen, seen[1:]):
