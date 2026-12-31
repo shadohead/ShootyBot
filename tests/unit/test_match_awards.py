@@ -196,6 +196,12 @@ def test_a_second_clutch_is_told_too():
             award.text for award in given[i]}
 
 
+@pytest.mark.parametrize('gap,told', [(8, False), (9, False), (10, True), (23, True)])
+def test_a_few_kills_behind_the_same_agent_is_no_temu(gap, told):
+    rule = next(rule for rule in RULES if rule.key == 'temu')
+    assert (gap >= rule.least and rule.strength(gap, 24) >= 0) is told
+
+
 def test_an_ace_is_not_told_twice():
     """It is also the most kills in a round, and one of the multikills."""
     _, given = give(scored(raw_match(*[
@@ -309,9 +315,11 @@ def lively(seed):
         won = number >= 12 if comeback else r.random() < .5 + much
         winner = better if won else 'blue' if better == 'red' else 'red'
         loser, alive, events, t, planted = 'rb'[winner == 'red'], list(PLAYERS), [], 1.3, None
+        attack = 'rb'[12 <= number < 24]
+        defend = 'br'[12 <= number < 24]
         if r.random() < .4:
             t = planted = r.choice((20, 60, 99.9))
-            events.append((t, 'plant', r.choice(PLAYERS[:5])))
+            events.append((t, 'plant', r.choice([p for p in PLAYERS if p[0] == attack])))
         while any(p[0] == loser for p in alive) and len(alive) > 1:
             t = round(t + r.choice((0, .3, 1, 4, 12)), 1)
             if planted and t > planted + 44:
@@ -328,11 +336,11 @@ def lively(seed):
             if r.random() < .05 and any(p[0] == killer[0] for p in alive):
                 events.append((round(t + 2, 1), victim, killer))    # from the grave
                 alive.remove(killer)
-        blue = [p for p in alive if p[0] == 'b']
-        if planted and winner == 'blue' and blue:
-            events.append((planted + 44.4, 'defuse', blue[0]))
+        left = [p for p in alive if p[0] == defend]
+        if planted and winner[0] == defend and left:
+            events.append((planted + 44.4, 'defuse', left[0]))
         elif planted:
-            events += [(planted + 45.1, p, p) for p in blue[:2]]
+            events += [(planted + 45.1, p, p) for p in left[:2]]
         played.append((winner, *events))
     raw = raw_match(*played)
     places = [{'x': x, 'y': y} for x in (0, 900, 6000) for y in (0, 5000)]
@@ -358,8 +366,9 @@ def lively(seed):
                     p['location'] = {'x': -50_000, 'y': 900} if arena else r.choice(places)
     raw = scored(raw)
     for p in raw['players']['all_players']:
-        p['stats'].update(headshots=r.choice((0, 9)), bodyshots=r.choice((40, 180)),
+        p['stats'].update(headshots=r.choice((0, 9, 90)), bodyshots=r.choice((40, 180)),
                           legshots=r.choice((3, 35)))
+        p['damage_made'] = round(p['damage_made'] * r.choice((1, 1.6)))
         p['damage_received'] = r.choice((900, 3950, 9999))
         p['ability_casts']['x_cast'] = r.choice((0, 20, 120))
     return raw

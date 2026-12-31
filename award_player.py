@@ -33,6 +33,7 @@ BIG_GUNS = frozenset({
 FULL_BUY = 3_900                # credits of gear: a rifle and full armour
 RICHER = 1_500                  # credits of gear more than you counts as richer
 ONE_SHOT = 100                  # damage after which an enemy is nearly dead
+CHEAP = 5_000                   # credits for a kill, below which it is a bargain
 SAME_SPOT = 3                   # metres
 SEEN = 30                       # moments a player must be alive at to tell who was with them
 
@@ -70,6 +71,16 @@ class Player:
     def total(self, key: str, words: str) -> Optional[Found]:
         value = self.totals.get(key)
         return None if value is None else (value, words.format(f"{value:,}"))
+
+    def hits(self) -> Optional[List[int]]:
+        """To the head, body and legs, if there are enough of them to compare."""
+        hits = [self.totals.get(key) for key in ("headshots", "bodyshots", "legshots")]
+        return None if None in hits or sum(hits) < 30 else hits
+
+    def price(self) -> Optional[float]:
+        """Credits they spent for each of their kills."""
+        spent, kills = self.totals.get("spent"), self.totals.get("kills")
+        return spent / kills if spent and kills else None
 
     def side(self, attacking: bool) -> Found:
         rounds = self.facts.replay["rounds"]
@@ -201,6 +212,46 @@ def damage(p: Player) -> Optional[Found]:
     return None if adr is None else (adr, f"{adr} damage/round")
 
 
+def _kills_and_deaths(p: Player) -> Optional[Tuple[int, int, str]]:
+    kills, deaths = p.facts.lines[p.i].kills, p.facts.lines[p.i].deaths
+    return None if None in (kills, deaths) else (
+        kills, deaths, f"{kills} kill{'s' * (kills != 1)}, {deaths} death{'s' * (deaths != 1)}")
+
+
+def cheat_code(p: Player) -> Optional[Found]:
+    """How many more kills than deaths."""
+    line = _kills_and_deaths(p)
+    return line and (line[0] - line[1], line[2])
+
+
+def chaos(p: Player) -> Optional[Found]:
+    """In the most fights that somebody died of."""
+    line = _kills_and_deaths(p)
+    return line and (line[0] + line[1], line[2])
+
+
+def balanced(p: Player) -> Optional[Found]:
+    line = _kills_and_deaths(p)
+    return (line[0], line[2]) if line and line[0] == line[1] else None
+
+
+def headhunter(p: Player) -> Optional[Found]:
+    hits = p.hits()
+    return None if hits is None else (100 * hits[0] / sum(hits), f"{p.facts.lines[p.i].hs}% headshots")
+
+
+def tenderizer(p: Player) -> Optional[Found]:
+    """Damage for each kill, which is a lot when others finish what they began."""
+    kills, much = p.facts.lines[p.i].kills, p.totals.get("damage")
+    return None if much is None or not kills or kills < 5 else (
+        much / kills, f"{much / kills:.0f} damage a kill")
+
+
+def one_v_one(p: Player) -> Found:
+    n = sum(s.player == p.i and s.won and s.size == 1 for s in p.facts.stands)
+    return n, f"won the 1v1 {times(n)}"
+
+
 def robin_hood(p: Player) -> Found:
     def richer(k: Kill) -> bool:
         buys = p.facts.replay["rounds"][k.round - 1]["buy"]
@@ -260,6 +311,39 @@ def wingman(p: Player) -> Optional[Found]:
     return (n, (f"{helped} for {p.who(mate)}", f"{helped} for 1 ally")) if n else None
 
 
+def _kills_and_assists(p: Player) -> Optional[Tuple[int, int, str]]:
+    kills, helped = p.facts.lines[p.i].kills, p.facts.lines[p.i].assists
+    return None if None in (kills, helped) else (
+        kills, helped, f"{kills} kill{'s' * (kills != 1)}, {helped} assist{'s' * (helped != 1)}")
+
+
+def double_double(p: Player) -> Optional[Found]:
+    """Ten or more of both, in basketball."""
+    line = _kills_and_assists(p)
+    return line and (min(line[:2]), line[2])
+
+
+def point_guard(p: Player) -> Optional[Found]:
+    """How many more assists than kills, for somebody who has a lot of them."""
+    line = _kills_and_assists(p)
+    return (line[1] - line[0], line[2]) if line and line[1] >= 8 else None
+
+
+def reliable(p: Player) -> Optional[Found]:
+    """Percent of the rounds with a kill, an assist, a trade or their life, which is KAST."""
+    n = p.facts.useful[p.i]
+    if p.facts.rounds < 13:
+        return None
+    return 100 * n / p.facts.rounds, (f"useful in {n}/{p.facts.rounds} rounds",
+                                      f"useful {n}/{p.facts.rounds} rounds")
+
+
+def full_service(p: Player) -> Found:
+    """Both plants and defuses."""
+    n, m = p.facts.plants[p.i], p.facts.defuses[p.i]
+    return min(n, m), f"{n} plant{'s' * (n != 1)}, {m} defuse{'s' * (m != 1)}"
+
+
 def assists(p: Player) -> Found:
     return _some(p.facts.assists[p.i], "an assist", "{} assists")
 
@@ -311,6 +395,19 @@ def one_bullet(p: Player) -> Optional[Found]:
     if not shots:
         return None
     return len(shots), f"{max(shots)} kills, 1 bullet"
+
+
+def bargain(p: Player) -> Optional[Found]:
+    """Credits under ``CHEAP`` for a kill, so that less is more."""
+    price = p.price()
+    return None if price is None or p.totals["kills"] < 12 else (
+        CHEAP - price, f"{price:,.0f} credits a kill")
+
+
+def evil_twin(p: Player) -> Optional[Found]:
+    """As many kills as the enemy on the same agent, if it is more than a few."""
+    behind = temu(p)
+    return (1, behind[1]) if behind and behind[0] == 0 and p.totals["kills"] >= 10 else None
 
 
 def real_agent(p: Player) -> Optional[Found]:
@@ -463,6 +560,12 @@ def temu(p: Player) -> Optional[Found]:
         theirs - mine, f"{mine} kill{'s' * (mine != 1)}, theirs {theirs}")
 
 
+def trust_fund(p: Player) -> Optional[Found]:
+    price = p.price()
+    return None if price is None else (price, (
+        f"{price:,.0f} credits a kill", f"{price / 1000:.0f}k credits a kill"))
+
+
 def chef(p: Player) -> Optional[Found]:
     foe, n = _most(Counter(k.killer for k in p.lost))
     return (n, (f"{n} death{'s' * (n != 1)} to {p.who(foe)}", f"{n} deaths to 1 foe")) if n else None
@@ -512,11 +615,9 @@ def refund(p: Player) -> Found:
 
 def allergic(p: Player) -> Optional[Found]:
     """Percent of the hits that weren't to the head."""
-    hits = [p.totals.get(key) for key in ("headshots", "bodyshots", "legshots")]
-    if None in hits or sum(hits) < 30:
-        return None
-    return 100 - 100 * hits[0] / sum(hits), (
-        f"{hits[0]} head{'s' * (hits[0] != 1)} in {sum(hits)} hits")
+    hits = p.hits()
+    return None if hits is None else (100 - 100 * hits[0] / sum(hits),
+                                     f"{hits[0]} head{'s' * (hits[0] != 1)} in {sum(hits)} hits")
 
 
 def empty_calories(p: Player) -> Optional[Found]:

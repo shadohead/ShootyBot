@@ -112,6 +112,81 @@ def test_the_enemy_on_the_same_agent():
     assert finds.real_agent(player(raw)) is finds.temu(player(raw)) is None
 
 
+def test_as_many_kills_as_the_enemy_on_the_same_agent():
+    raw = rounds(*[('red', (5, 'red0', 'blue1'), (6, 'blue0', 'red1'))] * 10)
+    assert finds.evil_twin(player(raw)) == (1, '10 kills, theirs 10')
+    assert finds.evil_twin(player(rounds(*[KILL] * 10))) is None
+    few = rounds(*[('red', (5, 'red0', 'blue1'), (6, 'blue0', 'red1'))] * 9)
+    assert finds.evil_twin(player(few)) is None
+
+
+def scoreboard(who='red0', damage=None, spent=None, **stats):
+    """A player with this on the final scoreboard."""
+    raw = rounds(*quiet(20))
+    p = raw['players']['all_players'][AT[who]]
+    p['stats'].update(stats)
+    if damage is not None:
+        p['damage_made'] = damage
+    if spent is not None:
+        p['economy'] = {'spent': {'overall': spent}}
+    return player(raw, who)
+
+
+def test_kills_next_to_deaths():
+    good = scoreboard(kills=24, deaths=9)
+    assert finds.cheat_code(good) == (15, '24 kills, 9 deaths')
+    assert finds.chaos(good) == (33, '24 kills, 9 deaths')
+    assert finds.balanced(good) is None
+    assert finds.balanced(scoreboard(kills=15, deaths=15)) == (15, '15 kills, 15 deaths')
+    unknown = scoreboard(kills=None, deaths=3)
+    assert finds.cheat_code(unknown) is finds.chaos(unknown) is finds.balanced(unknown) is None
+
+
+def test_kills_next_to_assists():
+    p = scoreboard(kills=11, assists=14)
+    assert finds.double_double(p) == (11, '11 kills, 14 assists')
+    assert finds.point_guard(p) == (3, '11 kills, 14 assists')
+    # More than their kills, but still not a lot.
+    assert finds.point_guard(scoreboard(kills=2, assists=7)) is None
+
+
+def test_the_share_of_heads_needs_enough_hits():
+    p = scoreboard(headshots=20, bodyshots=25, legshots=5)
+    assert finds.headhunter(p) == (40, '40% headshots')
+    assert finds.headhunter(scoreboard(headshots=20, bodyshots=5, legshots=4)) is None
+
+
+def test_what_a_kill_cost_in_credits_and_in_damage():
+    cheap = scoreboard(kills=20, spent=36_000)
+    assert finds.bargain(cheap) == (3200, '1,800 credits a kill')
+    assert finds.bargain(scoreboard(kills=11, spent=11_000)) is None
+    assert finds.trust_fund(scoreboard(kills=5, spent=46_000)) == (
+        9200, ('9,200 credits a kill', '9k credits a kill'))
+    assert finds.trust_fund(scoreboard(kills=0, spent=46_000)) is None
+    assert finds.tenderizer(scoreboard(kills=10, damage=2700)) == (270, '270 damage a kill')
+    assert finds.tenderizer(scoreboard(kills=4, damage=2700)) is None
+
+
+def test_the_last_of_both_teams():
+    duel = ('red', *((5 + k, f'red{k % 4}', f'blue{k}') for k in range(4)),
+            *((20 + k, 'blue4', f'red{k + 1}') for k in range(4)), (40, 'red0', 'blue4'))
+    assert finds.one_v_one(player(rounds(duel, duel))) == (2, 'won the 1v1 twice')
+    assert finds.one_v_one(player(rounds(duel), 'blue4'))[0] == 0
+
+
+def test_rounds_in_which_somebody_was_useful():
+    died = ('blue', (5, 'blue0', 'red0'))
+    assert finds.reliable(player(rounds(KILL, *quiet(14), died))) == (
+        93.75, ('useful in 15/16 rounds', 'useful 15/16 rounds'))
+    assert finds.reliable(player(rounds(KILL, *quiet(2)))) is None      # too short to say
+
+
+def test_the_spike_both_ways():
+    p = player(rounds(KILL))
+    p.facts.plants[0], p.facts.defuses[0] = 3, 1
+    assert finds.full_service(p) == (1, '3 plants, 1 defuse')
+
+
 def test_an_agent_nobody_knows_is_nobodys_twin():
     raw = rounds(KILL)
     for p in raw['players']['all_players']:

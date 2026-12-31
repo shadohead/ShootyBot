@@ -567,9 +567,74 @@ def _complicated(p):
         side.bar((15.5, 22), (-26, 85), width=11)
 
 
+@_icon("evil_twin", FIGHT)
+def _evil_twin(p):
+    """The same face twice, and one of them has horns."""
+    left, right = p.at(28, 58, scale=.95), p.at(72, 58, scale=.95)
+    for side in right.both(0, 0):
+        side.poly((6, -31), (12, -48), (22, -34), (20, -20), (12, -29), fill=p.accent)
+    _head(left)
+    _head(right, p.accent)
+    for side in right.both(0, -12):
+        side.poly((3, 3), (14, -5), (13, 5), (6, 8), fill=CUT)
+    for side in left.both(0, -12):
+        side.box(4, -3, 12, 5, fill=CUT)
+
+
+@_icon("cheat_code", FIGHT)
+def _cheat_code(p):
+    """A controller."""
+    p.poly((26, 26), (74, 26), (90, 42), (96, 78), (84, 86), (66, 68), (34, 68), (16, 86), (4, 78), (10, 42))
+    p.box(22, 42, 44, 50, fill=CUT)
+    p.box(29, 35, 37, 57, fill=CUT)
+    p.gem(62, 52, 7, fill=p.accent)
+    p.gem(76, 41, 7, fill=p.accent)
+
+
+@_icon("chaos", FIGHT)
+def _chaos(p):
+    """Arrows every way at once."""
+    for k in range(8):
+        arrow, fill = p.at(50, 50, 45 * k), None if k % 2 else p.accent
+        arrow.box(6, -4, 32, 4, fill=fill)
+        arrow.poly((28, -13), (47, 0), (28, 13), fill=fill)
+    p.gem(50, 50, 13, gap=4)
+
+
+@_icon("headhunter", FIGHT)
+def _headhunter(p):
+    """Lined up."""
+    _head(p.at(50, 51, scale=.62))
+    p.ring(50, 50, 37, 0, 360, 7, p.accent)
+    for turn in (0, 90, 180, 270):
+        p.at(50, 50, turn).box(-3.5, -47, 3.5, -29, fill=p.accent)
+
+
+@_icon("tenderizer", FIGHT)
+def _tenderizer(p):
+    """A mallet with teeth, and what is under it."""
+    p.poly((10, 74), (28, 66), (72, 68), (92, 76), (86, 90), (20, 92), fill=p.accent)
+    p.gem(74, 79, 6, 6, fill=CUT)
+    p = p.at(44, 40, -20)
+    p.box(16, -8, 54, 4)
+    p.box(-26, -24, 16, 12)
+    for x in (-26, -12, 2):
+        p.poly((x, 12), (x + 14, 12), (x + 7, 23))
+
+
 # ---------------------------------------------------------------------------
 # When it mattered
 # ---------------------------------------------------------------------------
+
+@_icon("one_v_one", MOMENT)
+def _one_v_one(p):
+    """Two blades, crossed."""
+    for turn, fill in ((-45, p.accent), (45, p.ink)):
+        blade = p.at(50, 50, turn)
+        blade.poly((0, -57), (7, -46), (7, 24), (-7, 24), (-7, -46), fill=fill, gap=4)
+        blade.box(-17, 25, 17, 33, fill=fill, gap=3)
+        blade.box(-5, 33, 5, 52, fill=fill)
+
 
 @_icon("overtime", MOMENT)
 def _overtime(p):
@@ -718,6 +783,47 @@ def _taken(p):
     p.poly((38, 48), (62, 48), (68, 58), (50, 82), (32, 58), fill=CUT)
 
 
+@_icon("reliable", TEAM)
+def _reliable(p):
+    """A cog that does its job."""
+    for k in range(8):
+        p.at(50, 50, 45 * k).poly((-11, -30), (-8, -47), (8, -47), (11, -30))
+    p.gem(50, 50, 36, 16)
+    p.gem(50, 50, 24, 16, fill=CUT)
+    p.bar((36, 50), (47, 61), (66, 38), width=9, fill=p.accent, gap=3)
+
+
+@_icon("double_double", TEAM)
+def _double_double(p):
+    """One ball for the kills, and one for the assists."""
+    for x, y, fill in ((66, 34, p.accent), (35, 65, p.ink)):
+        p.gem(x, y, 29, 12, fill=fill, gap=5)
+        p.box(x - 30, y - 2, x + 30, y + 2, fill=CUT)
+        for side in p.both(x, y):
+            side.bar((24, -22), (11, -9), (11, 9), (24, 22), width=4, fill=CUT)
+
+
+@_icon("point_guard", TEAM)
+def _point_guard(p):
+    """A play drawn on a board."""
+    p.ring(24, 74, 13, width=9)
+    for turn in (45, -45):
+        p.at(74, 72, turn).box(-17, -4.5, 17, 4.5)
+    p.bar((24, 52), (24, 36), (36, 24), (66, 24), width=9, fill=p.accent)
+    p.poly((62, 7), (90, 24), (62, 41), fill=p.accent)
+
+
+@_icon("full_service", TEAM)
+def _full_service(p):
+    """The bell on the counter, ringing."""
+    p.box(44, 38, 56, 48)
+    p.poly((20, 76), (24, 60), (38, 48), (62, 48), (76, 60), (80, 76))
+    p.box(14, 81, 86, 91)
+    p.box(45, 8, 55, 28, fill=p.accent)
+    for side in p.both(50, 0):
+        side.bar((22, 34), (33, 18), width=9, fill=p.accent)
+
+
 @_icon("survived", TEAM)
 def _survived(p):
     p.bar((66, 88), (88, 82), (90, 62), (78, 48), width=9, fill=p.accent)
@@ -796,6 +902,28 @@ def _retirement(p):
            (62, 92), (60, 82), (40, 82), (38, 92), (24, 92), (22, 78), (13, 66), (14, 52))
     p.box(32, 46, 54, 51, fill=CUT)
     p.gem(70, 56, 5, 4, 45, fill=CUT)
+
+
+@_icon("bargain", STYLE)
+def _bargain(p):
+    """Scissors, along the dotted line."""
+    for x in (10, 30, 50, 70):
+        p.box(x, 82, x + 13, 89, fill=p.accent)
+    for side in p.both(50, 42):
+        side.poly((-4, 2), (24, -36), (28, -24), (8, 10))
+        side.ring(-20, 20, 11, width=7)
+
+
+@_icon("balanced", STYLE)
+def _balanced(p):
+    """As all things should be."""
+    p.gem(50, 14, 8, fill=p.accent)
+    p.box(46, 20, 54, 84)
+    p.box(10, 26, 90, 33)
+    p.poly((36, 84), (64, 84), (72, 93), (28, 93))
+    for side in p.both(50, 0):
+        side.bar((16, 62), (30, 32), (44, 62), width=3.5)
+        side.poly((12, 60), (48, 60), (41, 72), (19, 72), fill=p.accent)
 
 
 @_icon("thrift", STYLE)
@@ -1021,6 +1149,15 @@ def _temu(p):
     p.poly((50, 50), (32, 43), (35, 53), (47, 57), fill=CUT)
     p.poly((70, 74), (62, 65), (47, 68), (47, 74), (60, 71.5), (65, 79), fill=CUT)
     _tag(p.at(23, 60, 16))
+
+
+@_icon("trust_fund", TEASE)
+def _trust_fund(p):
+    """It begins with a bottle."""
+    p.poly((44, 4), (56, 4), (59, 15), (66, 22), (34, 22), (41, 15), fill=p.accent)
+    p.box(28, 25, 72, 35, fill=p.accent)
+    p.poly((34, 39), (66, 39), (72, 48), (72, 88), (66, 94), (34, 94), (28, 88), (28, 48))
+    _credits(p.at(50, 67), 11, CUT)
 
 
 @_icon("chef", TEASE)
