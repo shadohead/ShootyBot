@@ -113,7 +113,7 @@ def save(db, replays, people=None, name=NAME):
 # ---------------------------------------------------------------------------
 
 def rows(*found):
-    return gzip.compress(json.dumps(found).encode())
+    return gzip.compress(json.dumps(found).encode(), mtime=0)      # the same every second
 
 
 def plants(rank=13, **won):

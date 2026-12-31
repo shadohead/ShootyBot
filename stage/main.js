@@ -83,7 +83,8 @@ async function film(job) {
     const ready = performance.now();
     const { frames, stills } = await shoot(made, job, send, alive);
     for (const blob of stills) await send(blob);
-    return { frames, stills: stills.length, load: Math.round(ready - began), draw: Math.round(performance.now() - ready) };
+    return { frames, stills: stills.length, load: Math.round(ready - began), draw: Math.round(performance.now() - ready),
+      ...renderer.info.memory };              // geometries and textures: about the same for every round of a map
   } finally {
     made.close();
   }

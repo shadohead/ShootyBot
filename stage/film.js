@@ -42,6 +42,18 @@ const spark = () => glow((c) => {
   c.beginPath(); c.arc(0, 0, 18, 0, 7); c.fill();
 });
 
+// Give back what the graphics card holds for everything in a scene. It would keep that for
+// as long as the page lives. Pictures stay, as the wardrobe has them for the next round.
+function free(scene) {
+  const skeletons = new Set();
+  scene.traverse((o) => {
+    if (o.isMesh) o.geometry.dispose();
+    if (o.isMesh || o.isSprite) o.material.dispose();
+    if (o.skeleton) skeletons.add(o.skeleton);
+  });
+  skeletons.forEach((s) => s.dispose());
+}
+
 export class Film {
   constructor(renderer, canvas, wardrobe, map, job) {
     Object.assign(this, { renderer, canvas, wardrobe, map, job });
@@ -69,7 +81,8 @@ export class Film {
     this.last = new OffscreenCanvas(job.width, job.height);
     this.hud = new Hud(this.c, await pieces(job.hud), job.width, job.height);
     this.card = job.card && (await pieces({ image: job.card.image })).image;
-    const flash = new THREE.SpriteMaterial({ map: spark(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+    this.spark = spark();
+    const flash = new THREE.SpriteMaterial({ map: this.spark, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
     this.flashes = Array.from({ length: 10 }, () => new THREE.Sprite(flash.clone()));
     this.own = new THREE.Sprite(flash.clone());
     this.own.material.depthTest = false;
@@ -330,9 +343,14 @@ export class Film {
   }
 
   close() {
-    this.scene.remove(this.map.group);
-    for (const actor of this.actors ?? []) actor.close();
-    this.lines?.forEach((l) => l.geometry.dispose());
+    this.scene.remove(this.map.group);          // these two are used again
+    for (const actor of this.actors ?? []) {
+      this.scene.remove(actor.root);
+      actor.close();
+    }
+    free(this.scene);
+    free(this.hands.scene);
+    this.spark?.dispose();
   }
 }
 
