@@ -1377,6 +1377,11 @@ Rules that are easy to break:
 - **The numbers in `stage_motion` and `stage_moves` were measured on a real recording**, not made up: how long two people see each other before a kill, how far they step out, how fast they stop, how far off they aim.
   A tuple of five holds the 10th, 25th, 50th, 75th and 90th percentile, and `moves.draw` picks a value from it.
   Change one only after measuring it again, and compare the result with a recording of the same round.
+- **Nothing jolts.**
+  The view is where a viewer notices it first: it stays on a point in the world while they move, drifts for a small change, turns in one movement for a big one, and keeps its height (`moves.views`, `_wish`).
+  A view that hops a few degrees and stands still again has the right numbers on average and still looks broken, so also count the hops: a real view has few turns shorter than 200 ms.
+  Whatever is filled in between two samples is a curve and not a line, in `film.js` and in `Recorded`, and the videos have 60 frames a second.
+  The same goes for a burst: a gun's animation starts thrown back and is cut off by the next shot, so `hands.js` spreads each shot over a few frames, and the flash at the muzzle fades instead of going out.
 - **What was recorded always wins over what looks natural**: at each kill everybody is where Riot says, and whoever shoots stands and aims at the victim.
   A victim only shoots back when the damage says they hit.
   Everything random comes from a seed of the round, so the same round always looks the same.

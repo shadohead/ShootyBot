@@ -183,6 +183,21 @@ class Recordings:
 # One round of it
 # ---------------------------------------------------------------------------
 
+def _step(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """From one sample to the next: x, y, z, yaw and pitch. None at all when it is a teleport."""
+    step = b[1:] - a[1:]
+    step[3:] = (step[3:] + math.pi) % (2 * math.pi) - math.pi
+    return step * 0 if math.dist(a[1:4], b[1:4]) > FAR else step
+
+
+def _curve(before: np.ndarray, step: np.ndarray, after: np.ndarray, part: float) -> np.ndarray:
+    """How far along ``step`` somebody is, without a jolt at either end of it. It never
+    goes beyond where they were seen, so whoever stands still does."""
+    def ease(one, other):
+        return np.where(one * other > 0, 2 * one * other / np.where(one + other == 0, 1, one + other), 0)
+    begin, end = ease(before, step), ease(step, after)
+    return part * (begin + part * (3 * step - 2 * begin - end + part * (begin + end - 2 * step)))
+
 class Recorded:
     """The same as ``stage_motion.Guessed``, but as it was."""
     exact = True
@@ -283,12 +298,11 @@ class Recorded:
         if way is None or not len(way):
             return None
         n = int(np.searchsorted(way[:, 0], t))
-        a, b = way[max(0, n - 1)], way[min(n, len(way) - 1)]
+        before, a, b, after = (way[min(max(k, 0), len(way) - 1)] for k in range(n - 2, n + 2))
         part = 0.0 if b[0] <= a[0] else min(1.0, max(0.0, (t - a[0]) / (b[0] - a[0])))
         if math.dist(a[1:4], b[1:4]) > FAR:
-            a = b = b if part >= .5 else a
-        x, y, z = a[1:4] + (b[1:4] - a[1:4]) * part
-        yaw, pitch = (a[k] + ((b[k] - a[k] + math.pi) % (2 * math.pi) - math.pi) * part for k in (4, 5))
+            before = a = b = after = b if part >= .5 else a
+        x, y, z, yaw, pitch = a[1:] + _curve(*(_step(p, q) for p, q in ((before, a), (a, b), (b, after))), part)
         # The floor tells a crouch and a jump apart from a slope.
         floor = min(self.floors.under(x, y), key=lambda h: abs(z - CENTRE - h), default=None)
         up = CENTRE if floor is None else z - floor

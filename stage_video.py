@@ -37,16 +37,16 @@ from stage_motion import RATES, Guessed
 from stage_recording import Recorded, recordings
 from stage_script import RESULT_MS, Script
 
-FPS = 30
-STEP_MS = 50                    # how often everybody's place is sent; the page fills in between
-RAW_BITS = 24_000_000           # a second, between the page and ffmpeg
+FPS = 60                        # a view that turns stutters at 30
+STEP_MS = 20                    # how often everybody's place is sent; the page fills in between
+RAW_BITS = 40_000_000           # a second, between the page and ffmpeg
 SOUND_BITS = 96_000
 ROOM = .96                      # of the size allowed, as an encoder can miss its aim a little
 TRIES = 3                       # at that
 MOST_BITS = 5_000_000           # a second; more can't be seen
 STAND_IN = {"warden": "guardian", "melee": "knife"}     # what there is no model of, and the likest one
 GUNS = set(RATES) - set(STAND_IN)
-SECONDS = 100                   # give up rather than hold the worker for ever
+SECONDS = 150                   # give up rather than hold the worker for ever
 CORES = 6                       # a computer with fewer has other things to do
 FAILURES = 2                    # in a row, before a worker leaves it at the map
 MAX_BYTES = 4_700_000           # so that two fit in a message, as under a recap
@@ -109,7 +109,7 @@ def _take(motion, script: Script, n: int) -> dict:
                 latest[i] = {"i": i, "from": k, "s": []}
                 runs.append(latest[i])
             x, y, z = state.at
-            latest[i]["s"] += [round(x, 1), round(y, 1), round(z, 1), round(state.yaw, 4), round(state.pitch, 4),
+            latest[i]["s"] += [round(x, 2), round(y, 2), round(z, 2), round(state.yaw, 5), round(state.pitch, 5),
                                round(state.crouch, 2)]
             gun, known = _model(motion.gun(i, t)), guns.setdefault(str(i), [])
             if not known or known[-1][1] != gun:

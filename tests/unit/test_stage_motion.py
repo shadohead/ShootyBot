@@ -3,6 +3,7 @@
 import json
 import math
 
+import numpy as np
 import pytest
 
 from replay_chart import painter_for
@@ -179,6 +180,17 @@ def test_nobody_is_faster_than_the_game_allows_or_snaps_round():
     states = [motion.at(t)[4] for t in range(0, 14_000, 100)]
     assert len({state.pitch for state in states}) > 10
     assert sum(speed > .3 for speed in speeds(motion, 4, 0, 14_000)) > 200
+
+
+def test_views_drift_and_turn_and_hardly_ever_hop():
+    motion, _ = guessed((9, 'red0', 'blue0'), (10, 'blue1', 'red1'), (10.3, 'blue1', 'red2'), (14, 'red3', 'blue3'), blocks=COVER)
+    hops = seconds = 0
+    for i in (0, 4, 6, 7, 9):
+        yaws = np.array([motion.at(t)[i].yaw for t in range(int(motion.start), 14_000, 20)])
+        fast = np.abs(np.degrees(np.diff(np.unwrap(yaws)))) / .02 > 15
+        begins, ends = np.flatnonzero(np.diff(np.r_[0, fast, 0])).reshape(-1, 2).T
+        hops, seconds = hops + int((ends - begins < 10).sum()), seconds + len(yaws) * .02
+    assert hops / seconds < .3                          # it was once a second when they did
 
 
 def test_a_victim_who_hit_back_was_looking_at_the_killer():
