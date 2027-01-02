@@ -219,9 +219,9 @@ export class Hands {
       clips.armsWalk.put(arms.bones, clips.armsWalk.map, (turn - Math.floor(turn)) * clips.armsWalk.duration, true, walks);
     }
     // The gun trails a little behind a turn, and comes up from below when it is drawn.
-    const lag = (v, most) => most * Math.tanh((v ?? 0) / most);
+    const lag = (v, most) => most * Math.tanh(v / most);
     const up = is.drawn !== null && is.drawn !== undefined ? 1 - between(is.drawn, [0, DRAWS]) : 0;
-    set.root.rotation.set(lag(is.lag?.pitch * -.15, .03) - up * up * .9, lag(is.lag?.yaw * .15, .05), 0);
+    set.root.rotation.set(lag((is.lag?.pitch ?? 0) * -.15, .03) - up * up * .9, lag((is.lag?.yaw ?? 0) * .15, .05), 0);
     set.root.position.set(0, -.12 * up * up, 0);
     set.root.updateMatrixWorld(true);
   }
