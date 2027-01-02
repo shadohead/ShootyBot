@@ -11,8 +11,11 @@ import { between } from "./pose.js";
 
 const EYE = 1.76, LOW = 1.4;                    // metres: standing and crouched
 const FOV = 70.53;                              // up and down, which is 103 across
-const FLASH_MS = 45, TRACE_MS = 85, SWITCH_MS = 150, CARD_FADE_MS = 200;
-const FAR = 400;                                // cm in a step: a teleport, not a run
+const FLASH_MS = 70, TRACE_MS = 85, SWITCH_MS = 150, CARD_FADE_MS = 200;
+const FAR = 170;                                // cm in a step: a teleport, not a run
+const JUMPS = 400;                              // and in the time that a speed is taken over
+const LAG = [20, 40, 60, 80, 100, 130, 160, 200], LAG_MS = 55;      // how the gun trails behind the view
+const RECENT_MS = 2500, KICK = .007, KICK_MS = 45;      // no shot is felt for longer; radians, and when it is highest
 const INSIDE = 110;                             // cm: a teammate this close isn't seen, as in the game
 const WIDE = 6;                                 // numbers per sample
 const three = (x, y, z) => new THREE.Vector3(y / 100, z / 100, -x / 100);
@@ -122,13 +125,19 @@ export class Film {
     const a = Math.floor(at), w = at - a, s = run.s;
     const get = (index, f) => s[Math.min(Math.max(index, 0), n - 1) * WIDE + f];
     const far = Math.hypot(get(a + 1, 0) - get(a, 0), get(a + 1, 1) - get(a, 1)) > FAR;
+    // Through the samples in a curve, as a corner in it can be seen as a jolt.
+    const curve = (p0, p1, p2, p3) =>
+      p1 + .5 * w * (p2 - p0 + w * (2 * p0 - 5 * p1 + 4 * p2 - p3 + w * (3 * (p1 - p2) + p3 - p0)));
     const line = (f) => {
       if (far) return get(w < .5 ? a : a + 1, f);
       const p0 = get(a - 1, f), p1 = get(a, f), p2 = get(a + 1, f), p3 = get(a + 2, f);
       if (Math.abs(p1 - p0) > FAR || Math.abs(p3 - p2) > FAR) return p1 + (p2 - p1) * w;
-      return p1 + .5 * w * (p2 - p0 + w * (2 * p0 - 5 * p1 + 4 * p2 - p3 + w * (3 * (p1 - p2) + p3 - p0)));
+      return curve(p0, p1, p2, p3);
     };
-    const angle = (f) => get(a, f) + short(get(a + 1, f) - get(a, f)) * w;
+    const angle = (f) => {
+      const p1 = get(a, f), p0 = p1 + short(get(a - 1, f) - p1), p2 = p1 + short(get(a + 1, f) - p1);
+      return curve(p0, p1, p2, p2 + short(get(a + 2, f) - p2));
+    };
     const stance = get(a, 5) + (get(a + 1, 5) - get(a, 5)) * w;
     return { x: line(0), y: line(1), z: line(2), yaw: angle(3), pitch: angle(4),
       crouch: Math.max(0, stance), air: Math.max(0, -stance) };
@@ -137,7 +146,17 @@ export class Film {
   #moves(take, i, t, now) {
     const a = this.at(take, i, t - 75) ?? now, b = this.at(take, i, t + 75) ?? now;
     const dx = b.x - a.x, dy = b.y - a.y, far = Math.hypot(dx, dy);
-    return { speed: far > FAR ? 0 : far / 100 / .15, way: Math.atan2(dy, dx) - now.yaw };
+    return { speed: far > JUMPS ? 0 : far / 100 / .15, way: Math.atan2(dy, dx) - now.yaw };
+  }
+
+  // How far the view has turned away from where it was a moment ago, on average.
+  #lag(take, t, own) {
+    let all = 0, yaw = 0, pitch = 0;
+    for (const ms of LAG) {
+      const then = this.at(take, take.who, t - ms) ?? own, w = Math.exp(-ms / LAG_MS);
+      all += w; yaw += w * short(own.yaw - then.yaw); pitch += w * (own.pitch - then.pitch);
+    }
+    return { yaw: yaw / all, pitch: pitch / all };
   }
 
   #inside(take, i, now, me) {
@@ -209,10 +228,9 @@ export class Film {
   #look(take, t, heads) {
     const { camera, job } = this, is = heads.get(take.who);
     if (is) {
-      const kick = this.#since(take.who, t);
       camera.position.copy(three(is.x, is.y, is.z));
       camera.position.y += EYE + (LOW - EYE) * is.crouch;
-      camera.rotation.set(is.pitch + (kick === null ? 0 : .006 * Math.exp(-kick / 60)), -is.yaw, 0);
+      camera.rotation.set(is.pitch + this.#kick(take.who, t), -is.yaw, 0);
       camera.updateMatrixWorld();
       return 0;
     }
@@ -233,9 +251,14 @@ export class Film {
     return Math.max(age, .001);
   }
 
+  // Ms since each of somebody's latest shots.
   #since(who, t) {
-    const shot = this.job.fires.findLast((f) => f.who === who && f.t <= t);
-    return shot ? t - shot.t : null;
+    return this.job.fires.filter((f) => f.who === who && f.t <= t && t - f.t < RECENT_MS).map((f) => t - f.t);
+  }
+
+  // How far up the shots push the view: each rises and falls, and one goes over into the next.
+  #kick(who, t) {
+    return KICK * Math.tanh(this.#since(who, t).reduce((all, ms) => all + ms / KICK_MS * Math.exp(1 - ms / KICK_MS), 0));
   }
 
   #shots(take, t, heads, lost) {
@@ -244,12 +267,11 @@ export class Film {
     this.lines.forEach((l) => { l.visible = false; });
     this.own.visible = false;
     if (own) {
-      const gun = this.#gun(take, take.who, t), shot = this.#since(take.who, t);
-      const before = this.at(take, take.who, t - 40) ?? own;
+      const gun = this.#gun(take, take.who, t), shots = this.#since(take.who, t);
       const reload = job.reloads?.findLast((r) => r.who === take.who && r.t <= t);
-      this.hands.pose({ gun: gun.name, shot: shot === null ? null : shot / 1000, reload: reload ? (t - reload.t) / 1000 : null,
+      this.hands.pose({ gun: gun.name, shots: shots.map((ms) => ms / 1000), reload: reload ? (t - reload.t) / 1000 : null,
         drawn: gun.since === null ? null : gun.since / 1000, gone: this.gone[take.who], speed: own.speed, aims: 0,
-        yawRate: short(own.yaw - before.yaw) / .04, pitchRate: short(own.pitch - before.pitch) / .04 }, job.width / job.height);
+        lag: this.#lag(take, t, own) }, job.width / job.height);
     }
     let f = 0, l = 0;
     for (const fire of job.fires) {
@@ -266,7 +288,9 @@ export class Film {
       const to = fire.to ? three(...fire.to) : (mine ? camera.position : from).clone().addScaledVector(
         three(Math.cos(fire.yaw) * Math.cos(fire.pitch), Math.sin(fire.yaw) * Math.cos(fire.pitch), Math.sin(fire.pitch)), 8000);
       if (age < FLASH_MS && fire.gun) {
-        const size = .8 + .4 * Math.abs(Math.sin(fire.t * 7.3)), turn = fire.t * 2.1 % 6.28;
+        // It flares up and fades. One that is only there or not flickers in a burst.
+        const gone = age / FLASH_MS, size = (.9 + .2 * Math.abs(Math.sin(fire.t * 7.3))) * (.75 + .4 * gone);
+        const turn = .35 * Math.sin(fire.t * 2.1), glow = (1 - gone) ** 1.4;
         if (mine) {
           this.own.visible = true;
           this.own.position.copy(from).project(camera);
@@ -275,12 +299,14 @@ export class Film {
           this.own.position.sub(this.hands.camera.position).setLength(.55).add(this.hands.camera.position);
           this.own.scale.setScalar(.11 * size);
           this.own.material.rotation = turn;
+          this.own.material.opacity = glow;
         } else if (f < this.flashes.length) {
           const flash = this.flashes[f++];
           flash.visible = true;
           flash.position.copy(from);
           flash.scale.setScalar(.34 * size);
           flash.material.rotation = turn;
+          flash.material.opacity = glow;
         }
       }
       if (l < this.lines.length) this.#line(this.lines[l++], from, to, age / TRACE_MS);

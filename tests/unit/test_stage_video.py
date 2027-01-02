@@ -103,7 +103,7 @@ def test_a_round_in_3d(stage, played):
         assert take['health'] is None
         for run in take['runs']:                # to the end of the take, or until they die
             assert len(run['s']) % 6 == 0
-        assert max(r['from'] + len(r['s']) / 6 for r in take['runs']) * 50 >= take['end'] - take['start']
+        assert max(r['from'] + len(r['s']) / 6 for r in take['runs']) * job['step'] >= take['end'] - take['start']
     assert job['hud']['note'].startswith('data:')       # that it is a guess
     streams = json.loads(subprocess.run(
         ['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', '-'], input=video, capture_output=True).stdout)
@@ -159,12 +159,12 @@ def test_what_somebody_holds():
 
 @needs_ffmpeg
 def test_a_video_is_never_too_large_to_post(tmp_path):
-    raw = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=640x360:r=30,geq=random(1)*255:128:128',
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'nullsrc=s=640x360:r={stage_video.FPS},geq=random(1)*255:128:128',
                           '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-f', 'h264', '-'],
                          check=True, capture_output=True).stdout
     assert len(raw) > 1_000_000
-    video = stage_video.finish([raw], [Cue(500, 'beep', 0)], 2, Assets(), 400_000)
-    assert 200_000 < len(video.getvalue()) <= 400_000
+    video = stage_video.finish([raw], [Cue(500, 'beep', 0)], 2, Assets(), 800_000)
+    assert 400_000 < len(video.getvalue()) <= 800_000
 
 
 # --- the reel ----------------------------------------------------------------

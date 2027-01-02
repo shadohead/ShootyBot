@@ -86,6 +86,20 @@ def test_a_step_is_filled_in_but_a_teleport_is_not():
     assert motion.at(32_090 - zero)[0].at[0] == pytest.approx(x + 3000, abs=.2)
 
 
+def test_between_two_samples_nothing_jolts_and_whoever_stands_still_does():
+    made = view(ROUNDS)
+    way, x, zero = made['tracks'][0]['samples'], spot('red0')['x'], 30_000 + SHIFT
+    at = next(k for k in range(0, len(way), 6) if way[k] == 32_000)
+    for n in range(1, len(way[at:]) // 6):              # off they go, for a second
+        way[at + n * 6 + 1] = x + 150 - 150 * math.cos(math.pi * min(n, 20) / 20)
+    motion = recorded(made=made)
+    here = np.array([motion.at(t - zero)[0].at[0] for t in range(31_900, 33_200, 5)])
+    speed = np.diff(here) / .5                          # m a second
+    assert speed.max() == pytest.approx(4.7, abs=.2) and speed.min() > -.05
+    assert np.abs(np.diff(speed)).max() < .25           # a line from one to the next has corners of 0.7
+    assert np.ptp(here[:20]) < .11 and np.ptp(here[-30:]) < .11
+
+
 def test_the_file_of_another_match_is_refused():
     others = view(ROUNDS)
     others['players'][0]['agent'] = 'Iris'

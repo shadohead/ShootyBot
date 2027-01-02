@@ -30,7 +30,9 @@ EYE, LOW_EYE = 176, 140         # cm above the floor, standing and crouched
 CHEST, HEAD = 130, 165          # where a shot goes that only hit the body, and one that hit the head
 BURST_MS = 900                  # no longer than this is anybody shown shooting at someone
 FAR = 2_000                     # cm; seeing this far ahead is far enough
+AHEAD = 1_500                   # cm; how far away a thing is that somebody looks at, when nobody knows what it is
 ASIDE = tuple(math.radians(20 * k * side) for k in range(7) for side in ((1, -1) if k else (1,)))
+STAYS = math.radians(40)        # nobody looks elsewhere for something this close to what they look at
 CALM = math.radians(-1)         # where people look who aren't shooting, a little down
 TOO_FAST = .8                   # cm a ms; nobody runs that
 SAME_SPOT = 60                  # cm; closer than this is no teleport
@@ -465,14 +467,18 @@ class Guessed:
     def _open(self, at, yaw: float) -> float:
         """The nearest direction to one in which there is something to see. Nobody looks at
         a wall for long."""
-        eye, best = above(at, EYE), (-math.inf, yaw)
+        best = -math.inf, yaw
         for aside in ASIDE:
             less = abs(aside) / math.radians(150)
             if 1 - less <= best[0]:             # not even a free view is better
                 break
-            way = math.cos(yaw + aside) * FAR, math.sin(yaw + aside) * FAR
-            best = max(best, (self.floors.reach(eye, (eye[0] + way[0], eye[1] + way[1], eye[2])) - less, yaw + aside))
+            best = max(best, (self._free(at, yaw + aside) - less, yaw + aside))
         return best[1]
+
+    def _free(self, at, yaw: float) -> float:
+        """How much of the way ahead somebody sees in a direction."""
+        eye = above(at, EYE)
+        return self.floors.reach(eye, (eye[0] + math.cos(yaw) * FAR, eye[1] + math.sin(yaw) * FAR, eye[2]))
 
     @staticmethod
     def _yaw(angle: Optional[float]) -> Optional[float]:
@@ -483,7 +489,18 @@ class Guessed:
         """Where somebody has to look at any time to look at somebody else."""
         def at(t: float):
             k = self._tick(t)
-            return look(above(self._at[i][k], EYE - (EYE - LOW_EYE) * max(0, self._low[i][k])), above(self._at[j][k], up))
+            return look(self._eye(i, k), above(self._at[j][k], up))
+        return at
+
+    def _eye(self, i: int, k: int) -> Tuple[float, float, float]:
+        return above(self._at[i][k], EYE - (EYE - LOW_EYE) * max(0, self._low[i][k]))
+
+    def _watch(self, i: int, spot, aside: float = 0, up: float = 0):
+        """Where somebody has to look at any time to keep their eyes on a place, or a bit
+        beside it."""
+        def at(t: float):
+            yaw, pitch = look(self._eye(i, self._tick(t)), spot)
+            return yaw + aside, pitch + up
         return at
 
     def _aims(self, i: int) -> List[Aim]:
@@ -506,19 +523,19 @@ class Guessed:
             if victim and duel.t - sight < 330:         # too late
                 turned = duel.t + 1
             react = max(sight, min(sight + react, turned - 60))
-            yaw, pitch = at(sight)
             begin = sight - draw(rng, READY)
             # However quick the kill was, they aimed there before it, and corrected that in time.
             there = min(sight, hits - moves.turn_ms(off[0] - off[1]) - 20)
             begin = min(begin, there - 100)
-            before = Aim(begin, max(react, there), (yaw + off[0], pitch + off[0] * rng.uniform(-.35, .35)), sure=(there, there))
+            spot = above(self._at[duel.killer if victim else duel.victim][self._tick(sight)], up)
+            before = Aim(begin, max(react, there), at=self._watch(i, spot, off[0], off[0] * rng.uniform(-.35, .35)), sure=(there, there))
             aims.append(before)
             end = duel.t + (0 if victim else rng.uniform(140, 320))
             if turned < duel.t:
                 def follow(t, at=at, off=off[1], stop=duel.t):
                     yaw, pitch = at(min(t, stop))
                     return yaw + off, pitch
-                aims.append(Aim(turned, end, at=follow, sure=(min(hits, duel.t), duel.t)))
+                aims.append(Aim(turned, end, at=follow, sure=(min(hits, duel.t), duel.t), enemy=True))
             else:
                 aims[-1] = before._replace(end=end, sure=(there, duel.t))
             busy.append((begin, sight, end))
@@ -527,7 +544,9 @@ class Guessed:
             if yaw is None or point.died or any(sight - 60 <= point.t <= end + 60 for _, sight, end in busy):
                 continue
             rng = Random(point.t * 17 + i)
-            aims.append(Aim(point.t - rng.uniform(60, 700), point.t + rng.uniform(60, 600), (yaw, CALM + math.radians(rng.gauss(0, 2))),
+            eye, pitch = self._eye(i, self._tick(point.t)), CALM + math.radians(rng.gauss(0, 2))
+            spot = eye[0] + AHEAD * math.cos(yaw), eye[1] + AHEAD * math.sin(yaw), eye[2] + AHEAD * math.tan(pitch)
+            aims.append(Aim(point.t - rng.uniform(60, 700), point.t + rng.uniform(60, 600), at=self._watch(i, spot),
                             sure=(point.t, point.t)))
         return moves.in_turn(aims)
 
@@ -549,23 +568,27 @@ class Guessed:
         """Where there is something to see in about that direction."""
         at = self._at[i][k]
         yaw = self._open(at, yaw)
-        return moves.Glance((yaw, 0.0), (at[0] + 1_500 * math.cos(yaw), at[1] + 1_500 * math.sin(yaw)))
+        return moves.Glance((yaw, 0.0), (at[0] + AHEAD * math.cos(yaw), at[1] + AHEAD * math.sin(yaw)))
 
     def _wish(self, i: int, rng: Random):
         """Where somebody looks who sees no enemy: down their way as far as they see it, or
-        to where one could come from. They stay with that for a while."""
+        to where one could come from. They stay with that for a while, and their view only
+        wanders around it."""
         at, until, last, foe, glance = self._at[i], -math.inf, -10_000, False, moves.Glance((0.0, 0.0))
+        beside = up = aside = 0.0
         foes = [j for j in self._at if self.cast.team[j] != self.cast.team[i]]
         missed = [(duel.t, duel.killer) for duel in self._duels if duel.victim == i and not duel.aware]
 
         def wish(t: float) -> moves.Glance:
-            nonlocal until, last, foe, glance
+            nonlocal until, last, foe, glance, beside, up, aside
             k = self._tick(t)
             step = at[min(k + 5, len(at) - 1)] - at[max(0, k - 5)]
             speed, heading = math.hypot(*step[:2]) / (10 * moves.TICK), math.atan2(step[1], step[0])
-            if t >= until:
+            fresh = t >= until
+            if fresh:
                 foe = rng.random() < (.3 if speed > .45 else .5 if speed > .2 else .75)
                 until, last = t + rng.uniform(1_200, 5_000), -10_000
+                aside, up = math.radians(rng.gauss(0, 9)), math.radians(draw(rng, moves.PITCH))
             if (k - last) * moves.TICK > 350:
                 # Whoever is about to be shot by somebody they don't see looks for the others.
                 there = {j: self._at[j][k] - at[k] for j in foes if self._alive(j, t)}
@@ -577,16 +600,23 @@ class Guessed:
                     yaw = rng.uniform(-math.pi, math.pi) if near is None else math.atan2(near[1], near[0])
                     if speed > .25 and abs(short(yaw - heading)) > math.radians(100):       # nobody runs backwards
                         yaw = heading + math.copysign(math.radians(rng.uniform(20, 95)), short(yaw - heading))
-                    found = self._to(i, k, yaw + math.radians(rng.gauss(0, 9)))
+                    found = self._to(i, k, yaw + aside)
+                    if not fresh and glance.point:              # what they look at is as good as ever
+                        same = math.atan2(glance.point[1] - at[k][1], glance.point[0] - at[k][0])
+                        if abs(short(found.look[0] - same)) < STAYS and self._free(at[k], same) > .7 * self._free(at[k], found.look[0]):
+                            found = moves.Glance((same, glance.look[1]), glance.point)
                 # Two who look at each other would shoot, and that would be known.
                 for j, way in there.items():
-                    beside = short(found.look[0] - math.atan2(way[1], way[0]))
-                    if abs(beside) < BLIND and math.hypot(*way[:2]) < 5_000 and self._seen(at[k], self._at[j][k]):
-                        found = self._to(i, k, found.look[0] + math.copysign(BLIND * 1.25 - abs(beside), beside))
+                    off = short(found.look[0] - math.atan2(way[1], way[0]))
+                    if abs(off) < BLIND and math.hypot(*way[:2]) < 5_000 and self._seen(at[k], self._at[j][k]):
+                        found = self._to(i, k, found.look[0] + math.copysign(BLIND * 1.25 - abs(off), off))
                 last, glance = k, found
+            # It wanders by as much as measured, and mostly back to what they look at.
+            by = math.radians(draw(rng, moves.JITTER))
+            beside += by if (beside < 0) == (rng.random() < .75) else -by
             (yaw, pitch), point = glance
-            return moves.Glance((yaw + math.radians(rng.choice((-1, 1)) * draw(rng, moves.JITTER)),
-                                 pitch + math.radians(draw(rng, moves.PITCH))), point if rng.random() < moves.FOLLOWS else None)
+            return moves.Glance((yaw + beside, pitch + up + .15 * by * rng.choice((-1, 1))),
+                                point if rng.random() < moves.FOLLOWS else None)
         return wish
 
     def _looking(self, i: int) -> np.ndarray:

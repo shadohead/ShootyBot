@@ -11,6 +11,11 @@ const FOV = 70;                                 // degrees across, as in the gam
 const BORROWS = { vandal: "vandal", frenzy: "classic" };
 const NONE = "knife";
 const DRAWS = .45;                              // seconds to bring a gun up
+// A shot's animation starts with the gun thrown back already, and the next shot cuts it off.
+// So each is spread over some time, or the gun jumps. The Frenzy does in a burst what its
+// borrowed animation has for single shots, so it takes longer over it.
+const SPREAD = .08, SPREADS = { frenzy: .12 };  // seconds
+const TAPS = Array.from({ length: 12 }, (_, k) => [(k + .5) / 12, (1 - Math.cos(2 * Math.PI * (k + .5) / 12)) / 12]);
 const flat = (hor, aspect) => 2 * Math.atan(Math.tan(hor * Math.PI / 360) / aspect) * 180 / Math.PI;
 
 class Clip {
@@ -46,6 +51,18 @@ class Clip {
     }
   }
 }
+
+// Move bones at rest by the shots fired so many seconds ago.
+function kick(clip, bones, shots, spread) {
+  const add = /Add$/.test(clip.source), fired = [];
+  let still = 0;
+  for (const [back, w] of TAPS) {
+    const since = Math.min(...shots.map((s) => s - back * spread).filter((s) => s >= 0));
+    if (since < clip.duration) fired.push([since, w]); else still += w;
+  }
+  for (const [since, w] of fired) clip.put(bones, clip.map, since, add, add ? w : w / (still += w));
+}
+
 const T = new THREE.Vector3(), T2 = new THREE.Vector3();
 const Q = new THREE.Quaternion(), Q2 = new THREE.Quaternion(), Q3 = new THREE.Quaternion();
 
@@ -73,7 +90,7 @@ function rig(is) {
   return new THREE.Skeleton(bones, inverses && bones.map((_, k) => new THREE.Matrix4().fromArray(inverses, k * 16)));
 }
 
-// The front end of a gun that points along x, for one whose bones don't say where that is.
+// The front end of a gun or a silencer that points along x, where no bone says where that is.
 function tip(parts) {
   const at = new THREE.Vector3(), sum = new THREE.Vector3();
   const each = (go) => parts.forEach(({ geometry: { attributes: { position } } }) => {
@@ -151,8 +168,13 @@ export class Hands {
         const at = Math.max(0, gun.bones.findIndex((b) => b.name === place));
         piece.applyMatrix4(gun.boneInverses[at]);       // it is modelled where it sits at rest
         gun.bones[at].add(piece);
+        if (part === "silencer") {              // the gun's own bone is where it would end without
+          muzzle = new THREE.Object3D();
+          muzzle.position.copy(tip([piece]));
+          piece.add(muzzle);
+        }
       }
-      muzzle = gun.bones.find((b) => b.name === "Muzzle");
+      muzzle ??= gun.bones.find((b) => b.name === "Muzzle");
     }
     root.traverse((o) => { o.frustumCulled = false; });
     const clips = {};
@@ -167,8 +189,8 @@ export class Hands {
     return { root, arms, gun, muzzle, held, clips, is };
   }
 
-  // `is`: gun, shot (seconds since the last), reload and drawn (seconds since, or null),
-  // gone (metres), speed, aims (0 to 1), pitch and yaw rates (radians a second)
+  // `is`: gun, shots (seconds since each of the latest), reload and drawn (seconds since, or null),
+  // gone (metres), speed, aims (0 to 1), lag (yaw and pitch the view has just turned by)
   pose(is, aspect) {
     this.camera.aspect = aspect;
     this.camera.fov = flat(FOV, aspect);
@@ -186,9 +208,10 @@ export class Hands {
       const w = Math.min(1, is.reload / .12, (clips.armsReload.duration - is.reload) / .15);
       clips.armsReload.put(arms.bones, clips.armsReload.map, is.reload, false, w);
       clips.gunReload?.put(gun?.bones ?? [], clips.gunReload.map, is.reload);
-    } else if (is.shot !== null && is.shot !== undefined && is.shot < clips.armsFire.duration) {
-      clips.armsFire.put(arms.bones, clips.armsFire.map, is.shot, /Add$/.test(clips.armsFire.source));
-      if (gun && clips.gunFire) clips.gunFire.put(gun.bones, clips.gunFire.map, is.shot, /Add$/.test(clips.gunFire.source));
+    } else {
+      const shots = is.shots ?? [], spread = SPREADS[is.gun] ?? SPREAD;
+      kick(clips.armsFire, arms.bones, shots, spread);
+      if (gun && clips.gunFire) kick(clips.gunFire, gun.bones, shots, spread);
     }
     const walks = between(is.speed, [.4, 3]) * (1 - .8 * (is.aims ?? 0));
     if (walks && clips.armsWalk) {
@@ -196,9 +219,9 @@ export class Hands {
       clips.armsWalk.put(arms.bones, clips.armsWalk.map, (turn - Math.floor(turn)) * clips.armsWalk.duration, true, walks);
     }
     // The gun trails a little behind a turn, and comes up from below when it is drawn.
-    const lag = (v, most) => THREE.MathUtils.clamp(v, -most, most);
+    const lag = (v, most) => most * Math.tanh(v / most);
     const up = is.drawn !== null && is.drawn !== undefined ? 1 - between(is.drawn, [0, DRAWS]) : 0;
-    set.root.rotation.set(lag((is.pitchRate ?? 0) * -.008, .03) - up * up * .9, lag((is.yawRate ?? 0) * .008, .05), 0);
+    set.root.rotation.set(lag((is.lag?.pitch ?? 0) * -.15, .03) - up * up * .9, lag((is.lag?.yaw ?? 0) * .15, .05), 0);
     set.root.position.set(0, -.12 * up * up, 0);
     set.root.updateMatrixWorld(true);
   }

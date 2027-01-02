@@ -21,7 +21,7 @@ from replay_ground import Walk
 TICK = 20                       # ms between two samples
 KNIFE, RUN, SWING, QUIET = .66, .54, .42, .31       # cm a ms: with a knife, a rifle, slowing down, and unheard
 RISE, FALL = 300, 170           # ms to get to a run, and to stop from one
-ROUND = 100                     # ms to either side over which a corner is rounded off
+ROUND = 160                     # ms to either side over which a corner, a start and a stop are rounded off
 JUMP_MS, JUMP_CM = 690, 115
 DOWN_MS = 160                   # to crouch, or get up again
 ENOUGH = 15                     # cm; less than this is standing still
@@ -30,6 +30,10 @@ STEP_SIDE = (35, 60, 95, 150, 210)              # cm of a step to the side while
 STEP_REST = (20, 60, 130, 300, 700)             # ms between two of them
 GLANCE = (90, 150, 260, 520, 1100)              # ms before the view moves again
 JITTER = (.4, 1.1, 2.6, 5.5, 10)                # degrees it moves by when there is nothing new
+NEAR = math.radians(12)         # moving the view by less than that is no turn but a drift,
+DRIFT_MS = (300, 420, 600, 850, 1300)           # and takes this long
+EASY = (1.2, 2.1)               # how much longer than it has to a turn takes that nobody hurries
+COASTS = .72                    # of its speed that a view keeps after 20 ms when it is let go
 TURN_MS = ((5, 90), (15, 170), (30, 220), (60, 235), (120, 260), (180, 340))    # up to so many degrees, how long
 FOLLOWS = .75                   # how often the view stays on a point while they move, and not on a direction
 SLOW = math.radians(45) / 1000  # and how fast it goes along with it at most
@@ -122,6 +126,7 @@ class Aim(NamedTuple):
     look: Optional[Look] = None
     at: Optional[Callable[[float], Look]] = None
     sure: Tuple[float, float] = (0, 0)      # the part of the time that matters
+    enemy: bool = False                     # somebody to shoot, and not only a place to watch
 
     def now(self, t: float) -> Look:
         return self.at(t) if self.at else self.look       # type: ignore[return-value]
@@ -149,12 +154,12 @@ def in_turn(aims: Sequence[Aim]) -> List[Aim]:
             lead = turn_ms(short(aim.now(aim.sure[0])[0] - last.now(last.sure[1])[0]))
             if last.end + lead <= aim.start:
                 break
-            if aim.at and not last.at and last.sure[1] + lead > aim.sure[0]:
+            if aim.enemy and not last.enemy and last.sure[1] + lead > aim.sure[0]:
                 kept.pop()
                 continue
             end = max(last.sure[1], min(last.end, (last.end + aim.start - lead) / 2))
             start = max(aim.start, end + lead)
-            if aim.at:
+            if aim.enemy:
                 start = min(start, max(aim.sure[0], end + 60))
             kept[-1], aim = last._replace(end=end), aim._replace(start=start)
             break
@@ -171,15 +176,19 @@ class Glance(NamedTuple):
 
 def views(rng: Random, times: np.ndarray, at: np.ndarray, aims: Sequence[Aim],
           wish: Callable[[float], Glance]) -> np.ndarray:
-    """Yaw and pitch at each time of somebody who is ``at`` these places. The view rests,
-    and then moves on in one quick turn, as a hand on a mouse does it: to the next of the
-    ``aims`` in time, or else to where there is something to see, which is what ``wish``
-    says."""
+    """Yaw and pitch at each time of somebody who is ``at`` these places. The view rests on
+    something, drifts a little, and turns to something else in one movement: to the next of
+    the ``aims`` in time, or else to where there is something to see, which is what ``wish``
+    says. It never stops dead or starts at full speed, as that looks like a stutter."""
     found = np.empty((len(times), 2))
-    (now, point), k, n, hurry = wish(times[0]), 0, 0, 1.0
+    (now, point), k, n, hurry, coast = wish(times[0]), 0, 0, 1.0, (0.0, 0.0)
 
-    def bearing(k: int) -> float:
-        return math.atan2(point[1] - at[k][1], point[0] - at[k][0])     # type: ignore[index]
+    def carried(look: Look, point: Optional[Tuple[float, float]]) -> Look:
+        """A view one sample later, when it stays on a point while they move."""
+        if not point or not k:
+            return look
+        was, now = (math.atan2(point[1] - at[m][1], point[0] - at[m][0]) for m in (k - 1, k))
+        return look[0] + max(-SLOW * TICK, min(SLOW * TICK, short(now - was))), look[1]
 
     while k < len(times):
         t = times[k]
@@ -189,7 +198,9 @@ def views(rng: Random, times: np.ndarray, at: np.ndarray, aims: Sequence[Aim],
         if aim and aim.start <= t:
             while k < len(times) and times[k] < aim.end:
                 yaw, pitch = aim.now(times[k])
-                found[k] = now = now[0] + short(yaw - now[0]), pitch
+                last, now = now, (now[0] + short(yaw - now[0]), pitch)
+                coast = tuple(max(-SLOW * TICK, min(SLOW * TICK, b - a)) for a, b in zip(last, now))   # type: ignore[assignment]
+                found[k] = now
                 k += 1
             point, hurry = None, .4
             continue
@@ -197,38 +208,42 @@ def views(rng: Random, times: np.ndarray, at: np.ndarray, aims: Sequence[Aim],
         goal, lead = None, 0.0
         if aim:
             goal = Glance(aim.now(aim.start))
-            lead = rng.uniform(.75, 1.4) * turn_ms(short(goal.look[0] - now[0]))
+            lead = rng.uniform(*EASY) * turn_ms(short(goal.look[0] - now[0]))
             if rest + lead > aim.start - 60:        # no time for anything else before it
                 rest = max(t, aim.start - lead)
             else:
                 goal = None
-        before = bearing(k) if point else 0.0
         while k < len(times) and times[k] < rest:
-            if point:
-                after = bearing(k)
-                now = now[0] + max(-SLOW * TICK, min(SLOW * TICK, short(after - before))), now[1]
-                before = after
+            coast = coast[0] * COASTS, coast[1] * COASTS
+            now = carried(now, point)
+            now = now[0] + coast[0], now[1] + coast[1]
             found[k] = now
             k += 1
         if k == len(times):
             break
-        begin = times[k]
+        begin, final = times[k], goal is not None
         if goal is None:
             goal = wish(begin)
-            lead = rng.uniform(.75, 1.4) * turn_ms(short(goal.look[0] - now[0]))
+            size = short(goal.look[0] - now[0])
+            lead = draw(rng, DRIFT_MS) if abs(size) < NEAR else rng.uniform(*EASY) * turn_ms(size)
             if aim:                                 # and enough time to be back for it
                 then = aim.now(aim.start)
-                if begin + lead + 1.4 * turn_ms(short(then[0] - goal.look[0])) > aim.start:
-                    goal, lead = Glance(then), min(turn_ms(short(then[0] - now[0])), aim.start - begin)
-        else:
+                final = begin + lead + EASY[1] * turn_ms(short(then[0] - goal.look[0])) > aim.start
+        if final:
             lead = max(TICK, aim.start - begin)     # type: ignore[union-attr]
-        yaw, pitch = short(goal.look[0] - now[0]), goal.look[1] - now[1]
+        # Both what they looked at and what they turn to stay where they are in the world.
+        then, whole = goal.look, short(goal.look[0] - now[0])
         while k < len(times) and times[k] < begin + lead:
+            coast = coast[0] * COASTS, coast[1] * COASTS
+            now = carried(now, point)
+            now = now[0] + coast[0], now[1] + coast[1]
+            then = aim.now(times[k]) if final else carried(then, goal.point)        # type: ignore[union-attr]
+            whole += short(then[0] - now[0] - whole)
             part = (times[k] - begin) / lead
             part = part ** 3 * (10 - 15 * part + 6 * part * part)
-            found[k] = now[0] + yaw * part, now[1] + pitch * part
+            found[k] = now[0] + whole * part, now[1] + (then[1] - now[1]) * part
             k += 1
-        now, point = (now[0] + yaw, now[1] + pitch), goal.point
+        now, point, coast = (now[0] + whole, then[1]), goal.point, (0.0, 0.0)
     return found
 
 

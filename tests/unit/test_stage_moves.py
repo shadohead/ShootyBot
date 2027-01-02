@@ -94,11 +94,28 @@ def test_the_view_is_where_it_has_to_be_in_time_and_never_snaps():
 
 def test_following_an_enemy_comes_before_anything_else():
     look = Aim(1_000, 2_000, (3, 0), sure=(1_950, 1_950))
-    follow = Aim(1_900, 2_400, at=lambda t: (t / 10_000, 0), sure=(2_000, 2_300))
+    follow = Aim(1_900, 2_400, at=lambda t: (t / 10_000, 0), sure=(2_000, 2_300), enemy=True)
     kept = moves.in_turn([look, follow])
     assert kept == [follow]
     view = moves.views(Random(1), TIMES, np.zeros((len(TIMES), 3)), kept, lambda t: Glance((0, 0)))
     assert view[2_200 // moves.TICK][0] == pytest.approx(.22)
+
+
+def test_looking_around_is_a_drift_and_not_a_hop():
+    rng, times = Random(3), np.arange(0, 60_000, moves.TICK)
+    view = moves.views(rng, times, np.zeros((len(times), 3)), [], lambda t: Glance(
+        (math.radians(rng.uniform(-6, 6)), math.radians(rng.uniform(-2, 2)))))
+    speed = far_apart(view[:, 0])
+    assert np.degrees(np.ptp(view[:, 0])) > 8           # it does look around,
+    assert speed.max() < 80 and np.abs(np.diff(speed)).max() < 15       # and nothing jolts
+
+
+def test_a_view_is_not_let_go_at_full_speed():
+    follow = Aim(500, 2_000, at=lambda t: (t / 2_000, 0), sure=(600, 1_990), enemy=True)
+    view = moves.views(Random(2), TIMES, np.zeros((len(TIMES), 3)), [follow], lambda t: Glance((1, 0)))
+    speed = far_apart(view[:, 0])[1_000 // moves.TICK:2_100 // moves.TICK]
+    assert speed.max() == pytest.approx(math.degrees(.5), abs=.5)
+    assert np.abs(np.diff(speed)).max() < .35 * speed.max()
 
 
 def test_a_view_stays_on_its_point_as_somebody_walks_by():
