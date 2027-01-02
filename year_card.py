@@ -32,6 +32,7 @@ FOOT = 16                           # below the last one
 TILE, ICON = 132, 54                # how tall a tile with words is, and the drawing on it
 ART, FADE = 146, 40                 # of its left for what it is about, and how that ends
 SHOWN = 8                           # tiles on a picture, two in a row
+PICTURES = 10                       # the most in one message
 UNDER_BILL = 6                      # ...and below what was spent
 RACK = 3                            # guns above each other
 LINEUP, CROWD = 366, 7              # the top of the cover, and how many fit on it
@@ -399,20 +400,30 @@ MAPS, DUOS, RECORDS = "Maps, from best to worst", "Duos", "Records"
 MOMENTS, PEOPLE = "Moments of the year", "The squad"
 
 
-def _together(squad: Squad) -> List[Sequence[int]]:
-    """Who shares a picture."""
+def _split(tiles: Sequence) -> List[Sequence]:
+    """What shares a picture, with about as many on each."""
     ends, start = [], 0
-    for count in _in_rows(len(squad.members), SHOWN):
-        ends.append(squad.members[start:start + count])
+    for count in _in_rows(len(tiles), SHOWN):
+        ends.append(tiles[start:start + count])
         start += count
     return ends
+
+
+def _together(squad: Squad) -> List[Sequence[int]]:
+    return _split(squad.members)
+
+
+def _moments(squad: Squad) -> List[Sequence[Fact]]:
+    """Those on each picture, of which there are as many as still fit into the message."""
+    others = 4 + bool(squad.fun) + len(_together(squad))
+    return _split(squad.moments[:SHOWN * max(0, PICTURES - others)])
 
 
 def render_squad(year: Year, names: Names, art: Gallery) -> List[Panel]:
     squad = year.squad
     return _panels([_cover(year, art), _maps(squad, art), _duos(year, art, names),
                     _facts(RECORDS, _shown(squad.records), art, names),
-                    *([_facts(MOMENTS, squad.moments[:SHOWN], art, names)] if squad.moments else []),
+                    *(_facts(MOMENTS, some, art, names) for some in _moments(squad)),
                     *([_nobody_asked(squad.fun, "We spent", art, names)] if squad.fun else []),
                     *(_people(year, users, art, names) for users in _together(squad))])
 
@@ -426,7 +437,7 @@ def squad_in_words(year: Year, names: Names) -> List[str]:
             _listed(DUOS, [f"{names[one]} and {names[other]}: {squad.closest.matches} matches together",
                            *(_told(fact, names) for fact in squad.pairs)]),
             _listed(RECORDS, (_told(fact, names) for fact in _shown(squad.records))),
-            *([_listed(MOMENTS, (_told(fact, names) for fact in squad.moments[:SHOWN]))] if squad.moments else []),
+            *(_listed(MOMENTS, (_told(fact, names) for fact in some)) for some in _moments(squad)),
             *([_nobody_asked_in_words(squad.fun, "We spent", names)] if squad.fun else []),
             *(_listed(PEOPLE, (f"{names[user]}: {_earned(year.people[user].titles)}" for user in users))
               for users in _together(squad))]
@@ -434,7 +445,7 @@ def squad_in_words(year: Year, names: Names) -> List[str]:
 
 def squad_art(year: Year) -> Gallery:
     squad = year.squad
-    shown = [*_shown(squad.records), *squad.moments[:SHOWN], *_trivia(squad.fun)]
+    shown = [*_shown(squad.records), *(fact for some in _moments(squad) for fact in some), *_trivia(squad.fun)]
     people = [year.people[user] for user in squad.members]
     agents = [*(person.agent for person in people), *(fact.agent for fact in shown)]
     return _art(agents, shown, [one.name for one in squad.maps],

@@ -456,7 +456,8 @@ def _hand_out(offers: Sequence[_Offer], games: Dict[int, List[Row]]) -> Dict[int
     fill(1)
     give(1, tease=False)
     for user, title in _mains(games).items():
-        if len(given[user]) == 1 and given[user][0].key != title.key:
+        # Somebody else can have earned it with fewer matches but more of theirs.
+        if len(given[user]) == 1 and title.title not in {t.title for own in given.values() for t in own}:
             given[user].append(title)
     give(1, tease=True)
     fill(2)

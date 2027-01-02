@@ -188,6 +188,20 @@ def test_a_tease_is_only_for_whoever_there_is_nothing_else_to_say_of():
     assert (second.title, second.text, second.tease) == ('The real Neon', '50% of their matches', False)
 
 
+def test_no_two_play_the_real_one():
+    """One has hardly any other agent, and the other more matches with it."""
+    rows = players(5)
+    for user, neon in ((0, 1), (1, 2)):
+        for k, row in enumerate(rows[user]):
+            row['agent'] = 'Neon' if k % neon == 0 else ('Omen', 'Sova', 'Sage', 'Raze')[k // 2 % 4]
+    rows[0] = rows[0][:25]
+    for own in rows.values():
+        for row in own:
+            row['damage_made'] = 140 * row['rounds_played']
+    found = [title.title for own in titles(rows).values() for title in own]
+    assert found.count('The real Neon') == 1
+
+
 def test_somebody_new_is_not_compared():
     rows = players(4, headshots=.4)
     rows[0] = rows[0][:year.MIN_GAMES - 1]

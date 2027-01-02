@@ -140,6 +140,18 @@ def test_nothing_is_cut_short_or_too_small_to_read(monkeypatch):
     assert min(text.size for text in seen) * 600 / WIDTH > 12        # as wide as on a computer
 
 
+@pytest.mark.parametrize('people, pages', [(8, 1), (9, 2), (16, 2), (17, 2), (30, 1)])
+def test_everybodys_moment_is_shown_as_far_as_the_message_has_room(people, pages):
+    moments = tuple(MOMENTS[k % 8]._replace(text=f"number {k}", users=(k,)) for k in range(min(people, 16)))
+    year = a_year(people, moments=moments)
+    year = year._replace(squad=year.squad._replace(moments=moments))
+    words = squad_in_words(year, names(people, "Ming"))
+    told = [page for page in words if page.startswith("Moments of the year")]
+    assert len(told) == pages and len(words) <= 10
+    assert sum(page.count("number ") for page in told) == min(len(moments), 8 * pages)
+    assert len(render_squad(year, names(people, "Ming"), squad_art(year).fetch(FakeArt()))) == len(words)
+
+
 def test_no_title_of_a_moment_is_cut_short(monkeypatch):
     """All of them, as it is up to the year which ones are told."""
     for k in range(0, len(year_module.MOMENTS), 8):
