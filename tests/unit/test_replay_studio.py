@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 
@@ -15,7 +16,7 @@ import config
 import replay_studio
 import replay_video
 from replay_library import Library, title
-from replay_studio import ASKED, IDLE, MATCH, RECAP, Studio
+from replay_studio import ASKED, IDLE, MATCH, RECAP, Studio, Worker
 from round_replay import Cast, build, stories
 from tests.replays import FakeWorker, raw_match, save_art, tiny_video
 
@@ -312,6 +313,29 @@ def children():
     """This process's own replay workers."""
     import psutil
     return [p.pid for p in psutil.Process().children() if 'replay_worker.py' in ' '.join(p.cmdline())]
+
+
+def always_busy(assets):
+    """A drawing that never ends and puts new files into its folder all the time."""
+    while True:
+        folder = tempfile.mkdtemp()
+        for name in map(str, range(20)):
+            with open(os.path.join(folder, name), 'wb') as file:
+                file.write(bytes(1000))
+
+
+async def test_a_worker_that_is_still_drawing_leaves_nothing(tmp_path):
+    for k in range(3):
+        folder = tmp_path / str(k)
+        folder.mkdir()
+        worker = await Worker.start(str(folder))
+        making = asyncio.create_task(worker.make(always_busy))
+        while not list(folder.iterdir()):
+            await asyncio.sleep(.01)
+        worker._process.stdin.close()           # as when the bot is gone
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(making, 20)
+        assert not folder.exists()
 
 
 @needs_ffmpeg

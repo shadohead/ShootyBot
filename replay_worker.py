@@ -19,8 +19,20 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 
 NICE = 10                       # the computer has other things to do
+CLEARING = 5                    # seconds for it, at most
+
+_over = threading.Event()       # nobody waits for a video any more
+
+
+def _clear(folder: str) -> None:
+    """Remove it for good. Something is still being drawn and can put a new file into it at
+    any moment, but not once it is gone."""
+    until = time.monotonic() + CLEARING
+    while os.path.exists(folder) and time.monotonic() < until:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _listen(jobs, inbox: queue.SimpleQueue, folder: str) -> None:
@@ -29,7 +41,8 @@ def _listen(jobs, inbox: queue.SimpleQueue, folder: str) -> None:
             inbox.put(pickle.load(jobs))
     except Exception:           # normally EOFError
         pass
-    shutil.rmtree(folder, ignore_errors=True)
+    _over.set()
+    _clear(folder)
     if os.getpgrp() == os.getpid():     # as the studio starts it
         os.killpg(os.getpgrp(), signal.SIGKILL)
     os._exit(0)
@@ -60,5 +73,7 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except Exception:
+        if _over.is_set():      # its folder went away, and who cleared that ends it all
+            threading.Event().wait(2 * CLEARING)
         logging.exception("The replay worker broke")
         os._exit(1)             # an ordinary exit trips over the thread still reading
