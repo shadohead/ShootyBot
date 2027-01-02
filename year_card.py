@@ -2,8 +2,8 @@
 of them did.
 
 The squad's (``render_squad``) are a cover with everybody and every day they played, their
-maps, who was with whom, the records, what nobody asked for, and a tile for each player with
-two titles. A player's own (``render_player``) are the numbers with their agents, what else
+maps, who was with whom, the records, a moment of everyone's, what nobody asked for, and a tile
+for each player with two titles. A player's own (``render_player``) are the numbers with their agents, what else
 there is to tell, and what nobody asked for.
 
 They look like a match recap's, and like those none is taller than what Discord shows as wide
@@ -211,7 +211,7 @@ def _numbers(canvas: Canvas, y: int, numbers: Sequence[Tuple[str, str]]) -> None
 NOBODY, BOUGHT = "Nobody asked, but", "Vandal"
 
 
-def _jokes(fun: Optional[Fun]) -> Sequence[Fact]:
+def _trivia(fun: Optional[Fun]) -> Sequence[Fact]:
     return _shown(fun.facts, UNDER_BILL) if fun else ()
 
 
@@ -236,7 +236,7 @@ def _rack(art: Gallery, size: Size):
 
 
 def _nobody_asked(fun: Fun, spent: str, art: Gallery, names: Names) -> Canvas:
-    canvas = _facts(NOBODY, _jokes(fun), art, names, TOP + TILE + GAP)
+    canvas = _facts(NOBODY, _trivia(fun), art, names, TOP + TILE + GAP)
     d, look, left = canvas.d, canvas.look, MARGIN + 20
     canvas.cut_out(_shaded(_rack(art, (INNER, TILE)), look.card, (0, 1), (.5, 1), (1, .1)), (MARGIN, TOP))
     title, credits, vandals = _bill(fun, spent)
@@ -250,7 +250,7 @@ def _nobody_asked(fun: Fun, spent: str, art: Gallery, names: Names) -> Canvas:
 def _nobody_asked_in_words(fun: Fun, spent: str, names: Names) -> str:
     title, credits, vandals = _bill(fun, spent)
     return _listed(NOBODY, [f"{title} {credits} credits. {vandals}.",
-                            *(_told(fact, names) for fact in _jokes(fun))])
+                            *(_told(fact, names) for fact in _trivia(fun))])
 
 
 # ---------------------------------------------------------------------------
@@ -395,7 +395,8 @@ def _people(year: Year, users: Sequence[int], art: Gallery, names: Names) -> Can
     return canvas
 
 
-MAPS, DUOS, RECORDS, PEOPLE = "Maps, from best to worst", "Duos", "Records", "The squad"
+MAPS, DUOS, RECORDS = "Maps, from best to worst", "Duos", "Records"
+MOMENTS, PEOPLE = "Moments of the year", "The squad"
 
 
 def _together(squad: Squad) -> List[Sequence[int]]:
@@ -411,6 +412,7 @@ def render_squad(year: Year, names: Names, art: Gallery) -> List[Panel]:
     squad = year.squad
     return _panels([_cover(year, art), _maps(squad, art), _duos(year, art, names),
                     _facts(RECORDS, _shown(squad.records), art, names),
+                    *([_facts(MOMENTS, squad.moments[:SHOWN], art, names)] if squad.moments else []),
                     *([_nobody_asked(squad.fun, "We spent", art, names)] if squad.fun else []),
                     *(_people(year, users, art, names) for users in _together(squad))])
 
@@ -424,6 +426,7 @@ def squad_in_words(year: Year, names: Names) -> List[str]:
             _listed(DUOS, [f"{names[one]} and {names[other]}: {squad.closest.matches} matches together",
                            *(_told(fact, names) for fact in squad.pairs)]),
             _listed(RECORDS, (_told(fact, names) for fact in _shown(squad.records))),
+            *([_listed(MOMENTS, (_told(fact, names) for fact in squad.moments[:SHOWN]))] if squad.moments else []),
             *([_nobody_asked_in_words(squad.fun, "We spent", names)] if squad.fun else []),
             *(_listed(PEOPLE, (f"{names[user]}: {_earned(year.people[user].titles)}" for user in users))
               for users in _together(squad))]
@@ -431,7 +434,7 @@ def squad_in_words(year: Year, names: Names) -> List[str]:
 
 def squad_art(year: Year) -> Gallery:
     squad = year.squad
-    shown = [*_shown(squad.records), *_jokes(squad.fun)]
+    shown = [*_shown(squad.records), *squad.moments[:SHOWN], *_trivia(squad.fun)]
     people = [year.people[user] for user in squad.members]
     agents = [*(person.agent for person in people), *(fact.agent for fact in shown)]
     return _art(agents, shown, [one.name for one in squad.maps],
@@ -491,7 +494,7 @@ def player_in_words(year: int, person: Person, names: Names) -> List[str]:
 
 
 def player_art(person: Person) -> Gallery:
-    shown = [*_shown(person.facts), *_jokes(person.fun)]
+    shown = [*_shown(person.facts), *_trivia(person.fun)]
     return _art([person.agent, *(one.name for one in person.agents[:AGENTS]), *(f.agent for f in shown)],
                 shown, [one.name for one in person.maps[:1]], [title.key for title in person.titles])
 

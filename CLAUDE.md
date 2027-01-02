@@ -1105,7 +1105,7 @@ Rules that are easy to break:
 
 ### The Year
 
-On January 1 at noon, in the bot's time zone (`TRENDS_TIMEZONE`), the year that just ended is posted by itself: a cover, the maps, the duos, the records, what nobody asked for, and a tile with two titles for everyone.
+On January 1 at noon, in the bot's time zone (`TRENDS_TIMEZONE`), the year that just ended is posted by itself: a cover, the maps, the duos, the records, a moment for everyone, what nobody asked for, and a tile with two titles for everyone.
 Its one button, **My year**, answers whoever presses it in private, and both are the `year` page of the menu.
 There it is the running year, but in January the one before (`year_view.current`).
 
@@ -1121,13 +1121,19 @@ Rules that are easy to break:
 - **Not every match has a replay, and the bot may have missed some.**
   So players are compared by how often something happens in a round, never by how often it happened.
   Counts and records are of the matches the bot saw, which is what the line above the pictures says.
-- **"Nobody asked, but" is for laughs, so it needs no statistics, but all of it is true.**
-  It has what was spent and six jokes (`year.Fun`), all from the replays.
-  A number that misses a match says so: "at least" for the credits, and a "+" behind a count.
-  Of the squad nobody is teased twice before the others, and a player's own page begins with what isn't the same for everybody.
+- **It is for fun, and a roast gets old fast.**
+  The first version was half jokes at somebody's cost, and the people in it asked for interesting numbers instead.
+  So a list of facts has at most `TEASES` of them (`year._mild`), and what the whole server sees teases the squad, not one player.
+  One at a single player's cost is for their own private year, where `_jokes` picks the most unusual match.
+- **"Moments of the year" has one for each player, and no two the same** (`year._one_each`).
+  Each is a good accolade of `award_rules` at its best, or counted over the year, and goes to whoever has the most of it.
+- **"Nobody asked, but" is trivia, so it needs no statistics, but all of it is true.**
+  It has what was spent and six facts (`year.Fun`), mostly from the replays.
+  A number that misses a match says so: "at least", or a "+" behind a count.
 - **A title is no luck**: the player is at least `SURE` standard errors from the others of the server together, or from their own first half of the year, over at least `MIN_GAMES` matches (`MIN_HALF` in each half).
   Whoever has too few of those gets one that goes for anybody (`ANYBODYS`) and compares nothing.
   The first title is never a tease, and no two players share an earned one.
+  The second is one only for whoever there is nothing else to say of, not even that one agent is theirs (`_mains`).
 - **What is no number of the year is left out**: hours are a guess, and saved ranks don't go back far enough for a peak.
 - **It comes once.**
   `year_recaps` in the database has the servers that got a year, and is never cleaned up.
@@ -1138,7 +1144,8 @@ Rules that are easy to break:
 - **A server with fewer than `MIN_TOGETHER` matches together gets nothing**, and a player needs `MIN_PART` for a year of their own.
 - **A channel that refuses the pictures gets the year in words**, so keep `squad_in_words` complete.
 - **To add a title**, give an accolade of `award_rules` a `Kind` in `year.KINDS`; its icon and its name come with it.
-  For another joke, add its key to `year.JOKES` and tell it in `year._jokes`.
+  For another moment, add a `Moment` with the key of an accolade to `year.MOMENTS`, and for another joke, add its key to `year.JOKES` and tell it in `year._jokes`.
+  A title that is too long for its tile fails `test_no_title_of_a_moment_is_cut_short`.
 - **Ids**: `shooty:year:mine-<year>` and `shooty:year:squad-<year>`.
 
 ### Round Replays
